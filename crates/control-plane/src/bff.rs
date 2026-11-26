@@ -52,6 +52,7 @@ struct PendingLogin {
     state: String,
     nonce: String,
     verifier: String,
+    redirect_uri: String,
 }
 
 pub struct Bff {
@@ -119,14 +120,44 @@ impl Bff {
             .to_string()
     }
 
-    async fn exchange_code(&self, code: &str, verifier: &str) -> Result<String, ApiError> {
+    fn redirect_uri(&self, headers: &HeaderMap) -> String {
+        let host = headers
+            .get("x-forwarded-host")
+            .or_else(|| headers.get("host"))
+            .and_then(|value| value.to_str().ok());
+        let scheme = headers
+            .get("x-forwarded-proto")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("http");
+
+        if let Some(host) = host {
+            let origin = format!("{scheme}://{host}");
+            if self
+                .opts
+                .allowed_origins
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(&origin))
+            {
+                return format!("{origin}/auth/callback");
+            }
+        }
+
+        self.opts.redirect_url.clone()
+    }
+
+    async fn exchange_code(
+        &self,
+        code: &str,
+        verifier: &str,
+        redirect_uri: &str,
+    ) -> Result<String, ApiError> {
         let response = self
             .http
             .post(&self.opts.token_endpoint)
             .form(&[
                 ("grant_type", "authorization_code"),
                 ("code", code),
-                ("redirect_uri", self.opts.redirect_url.as_str()),
+                ("redirect_uri", redirect_uri),
                 ("client_id", self.opts.client_id.as_str()),
                 ("client_secret", self.opts.client_secret.as_str()),
                 ("code_verifier", verifier),
@@ -207,8 +238,12 @@ impl Bff {
 }
 
 /// `GET /auth/publisher/login` — redirect to Keycloak with state + PKCE.
-pub async fn login(State(state): State<AppState>) -> Result<Response, ApiError> {
+pub async fn login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
     let bff = bff(&state)?;
+    let redirect_uri = bff.redirect_uri(&headers);
 
     let state_param = random_token(32);
     let nonce = random_token(32);
@@ -219,6 +254,7 @@ pub async fn login(State(state): State<AppState>) -> Result<Response, ApiError> 
         state: state_param.clone(),
         nonce: nonce.clone(),
         verifier,
+        redirect_uri: redirect_uri.clone(),
     };
     let pending_value = serde_json::to_string(&pending)
         .map_err(|err| login_error(format!("could not store login state: {err}")))?;
@@ -232,7 +268,7 @@ pub async fn login(State(state): State<AppState>) -> Result<Response, ApiError> 
     url.query_pairs_mut()
         .append_pair("response_type", "code")
         .append_pair("client_id", &bff.opts.client_id)
-        .append_pair("redirect_uri", &bff.opts.redirect_url)
+        .append_pair("redirect_uri", &redirect_uri)
         .append_pair("scope", "openid profile email")
         .append_pair("state", &state_param)
         .append_pair("nonce", &nonce)
@@ -256,6 +292,8 @@ pub struct CallbackParams {
 }
 
 /// `GET /auth/callback` — verify state/nonce, exchange the code, start a session.
+/// Failures are logged and redirected back to the portal with `login_error`
+/// instead of leaving the browser on a JSON error at the callback URL.
 pub async fn callback(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -263,6 +301,25 @@ pub async fn callback(
 ) -> Result<Response, ApiError> {
     let bff = bff(&state)?;
 
+    match callback_inner(bff, headers, params).await {
+        Ok(response) => Ok(response),
+        Err(err) => {
+            tracing::warn!(
+                target: "audit",
+                reason = %err.message,
+                "publisher login failed"
+            );
+            let target = login_error_target(&bff.opts.post_login, &err.message);
+            Ok(Redirect::to(&target).into_response())
+        }
+    }
+}
+
+async fn callback_inner(
+    bff: &Bff,
+    headers: HeaderMap,
+    params: CallbackParams,
+) -> Result<Response, ApiError> {
     if let Some(error) = params.error {
         return Err(login_error(format!(
             "Keycloak returned `{error}`{}",
@@ -284,7 +341,9 @@ pub async fn callback(
         .code
         .ok_or_else(|| login_error("Keycloak did not return a code"))?;
 
-    let id_token = bff.exchange_code(&code, &pending.verifier).await?;
+    let id_token = bff
+        .exchange_code(&code, &pending.verifier, &pending.redirect_uri)
+        .await?;
     let claims = bff.verify_id_token(&id_token, &pending.nonce)?;
 
     let name = claim_path(&claims, &bff.opts.name_claim)
@@ -373,6 +432,14 @@ fn login_error(message: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, "login_failed", message)
 }
 
+fn login_error_target(post_login: &str, message: &str) -> String {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("login_error", message)
+        .finish();
+    let separator = if post_login.contains('?') { '&' } else { '?' };
+    format!("{post_login}{separator}{query}")
+}
+
 fn add_cookie(response: &mut Response, value: String) -> Result<(), ApiError> {
     let header = HeaderValue::from_str(&value)
         .map_err(|err| login_error(format!("could not set cookie: {err}")))?;
@@ -414,6 +481,7 @@ mod tests {
                 jwks: "unused".into(),
                 token_endpoint: "https://issuer.test/token".into(),
                 redirect_url: "http://portal/auth/callback".into(),
+                allowed_origins: vec!["http://portal".into()],
                 post_login: "/".into(),
                 session_key: vec![7u8; 64],
                 cookie_name: "pingoway_session".into(),

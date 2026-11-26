@@ -34,7 +34,7 @@ kc() { kubectl -n "$NS" exec deploy/keycloak -- "$KC" "$@"; }
 
 echo "==> BFF client ${CLIENT}"
 secret="$(openssl rand -hex 32)"
-redirects="[\"${PORTAL_URL}/auth/callback\",\"http://localhost:15173/auth/callback\",\"http://localhost:5173/auth/callback\"]"
+redirects="[\"${PORTAL_URL}/auth/callback\",\"http://localhost:15173/auth/callback\",\"http://127.0.0.1:8080/auth/callback\",\"http://localhost:8080/auth/callback\",\"http://localhost:5173/auth/callback\",\"http://127.0.0.1:5173/auth/callback\"]"
 
 client_id="$(kc get clients -r "$REALM" -q clientId="$CLIENT" --fields id --format csv --noquotes | tail -1 | tr -d '\r')"
 if [ -z "$client_id" ]; then
@@ -89,6 +89,7 @@ kubectl -n "$NS" patch deployment control-plane --type=strategic -p "$(cat <<JSO
   {"name":"PINGOWAY_BFF_JWKS","value":"${KEYCLOAK_INTERNAL}/realms/${REALM}/protocol/openid-connect/certs"},
   {"name":"PINGOWAY_BFF_TOKEN_ENDPOINT","value":"${KEYCLOAK_INTERNAL}/realms/${REALM}/protocol/openid-connect/token"},
   {"name":"PINGOWAY_BFF_REDIRECT_URL","value":"${PORTAL_URL}/auth/callback"},
+  {"name":"PINGOWAY_BFF_ALLOWED_ORIGINS","value":"http://127.0.0.1:15173,http://localhost:15173,http://127.0.0.1:8080,http://localhost:8080,http://127.0.0.1:5173,http://localhost:5173"},
   {"name":"PINGOWAY_BFF_POST_LOGIN","value":"/"},
   {"name":"PINGOWAY_BFF_SESSION_KEY","valueFrom":{"secretKeyRef":{"name":"control-plane-bff","key":"session-key"}}},
   {"name":"PINGOWAY_BFF_COOKIE_NAME","value":"pingoway_session"},

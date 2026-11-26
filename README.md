@@ -424,7 +424,13 @@ The flow is verifiable without a browser:
 
 The portal calls the API with the session cookie; publishing still requires the
 `publisher` role. Bearer tokens remain supported for automation, and the portal
-offers "Use a token instead" as a fallback. Relevant settings:
+offers "Use a token instead" as a fallback. The redirect URI is derived from the
+request origin (allowlisted), so `localhost` and `127.0.0.1` both work; Keycloak
+must have the matching callback registered.
+
+If login lands back on the callback URL with a connection error, the port-forward
+died (usually because a pod rolled) — restart `./scripts/kind-forward.sh`.
+Callback failures otherwise redirect to the portal with a `login_error` message. Relevant settings:
 
 | Variable | Meaning |
 | --- | --- |

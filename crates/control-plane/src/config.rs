@@ -32,9 +32,12 @@ pub struct BffOptions {
     /// to `{issuer}/protocol/openid-connect/token`; set it separately when the
     /// browser-facing issuer is not reachable from inside the cluster.
     pub token_endpoint: String,
-    /// Absolute URL Keycloak redirects back to, e.g.
-    /// `http://127.0.0.1:15173/auth/callback`.
+    /// Absolute URL Keycloak redirects back to when the request origin is not
+    /// in `allowed_origins`, e.g. `http://127.0.0.1:15173/auth/callback`.
     pub redirect_url: String,
+    /// Origins that may be used to build the redirect URI from the request
+    /// (so login works on `localhost` and `127.0.0.1`, or another port).
+    pub allowed_origins: Vec<String>,
     /// Where to send the browser after login, relative to the portal origin.
     pub post_login: String,
     /// 64+ random bytes, hex encoded.
@@ -119,6 +122,15 @@ fn non_empty_var(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|value| !value.is_empty())
 }
 
+fn origin_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let host = rest.split('/').next()?;
+    if scheme.is_empty() || host.is_empty() {
+        return None;
+    }
+    Some(format!("{scheme}://{host}"))
+}
+
 fn bff_from_env() -> anyhow::Result<Option<BffOptions>> {
     let client_id = non_empty_var("PINGOWAY_BFF_CLIENT_ID");
     let client_secret = non_empty_var("PINGOWAY_BFF_CLIENT_SECRET");
@@ -162,6 +174,20 @@ fn bff_from_env() -> anyhow::Result<Option<BffOptions>> {
         )
     });
 
+    let allowed_origins = non_empty_var("PINGOWAY_BFF_ALLOWED_ORIGINS")
+        .map(|value| {
+            value
+                .split(',')
+                .map(|origin| origin.trim().trim_end_matches('/').to_string())
+                .filter(|origin| !origin.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_else(|| {
+            origin_of(&redirect_url)
+                .into_iter()
+                .collect()
+        });
+
     Ok(Some(BffOptions {
         issuer,
         client_id,
@@ -169,6 +195,7 @@ fn bff_from_env() -> anyhow::Result<Option<BffOptions>> {
         jwks,
         token_endpoint,
         redirect_url,
+        allowed_origins,
         post_login: env_or("PINGOWAY_BFF_POST_LOGIN", "/"),
         session_key,
         cookie_name: env_or("PINGOWAY_BFF_COOKIE_NAME", "pingoway_session"),

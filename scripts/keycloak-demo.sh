@@ -109,7 +109,9 @@ kubectl -n "$NS" port-forward svc/control-plane 18080:8080 >/dev/null 2>&1 & CPF
 cleanup() { kill "$KPF" "$CPF" 2>/dev/null || true; }
 trap cleanup EXIT
 for _ in $(seq 1 30); do
-  curl -sf http://127.0.0.1:18081/realms/master >/dev/null && break
+  curl -sf -o /dev/null http://127.0.0.1:18081/realms/master \
+    && curl -sf -o /dev/null http://127.0.0.1:18080/healthz \
+    && break
   sleep 1
 done
 
@@ -124,8 +126,12 @@ if [ -z "$token" ]; then
 fi
 
 echo -n 'whoami: '
-curl -s -H "authorization: Bearer ${token}" http://127.0.0.1:18080/v1/whoami
-echo
+whoami_body="$(curl -sS --max-time 10 -H "authorization: Bearer ${token}" http://127.0.0.1:18080/v1/whoami)"
+echo "$whoami_body"
+case "$whoami_body" in
+  *'"name"'*) ;;
+  *) echo "whoami failed; Keycloak or the control plane is not ready" >&2; exit 1 ;;
+esac
 
 if [ "${PUBLISH:-0}" = "1" ]; then
   echo -n 'publish: '

@@ -42,6 +42,10 @@ export default function App() {
   const [authState, setAuthState] = useState<"loading" | "bff" | "token">("loading");
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [forceToken, setForceToken] = useState(getToken().length > 0);
+  const [loginError] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get("login_error") ?? "";
+  });
   const [message, setMessage] = useState("");
   const [newName, setNewName] = useState("edge");
   const [dirty, setDirty] = useState(false);
@@ -131,6 +135,12 @@ export default function App() {
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (window.location.search.includes("login_error")) {
+      window.history.replaceState({}, "", window.location.pathname);
+    }
   }, []);
 
   useEffect(() => {
@@ -265,6 +275,7 @@ export default function App() {
           <p className="muted">
             Sign in with your identity provider to manage gateways and publish.
           </p>
+          {loginError && <div className="notice error">{loginError}</div>}
           <a className="button primary" href={loginUrl()}>
             Sign in with Keycloak
           </a>
