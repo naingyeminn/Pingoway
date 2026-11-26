@@ -12,7 +12,7 @@ NS="${NS:-pingoway}"
 TOKEN="${TOKEN:-dev-token}"
 TAG="0.1.0"
 
-for bin in docker kubectl kind curl; do
+for bin in docker kubectl kind curl jq; do
   command -v "$bin" >/dev/null || { echo "missing required command: $bin" >&2; exit 1; }
 done
 
@@ -74,12 +74,29 @@ for _ in $(seq 1 30); do
   curl -sf http://127.0.0.1:18080/healthz >/dev/null && break
   sleep 1
 done
+
+echo "==> consumer credential"
+curl -s -o /dev/null -X POST \
+  -H "authorization: Bearer ${TOKEN}" -H 'content-type: application/json' \
+  -d '{"name":"demo","displayName":"Demo consumer","ownerEmail":"demo@example.com"}' \
+  "http://127.0.0.1:18080/v1/namespaces/${NS}/consumers" || true
+key_json="$(curl -s -X POST \
+  -H "authorization: Bearer ${TOKEN}" \
+  "http://127.0.0.1:18080/v1/namespaces/${NS}/consumers/demo/keys")"
+API_KEY="$(echo "$key_json" | jq -r '.key // empty')"
+if [ -z "$API_KEY" ]; then
+  echo "could not create the demo consumer key: $key_json" >&2
+  exit 1
+fi
+
+echo "==> publish the sample gateway"
 curl -sS -X POST "http://127.0.0.1:18080/v1/namespaces/${NS}/gateways/edge/publish" \
   -H "authorization: Bearer ${TOKEN}" \
   -H 'content-type: application/json' \
   -d '{"message":"kind deploy"}' >/dev/null
 kill "$CP_PF" 2>/dev/null || true
 trap - EXIT
+sleep 3
 
 echo "==> verify"
 kubectl -n "$NS" port-forward svc/data-plane 18000:80 >/dev/null 2>&1 &
@@ -91,7 +108,7 @@ for _ in $(seq 1 30); do
 done
 
 no_key="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: api.pingoway.test' http://127.0.0.1:18000/)"
-with_key="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: api.pingoway.test' -H 'x-api-key: k_live_replace_me' http://127.0.0.1:18000/)"
+with_key="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: api.pingoway.test' -H "x-api-key: ${API_KEY}" http://127.0.0.1:18000/)"
 echo "    without api key: ${no_key} (expect 401)"
 echo "    with api key:    ${with_key} (expect 200)"
 if [ "$with_key" != "200" ]; then
@@ -99,7 +116,7 @@ if [ "$with_key" != "200" ]; then
   kubectl -n "$NS" logs deploy/data-plane --tail=30 >&2 || true
   exit 1
 fi
-curl -sI -H 'Host: api.pingoway.test' -H 'x-api-key: k_live_replace_me' http://127.0.0.1:18000/ \
+curl -sI -H 'Host: api.pingoway.test' -H "x-api-key: ${API_KEY}" http://127.0.0.1:18000/ \
   | grep -iE '^(server|x-served-by|x-pingoway-snapshot):'
 kill "$DP_PF" 2>/dev/null || true
 trap - EXIT
@@ -109,7 +126,7 @@ vip="$(kubectl -n "$NS" get svc data-plane \
   -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)"
 if [ -n "$vip" ]; then
   vip_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
-    -H 'Host: api.pingoway.test' -H 'x-api-key: k_live_replace_me' "http://${vip}/")"
+    -H 'Host: api.pingoway.test' -H "x-api-key: ${API_KEY}" "http://${vip}/")"
   echo "    http://${vip}/ -> ${vip_code} (expect 200)"
   if [ "$vip_code" != "200" ]; then
     echo "LoadBalancer VIP is not reachable from this host; is MetalLB healthy?" >&2
@@ -157,12 +174,12 @@ Deployed.
   Interactive port-forwards:  ./scripts/kind-forward.sh
     portal         http://127.0.0.1:15173
     control API    http://127.0.0.1:18080
-    data plane     http://127.0.0.1:18000   Host: api.pingoway.test  x-api-key: k_live_replace_me
+    data plane     http://127.0.0.1:18000   Host: api.pingoway.test  x-api-key: ${API_KEY}
 
   Tokens: ${TOKEN} (publisher), editor-token (editor), viewer-token (viewer)
 
   LoadBalancer (MetalLB L2):  http://${vip}
-    curl -H 'Host: api.pingoway.test' -H 'x-api-key: k_live_replace_me' http://${vip}/
+    curl -H 'Host: api.pingoway.test' -H "x-api-key: ${API_KEY}" http://${vip}/
 
   Logs:    kubectl -n ${NS} logs deploy/data-plane -f
   Tear down: kind delete cluster --name ${CLUSTER}

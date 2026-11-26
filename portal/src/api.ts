@@ -1,4 +1,7 @@
 import type {
+  ConsumerDetail,
+  ConsumerSummary,
+  CreatedKey,
   GatewayDetail,
   GatewaySummary,
   Identity,
@@ -161,6 +164,42 @@ export const api = {
     return request<{ activeRevision: string; hash: string }>(
       `/v1/namespaces/${enc(namespace)}/gateways/${enc(name)}/rollback/${enc(revision)}`,
       { method: "POST" },
+    );
+  },
+
+  listConsumers(namespace: string) {
+    return request<{ items: ConsumerSummary[] }>(
+      `/v1/namespaces/${enc(namespace)}/consumers`,
+    );
+  },
+
+  createConsumer(namespace: string, name: string, displayName: string) {
+    return request<ConsumerSummary>(
+      `/v1/namespaces/${enc(namespace)}/consumers`,
+      {
+        method: "POST",
+        body: JSON.stringify({ name, displayName }),
+      },
+    );
+  },
+
+  getConsumer(namespace: string, name: string) {
+    return request<ConsumerDetail>(
+      `/v1/namespaces/${enc(namespace)}/consumers/${enc(name)}`,
+    );
+  },
+
+  createConsumerKey(namespace: string, name: string) {
+    return request<CreatedKey>(
+      `/v1/namespaces/${enc(namespace)}/consumers/${enc(name)}/keys`,
+      { method: "POST" },
+    );
+  },
+
+  revokeConsumerKey(namespace: string, name: string, keyId: string) {
+    return request<void>(
+      `/v1/namespaces/${enc(namespace)}/consumers/${enc(name)}/keys/${enc(keyId)}`,
+      { method: "DELETE" },
     );
   },
 };

@@ -212,10 +212,10 @@ and workloads, publishes the sample gateway, and verifies traffic:
 ```
 
 It creates a cluster named `pingoway`, deploys into the `pingoway` namespace with a
-bundled nginx demo backend, and checks that the gateway returns `401` without an
-API key and `200` with `k_live_replace_me`. It also installs MetalLB in L2 mode,
-so the data-plane `LoadBalancer` service gets a real address on the kind Docker
-network.
+bundled nginx demo backend, creates consumer `demo`, issues an API key, and
+checks that the gateway returns `401` without a key and `200` with it. The key
+is printed at the end. It also installs MetalLB in L2 mode, so the data-plane
+`LoadBalancer` service gets a real address on the kind Docker network.
 
 Interactive access:
 
@@ -227,7 +227,7 @@ Interactive access:
 #   viewer-token viewer
 # control API   http://127.0.0.1:18080
 # data plane    http://127.0.0.1:18000
-#   curl -H 'Host: api.pingoway.test' -H 'x-api-key: k_live_replace_me' http://127.0.0.1:18000/
+#   curl -H 'Host: api.pingoway.test' -H "x-api-key: ${API_KEY}" http://127.0.0.1:18000/
 ```
 
 `make kind-status` shows the CRs and pods; `make kind-down` deletes the cluster.
@@ -245,7 +245,7 @@ kubectl -n pingoway get svc data-plane
 # NAME         TYPE           CLUSTER-IP     EXTERNAL-IP      PORT(S)
 # data-plane   LoadBalancer   10.96.144.63   172.18.255.204   80:31997/TCP
 
-curl -i -H 'Host: api.pingoway.test' -H 'x-api-key: k_live_replace_me' \
+curl -i -H 'Host: api.pingoway.test' -H "x-api-key: ${API_KEY}" \
   http://172.18.255.204/
 ```
 
@@ -336,6 +336,10 @@ token is configured.
 | GET | `/v1/namespaces/{ns}/gateways/{gw}/revisions` | history |
 | POST | `/v1/namespaces/{ns}/gateways/{gw}/rollback/{rev}` | serve an old revision |
 | GET | `/v1/namespaces/{ns}/gateways/{gw}/snapshot` | the compiled artifact |
+| GET/POST | `/v1/namespaces/{ns}/consumers` | list / create consumers |
+| GET | `/v1/namespaces/{ns}/consumers/{consumer}` | detail + credential prefixes |
+| POST | `/v1/namespaces/{ns}/consumers/{consumer}/keys` | issue a key (shown once) |
+| DELETE | `/v1/namespaces/{ns}/consumers/{consumer}/keys/{id}` | revoke a key |
 
 Validation failures return `422` with every problem at once:
 
@@ -385,6 +389,36 @@ Tokens live in a JSON file (`PINGOWAY_TOKENS_FILE`), normally mounted from the
 role. With neither configured the API is open (anonymous publisher). Mutating
 requests emit `target: "audit"` events with actor, roles, gateway, revision and
 hash, so `RUST_LOG=audit=info` gives a clean audit stream.
+
+### Consumers and credentials
+
+A `Consumer` is an application that calls published APIs. Credentials are never
+stored in the gateway bundle:
+
+- API keys look like `pk_live_<prefix>_<secret>` and are shown **once**.
+- Only the SHA-256 hash and lookup prefix live in a labelled Secret.
+- The control plane reads those secrets and includes hashes in the data-plane
+  snapshot; plaintext never enters etcd or revision history.
+- Adding or revoking a key produces a new snapshot without creating a revision.
+
+Route them with `consumer_auth`:
+
+```json
+{
+  "id": "partner-auth",
+  "kind": "consumer_auth",
+  "config": { "consumers": ["acme"], "methods": ["api_key"] }
+}
+```
+
+```bash
+./scripts/consumer-demo.sh   # create demo consumer + key, migrate the route, test 401/200
+make consumer-demo
+```
+
+The portal’s **Consumers** tab creates consumers, issues/revokes keys, and shows
+each key once. The legacy `api_key` policy (inline plaintext keys) remains for
+compatibility and is deprecated.
 
 ### OIDC
 
@@ -572,6 +606,12 @@ This is a working vertical slice, not a hardened deployment.
 - `least_conn` is accepted by the compiler but the data plane still balances
   round-robin.
 - Rate limits are per data plane instance, not fleet-global.
+- Consumer self-service login (a second BFF client and developer console) is not
+  built yet; publishers manage consumers today.
+- The legacy inline `api_key` policy still exists for compatibility; use
+  `consumer_auth` for new routes.
+- Credentials are part of the snapshot hash but not of a revision, so adding or
+  revoking a key changes the served snapshot without creating a revision.
 - Per-route `timeoutMs` is compiled but not enforced.
 - Exact-host and path-prefix matching only; no wildcard hosts, header matching,
   or path parameters yet.
@@ -584,8 +624,8 @@ This is a working vertical slice, not a hardened deployment.
 
 ## Roadmap
 
-1. OIDC discovery + periodic JWKS refresh (validation and Keycloak integration
-   are done), and API-key management for consumers.
+1. Consumer self-service login and console (publisher-managed consumers, hashed
+   API keys, rotation/revocation are done), plus OAuth2 client credentials.
 2. mTLS on the distribution stream and per-pod identity.
 3. Path trie, wildcard hosts, header/query matchers, path parameters.
 4. OpenAPI import that generates routes and policies.

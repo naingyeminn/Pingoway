@@ -6,12 +6,13 @@ use crate::spec::LbAlgorithm;
 
 /// Bumped whenever the compiled contract changes shape. A data plane refuses
 /// snapshots it does not understand instead of guessing.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// The immutable artifact distributed to data planes.
 ///
 /// Ordering is deterministic (routes sorted by specificity, maps are
-/// `BTreeMap`s), so the hash is a stable identity for "this exact config".
+/// `BTreeMap`s, credentials sorted by prefix), so the hash is a stable identity
+/// for "this exact config".
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompiledSnapshot {
@@ -25,6 +26,9 @@ pub struct CompiledSnapshot {
     pub routes: Vec<CompiledRoute>,
     pub upstreams: BTreeMap<String, CompiledUpstream>,
     pub policies: BTreeMap<String, CompiledPolicy>,
+    /// Hashed consumer API keys. Plaintext never enters a snapshot.
+    #[serde(default)]
+    pub credentials: Vec<CompiledCredential>,
 }
 
 impl CompiledSnapshot {
@@ -39,6 +43,7 @@ impl CompiledSnapshot {
             routes: Vec::new(),
             upstreams: BTreeMap::new(),
             policies: BTreeMap::new(),
+            credentials: Vec::new(),
         }
     }
 
@@ -106,4 +111,26 @@ pub struct CompiledPolicy {
     pub id: String,
     pub kind: crate::spec::PolicyKind,
     pub config: serde_json::Value,
+}
+
+/// A hashed consumer credential. The plaintext key is shown once when created
+/// and never stored in a CR or snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompiledCredential {
+    pub consumer: String,
+    /// Lookup prefix baked into the key (`pk_live_<prefix>_<secret>`).
+    pub prefix: String,
+    /// Hex SHA-256 of the full key.
+    pub hash: String,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+}
+
+impl CompiledSnapshot {
+    pub fn find_credential(&self, prefix: &str) -> Option<&CompiledCredential> {
+        self.credentials
+            .iter()
+            .find(|credential| credential.prefix == prefix)
+    }
 }

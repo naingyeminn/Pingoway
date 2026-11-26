@@ -27,9 +27,28 @@ for url in https://portal.pingoway.test/ https://keycloak.pingoway.test/realms/p
   echo "    ${url} -> ${code}"
   [ "$code" = "200" ] || exit 1
 done
-code="$(curl -s "${curl_opts[@]}" -H 'x-api-key: k_live_replace_me' -o /dev/null -w '%{http_code}' https://api.pingoway.test/)"
+
+echo "==> consumer credential"
+curl -s "${curl_opts[@]}" -o /dev/null \
+  -H 'authorization: Bearer dev-token' -H 'content-type: application/json' \
+  -d '{"name":"demo","displayName":"Demo consumer"}' \
+  https://portal.pingoway.test/v1/namespaces/pingoway/consumers || true
+key_json="$(curl -s "${curl_opts[@]}" -X POST \
+  -H 'authorization: Bearer dev-token' \
+  https://portal.pingoway.test/v1/namespaces/pingoway/consumers/demo/keys)"
+api_key="$(echo "$key_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("key",""))')"
+if [ -z "$api_key" ]; then
+  echo "could not create a consumer key: ${key_json}" >&2
+  exit 1
+fi
+sleep 2
+
+code="$(curl -s "${curl_opts[@]}" -H "x-api-key: ${api_key}" -o /dev/null -w '%{http_code}' https://api.pingoway.test/)"
 echo "    api (with key) -> ${code}"
 [ "$code" = "200" ] || exit 1
+no_key="$(curl -s "${curl_opts[@]}" -o /dev/null -w '%{http_code}' https://api.pingoway.test/)"
+echo "    api (no key)   -> ${no_key}"
+[ "$no_key" = "401" ] || exit 1
 
 echo "==> BFF login over HTTPS"
 curl -s "${curl_opts[@]}" -c "$tmp/portal.jar" -b "$tmp/portal.jar" \

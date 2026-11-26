@@ -104,8 +104,10 @@ pub struct PolicySpec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PolicyKind {
-    /// Reject requests without a listed key in `config.keys`.
+    /// Legacy inline keys. Deprecated; use `consumer_auth` for hashed keys.
     ApiKey,
+    /// Authenticate against consumer credentials (hashed API keys).
+    ConsumerAuth,
     /// Fixed-window per-route limit from `config.rps`.
     RateLimit,
     /// `config.allowOrigin` (default `*`).
@@ -118,6 +120,7 @@ impl PolicyKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::ApiKey => "api_key",
+            Self::ConsumerAuth => "consumer_auth",
             Self::RateLimit => "rate_limit",
             Self::Cors => "cors",
             Self::HeaderTransform => "header_transform",

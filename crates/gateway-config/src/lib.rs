@@ -16,10 +16,11 @@ pub mod error;
 pub mod snapshot;
 pub mod spec;
 
-pub use compile::compile;
+pub use compile::{compile, compile_with_credentials};
 pub use error::ValidationError;
 pub use snapshot::{
-    CompiledPolicy, CompiledRoute, CompiledSnapshot, CompiledUpstream, Endpoint, SCHEMA_VERSION,
+    CompiledCredential, CompiledPolicy, CompiledRoute, CompiledSnapshot, CompiledUpstream, Endpoint,
+    SCHEMA_VERSION,
 };
 pub use spec::{
     EndpointSpec, LbAlgorithm, PolicyKind, PolicySpec, RouteSpec, SpecBundle, UpstreamSpec,

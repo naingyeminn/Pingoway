@@ -8,6 +8,7 @@ use pingora_core::{Error, Result};
 use pingora_http::{RequestHeader, ResponseHeader};
 use pingora_proxy::{ProxyHttp, Session};
 
+use crate::credentials;
 use crate::limits::RateLimiter;
 use crate::metrics::GatewayMetrics;
 use crate::routing;
@@ -41,6 +42,7 @@ pub struct RequestContext {
     route: Option<CompiledRoute>,
     upstream: Option<CompiledUpstream>,
     policies: Vec<CompiledPolicy>,
+    consumer: Option<String>,
     snapshot_hash: String,
 }
 
@@ -93,35 +95,82 @@ impl ProxyHttp for GatewayProxy {
             .filter_map(|id| snapshot.policies.get(id).cloned())
             .collect();
 
-        // Auth before anything expensive.
+        // Auth before anything expensive: legacy inline keys first, then
+        // hashed consumer credentials.
         for policy in &policies {
-            if policy.kind != PolicyKind::ApiKey {
-                continue;
-            }
+            match policy.kind {
+                PolicyKind::ApiKey => {
+                    let header = policy
+                        .config
+                        .get("header")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("x-api-key");
+                    let provided = header_value(session, header).unwrap_or_default();
+                    let allowed = policy
+                        .config
+                        .get("keys")
+                        .and_then(|value| value.as_array())
+                        .is_some_and(|keys| {
+                            keys.iter()
+                                .any(|key| key.as_str() == Some(provided.as_str()))
+                        });
 
-            let header = policy
-                .config
-                .get("header")
-                .and_then(|value| value.as_str())
-                .unwrap_or("x-api-key");
-            let provided = header_value(session, header).unwrap_or_default();
-            let allowed = policy
-                .config
-                .get("keys")
-                .and_then(|value| value.as_array())
-                .is_some_and(|keys| {
-                    keys.iter()
-                        .any(|key| key.as_str() == Some(provided.as_str()))
-                });
+                    if !allowed {
+                        session.respond_error(401).await?;
+                        return Ok(true);
+                    }
+                }
+                PolicyKind::ConsumerAuth => {
+                    let accepts_api_key = policy
+                        .config
+                        .get("methods")
+                        .and_then(|value| value.as_array())
+                        .is_none_or(|methods| {
+                            methods.iter().any(|method| method.as_str() == Some("api_key"))
+                        });
+                    if !accepts_api_key {
+                        session.respond_error(401).await?;
+                        return Ok(true);
+                    }
 
-            if !allowed {
-                session.respond_error(401).await?;
-                return Ok(true);
+                    let header = policy
+                        .config
+                        .get("header")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("x-api-key");
+                    let provided = header_value(session, header).unwrap_or_default();
+                    let consumers: Vec<String> = policy
+                        .config
+                        .get("consumers")
+                        .and_then(|value| value.as_array())
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(|item| item.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+
+                    match credentials::verify(&snapshot, &consumers, &provided) {
+                        Some(credential) => {
+                            ctx.consumer = Some(credential.consumer.clone());
+                        }
+                        None => {
+                            session.respond_error(401).await?;
+                            return Ok(true);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
 
-        // Then quotas, keyed by client identity where we have one.
-        let client = header_value(session, "x-api-key").unwrap_or_else(|| "anonymous".to_string());
+        // Then quotas, keyed by consumer identity where we have one.
+        let client = ctx
+            .consumer
+            .clone()
+            .or_else(|| header_value(session, "x-api-key"))
+            .unwrap_or_else(|| "anonymous".to_string());
         for policy in &policies {
             if policy.kind != PolicyKind::RateLimit {
                 continue;
@@ -281,11 +330,12 @@ impl ProxyHttp for GatewayProxy {
         self.metrics.observe(route, code);
 
         log::info!(
-            "{} {} -> {} route={} snapshot={}",
+            "{} {} -> {} route={} consumer={} snapshot={}",
             session.req_header().method,
             session.req_header().uri.path(),
             code,
             route,
+            ctx.consumer.as_deref().unwrap_or("-"),
             ctx.snapshot_hash
         );
     }

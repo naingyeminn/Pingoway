@@ -2,20 +2,26 @@ use std::collections::BTreeMap;
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use chrono::Utc;
 use gateway_config::{compile, SpecBundle};
+use k8s_openapi::api::core::v1::Secret;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
-use kube::api::{ListParams, Patch, PatchParams, PostParams};
+use k8s_openapi::ByteString;
+use kube::api::{DeleteParams, ListParams, Patch, PatchParams, PostParams};
+use rand::distributions::Alphanumeric;
+use rand::Rng;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 
 use crate::auth::{Auth, Role};
 use crate::crd::{
-    gateway_label, ConfigRevision, ConfigRevisionSpec, Gateway, GatewaySpec, GatewayStatus,
+    gateway_label, ConfigRevision, ConfigRevisionSpec, Consumer, ConsumerSpec, Gateway,
+    GatewaySpec, GatewayStatus, CREDENTIAL_CONSUMER_LABEL, CREDENTIAL_ID_LABEL, CREDENTIAL_LABEL,
     GATEWAY_LABEL,
 };
 use crate::error::ApiError;
@@ -44,6 +50,22 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
             post(rollback),
         )
         .route("/v1/namespaces/{ns}/gateways/{gw}/snapshot", get(snapshot))
+        .route(
+            "/v1/namespaces/{ns}/consumers",
+            get(list_consumers).post(create_consumer),
+        )
+        .route(
+            "/v1/namespaces/{ns}/consumers/{consumer}",
+            get(get_consumer),
+        )
+        .route(
+            "/v1/namespaces/{ns}/consumers/{consumer}/keys",
+            post(create_consumer_key),
+        )
+        .route(
+            "/v1/namespaces/{ns}/consumers/{consumer}/keys/{key_id}",
+            delete(revoke_consumer_key),
+        )
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::auth::require_token,
@@ -408,6 +430,300 @@ async fn snapshot(
     Ok(Json(
         serde_json::to_value(compiled).expect("compiled snapshot serializes"),
     ))
+}
+
+// ---------------------------------------------------------------------------
+// Consumers and credentials
+// ---------------------------------------------------------------------------
+
+fn consumer_api(state: &AppState) -> kube::Api<Consumer> {
+    kube::Api::namespaced(state.kube.clone(), &state.settings.namespace)
+}
+
+fn credential_api(state: &AppState) -> kube::Api<Secret> {
+    kube::Api::namespaced(state.kube.clone(), &state.settings.namespace)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateConsumerRequest {
+    name: String,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    owner_sub: Option<String>,
+    #[serde(default)]
+    owner_email: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+async fn list_consumers(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(ns): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Viewer)?;
+
+    let list = consumer_api(&state).list(&ListParams::default()).await?;
+    let items: Vec<Value> = list.items.iter().map(consumer_summary).collect();
+    Ok(Json(json!({ "items": items })))
+}
+
+async fn create_consumer(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(ns): Path<String>,
+    Json(body): Json<CreateConsumerRequest>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Publisher)?;
+
+    let name = body.name.trim().to_string();
+    if !is_dns_label(&name) {
+        return Err(ApiError::bad_request(
+            "consumer name must be a lowercase DNS label (letters, digits, `-`, max 63)",
+        ));
+    }
+
+    let display_name = body
+        .display_name
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| name.clone());
+
+    let consumer = Consumer {
+        metadata: ObjectMeta {
+            name: Some(name.clone()),
+            ..ObjectMeta::default()
+        },
+        spec: ConsumerSpec {
+            display_name,
+            owner_sub: body.owner_sub.unwrap_or_default(),
+            owner_email: body.owner_email.unwrap_or_default(),
+            description: body.description.unwrap_or_default(),
+        },
+    };
+
+    let created = consumer_api(&state)
+        .create(&PostParams::default(), &consumer)
+        .await?;
+
+    state.trigger_reconcile();
+    tracing::info!(
+        target: "audit",
+        action = "consumer.create",
+        actor = %auth.0.name,
+        consumer = %name,
+        "consumer created"
+    );
+
+    Ok((StatusCode::CREATED, Json(consumer_summary(&created))))
+}
+
+async fn get_consumer(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, consumer)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Viewer)?;
+
+    let consumer = consumer_api(&state).get(&consumer).await?;
+    let credentials = credentials_for(&state, &consumer.metadata.name.clone().unwrap_or_default()).await?;
+
+    Ok(Json(json!({
+        "consumer": consumer_summary(&consumer),
+        "credentials": credentials,
+    })))
+}
+
+async fn create_consumer_key(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, consumer)): Path<(String, String)>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Publisher)?;
+
+    // The consumer must exist before it owns credentials.
+    consumer_api(&state).get(&consumer).await?;
+
+    let prefix = random_token(8);
+    let key_id = random_token(6);
+    let secret_part = random_token(32);
+    let key = format!("pk_live_{prefix}_{secret_part}");
+    let hash = hex::encode(Sha256::digest(key.as_bytes()));
+    let created_at = Utc::now().to_rfc3339();
+    let scopes = "[]".to_string();
+
+    let mut data = BTreeMap::new();
+    data.insert(
+        "consumer".to_string(),
+        ByteString(consumer.as_bytes().to_vec()),
+    );
+    data.insert("prefix".to_string(), ByteString(prefix.as_bytes().to_vec()));
+    data.insert("hash".to_string(), ByteString(hash.as_bytes().to_vec()));
+    data.insert("scopes".to_string(), ByteString(scopes.as_bytes().to_vec()));
+    data.insert(
+        "createdAt".to_string(),
+        ByteString(created_at.as_bytes().to_vec()),
+    );
+
+    let mut labels = BTreeMap::new();
+    labels.insert(CREDENTIAL_LABEL.to_string(), "true".to_string());
+    labels.insert(CREDENTIAL_CONSUMER_LABEL.to_string(), consumer.clone());
+    labels.insert(CREDENTIAL_ID_LABEL.to_string(), key_id.clone());
+
+    let credential = Secret {
+        metadata: ObjectMeta {
+            name: Some(format!("pingoway-cred-{consumer}-{key_id}")),
+            labels: Some(labels),
+            ..ObjectMeta::default()
+        },
+        data: Some(data),
+        ..Secret::default()
+    };
+
+    credential_api(&state)
+        .create(&PostParams::default(), &credential)
+        .await?;
+
+    state.trigger_reconcile();
+    tracing::info!(
+        target: "audit",
+        action = "credential.create",
+        actor = %auth.0.name,
+        consumer = %consumer,
+        prefix = %prefix,
+        "api key created"
+    );
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "key": key,
+            "id": key_id,
+            "prefix": prefix,
+            "consumer": consumer,
+            "createdAt": created_at,
+            "scopes": [],
+            "note": "this is the only time the key is shown",
+        })),
+    ))
+}
+
+async fn revoke_consumer_key(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, consumer, key_id)): Path<(String, String, String)>,
+) -> Result<StatusCode, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Publisher)?;
+
+    let name = format!("pingoway-cred-{consumer}-{key_id}");
+    let credential = credential_api(&state)
+        .get(&name)
+        .await
+        .map_err(|_| ApiError::not_found(format!("credential `{key_id}` not found")))?;
+
+    let belongs = credential
+        .metadata
+        .labels
+        .as_ref()
+        .and_then(|labels| labels.get(CREDENTIAL_CONSUMER_LABEL))
+        .is_some_and(|value| value == &consumer);
+    if !belongs {
+        return Err(ApiError::not_found(format!(
+            "credential `{key_id}` does not belong to `{consumer}`"
+        )));
+    }
+
+    credential_api(&state)
+        .delete(&name, &DeleteParams::default())
+        .await?;
+
+    state.trigger_reconcile();
+    tracing::info!(
+        target: "audit",
+        action = "credential.revoke",
+        actor = %auth.0.name,
+        consumer = %consumer,
+        credential = %key_id,
+        "api key revoked"
+    );
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn credentials_for(
+    state: &AppState,
+    consumer: &str,
+) -> Result<Vec<Value>, ApiError> {
+    let selector = format!("{CREDENTIAL_CONSUMER_LABEL}={consumer}");
+    let list = credential_api(state)
+        .list(&ListParams::default().labels(&selector))
+        .await?;
+    Ok(list.items.iter().map(credential_summary).collect())
+}
+
+fn consumer_summary(consumer: &Consumer) -> Value {
+    json!({
+        "name": consumer.metadata.name,
+        "displayName": consumer.spec.display_name,
+        "ownerSub": consumer.spec.owner_sub,
+        "ownerEmail": consumer.spec.owner_email,
+        "description": consumer.spec.description,
+        "createdAt": consumer
+            .metadata
+            .creation_timestamp
+            .as_ref()
+            .map(|time| time.0.to_string()),
+    })
+}
+
+fn credential_summary(secret: &Secret) -> Value {
+    let text = |key: &str| {
+        secret
+            .data
+            .as_ref()
+            .and_then(|data| data.get(key))
+            .and_then(|value| String::from_utf8(value.0.clone()).ok())
+    };
+
+    json!({
+        "id": secret
+            .metadata
+            .labels
+            .as_ref()
+            .and_then(|labels| labels.get(CREDENTIAL_ID_LABEL))
+            .cloned(),
+        "prefix": text("prefix"),
+        "consumer": text("consumer"),
+        "scopes": text("scopes")
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .unwrap_or_else(|| json!([])),
+        "createdAt": text("createdAt"),
+    })
+}
+
+fn random_token(length: usize) -> String {
+    rand::thread_rng()
+        .sample_iter(&Alphanumeric)
+        .take(length)
+        .map(char::from)
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
+fn is_dns_label(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 63
+        && !value.starts_with('-')
+        && !value.ends_with('-')
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
 }
 
 // ---------------------------------------------------------------------------

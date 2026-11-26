@@ -18,12 +18,11 @@ spec:
         tls: false
         lb: round_robin
     policies:
-      - id: partner-keys
-        kind: api_key
+      - id: demo-auth
+        kind: consumer_auth
         config:
-          header: x-api-key
-          keys:
-            - k_live_replace_me
+          consumers: ["demo"]
+          methods: ["api_key"]
       - id: burst
         kind: rate_limit
         config:
@@ -41,4 +40,4 @@ spec:
         priority: 0
         upstream: example-app
         stripPrefix: false
-        policies: ["partner-keys", "burst", "branding"]
+        policies: ["demo-auth", "burst", "branding"]

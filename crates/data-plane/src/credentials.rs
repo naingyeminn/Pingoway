@@ -1,0 +1,100 @@
+use gateway_config::{CompiledCredential, CompiledSnapshot};
+use sha2::{Digest, Sha256};
+
+/// Verify a presented API key against hashed credentials in the snapshot.
+///
+/// Key format: `pk_<env>_<prefix>_<secret>`. The prefix is only a lookup aid;
+/// the full key is hashed and compared in constant time.
+pub fn verify<'a>(
+    snapshot: &'a CompiledSnapshot,
+    allowed_consumers: &[String],
+    key: &str,
+) -> Option<&'a CompiledCredential> {
+    let prefix = prefix_of(key)?;
+    let credential = snapshot.find_credential(prefix)?;
+
+    if !allowed_consumers.is_empty()
+        && !allowed_consumers
+            .iter()
+            .any(|consumer| consumer == &credential.consumer)
+    {
+        return None;
+    }
+
+    let digest = Sha256::digest(key.as_bytes());
+    let presented = hex::encode(digest);
+    if constant_time_eq(&presented, &credential.hash) {
+        Some(credential)
+    } else {
+        None
+    }
+}
+
+fn prefix_of(key: &str) -> Option<&str> {
+    let mut parts = key.split('_');
+    if parts.next()? != "pk" {
+        return None;
+    }
+    let _environment = parts.next()?;
+    let prefix = parts.next()?;
+    let secret = parts.next()?;
+    if prefix.is_empty() || secret.is_empty() || parts.next().is_some() {
+        return None;
+    }
+    Some(prefix)
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gateway_config::{SpecBundle, compile_with_credentials};
+
+    fn snapshot(key: &str) -> CompiledSnapshot {
+        let credential = CompiledCredential {
+            consumer: "acme".into(),
+            prefix: "abcd1234".into(),
+            hash: hex::encode(Sha256::digest(key.as_bytes())),
+            scopes: vec![],
+        };
+        compile_with_credentials(
+            &SpecBundle::default(),
+            "edge",
+            1,
+            "now",
+            &[credential],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn accepts_matching_keys_for_allowed_consumers() {
+        let key = "pk_live_abcd1234_secretsecretsecretsecret";
+        let snapshot = snapshot(key);
+        let credential = verify(&snapshot, &[], key).unwrap();
+        assert_eq!(credential.consumer, "acme");
+
+        assert!(verify(&snapshot, &["acme".to_string()], key).is_some());
+        assert!(verify(&snapshot, &["other".to_string()], key).is_none());
+    }
+
+    #[test]
+    fn rejects_wrong_and_malformed_keys() {
+        let snapshot = snapshot("pk_live_abcd1234_secretsecretsecretsecret");
+        assert!(verify(&snapshot, &[], "pk_live_abcd1234_wrong").is_none());
+        assert!(verify(&snapshot, &[], "not-a-key").is_none());
+        assert!(verify(&snapshot, &[], "").is_none());
+        assert!(verify(&snapshot, &[], "pk_live_ffffffff_secret").is_none());
+    }
+}

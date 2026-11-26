@@ -15,6 +15,37 @@ export interface SessionInfo {
   via: string;
 }
 
+export interface ConsumerSummary {
+  name: string;
+  displayName: string;
+  ownerSub?: string;
+  ownerEmail?: string;
+  description?: string;
+  createdAt?: string;
+}
+
+export interface CredentialInfo {
+  id: string;
+  prefix: string;
+  consumer: string;
+  scopes: string[];
+  createdAt?: string;
+}
+
+export interface ConsumerDetail {
+  consumer: ConsumerSummary;
+  credentials: CredentialInfo[];
+}
+
+export interface CreatedKey {
+  key: string;
+  id: string;
+  prefix: string;
+  consumer: string;
+  createdAt: string;
+  note?: string;
+}
+
 export interface EndpointSpec {
   host: string;
   port: number;

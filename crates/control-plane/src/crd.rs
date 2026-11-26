@@ -90,6 +90,33 @@ pub struct ConfigRevisionSpec {
     pub bundle: SpecBundle,
 }
 
+/// An API consumer (an application or team) that owns credentials.
+#[derive(CustomResource, Deserialize, Serialize, Clone, Debug)]
+#[kube(
+    group = "gateway.pingoway.dev",
+    version = "v1alpha1",
+    kind = "Consumer",
+    plural = "consumers",
+    shortname = "consumer",
+    namespaced,
+    schema = "disabled"
+)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsumerSpec {
+    pub display_name: String,
+    #[serde(default)]
+    pub owner_sub: String,
+    #[serde(default)]
+    pub owner_email: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// Label keys for credentials stored in Secrets.
+pub const CREDENTIAL_LABEL: &str = "pingoway.dev/credential";
+pub const CREDENTIAL_CONSUMER_LABEL: &str = "pingoway.dev/consumer";
+pub const CREDENTIAL_ID_LABEL: &str = "pingoway.dev/credential-id";
+
 /// Label key used to list revisions for a gateway.
 pub const GATEWAY_LABEL: &str = "pingoway.dev/gateway";
 

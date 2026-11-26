@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::error::ValidationError;
 use crate::snapshot::{
-    CompiledPolicy, CompiledRoute, CompiledSnapshot, CompiledUpstream, Endpoint, SCHEMA_VERSION,
+    CompiledCredential, CompiledPolicy, CompiledRoute, CompiledSnapshot, CompiledUpstream,
+    Endpoint, SCHEMA_VERSION,
 };
 use crate::spec::{
     EndpointSpec, LbAlgorithm, PolicyKind, PolicySpec, RouteSpec, SpecBundle,
@@ -24,6 +25,19 @@ pub fn compile(
     sequence: u64,
     generated_at: &str,
 ) -> Result<CompiledSnapshot, Vec<ValidationError>> {
+    compile_with_credentials(bundle, gateway, sequence, generated_at, &[])
+}
+
+/// Like [`compile`], but includes hashed consumer credentials in the snapshot.
+/// Credentials are not part of the publisher bundle; the control plane reads
+/// them from Secrets and passes them here.
+pub fn compile_with_credentials(
+    bundle: &SpecBundle,
+    gateway: &str,
+    sequence: u64,
+    generated_at: &str,
+    credentials: &[CompiledCredential],
+) -> Result<CompiledSnapshot, Vec<ValidationError>> {
     let mut errors = Vec::new();
 
     let upstreams = compile_upstreams(bundle, &mut errors);
@@ -34,6 +48,14 @@ pub fn compile(
         return Err(errors);
     }
 
+    let mut credentials: Vec<CompiledCredential> = credentials
+        .iter()
+        .filter(|credential| !credential.prefix.is_empty() && !credential.hash.is_empty())
+        .cloned()
+        .collect();
+    credentials.sort_by(|a, b| a.prefix.cmp(&b.prefix));
+    credentials.dedup_by(|a, b| a.prefix == b.prefix);
+
     Ok(CompiledSnapshot {
         schema_version: SCHEMA_VERSION,
         gateway: gateway.to_string(),
@@ -43,6 +65,7 @@ pub fn compile(
         routes,
         upstreams,
         policies,
+        credentials,
     }
     .seal())
 }
@@ -176,6 +199,41 @@ fn validate_policy_config(path: &str, policy: &PolicySpec, errors: &mut Vec<Vali
                     format!("{config_path}.keys"),
                     "api_key policies need a non-empty `keys` array of strings",
                 ));
+            }
+        }
+        PolicyKind::ConsumerAuth => {
+            let config_path = format!("{path}.config");
+            if let Some(consumers) = policy.config.get("consumers") {
+                let valid = consumers
+                    .as_array()
+                    .is_some_and(|items| items.iter().all(|item| item.is_string()));
+                if !valid {
+                    errors.push(ValidationError::new(
+                        format!("{config_path}.consumers"),
+                        "`consumers` must be an array of consumer names",
+                    ));
+                }
+            }
+            if let Some(methods) = policy.config.get("methods") {
+                let valid = methods.as_array().is_some_and(|items| {
+                    items.iter().filter_map(|item| item.as_str()).all(|method| {
+                        matches!(method, "api_key" | "oauth2")
+                    })
+                });
+                if !valid {
+                    errors.push(ValidationError::new(
+                        format!("{config_path}.methods"),
+                        "`methods` may contain `api_key` and/or `oauth2`",
+                    ));
+                }
+            }
+            if let Some(header) = policy.config.get("header") {
+                if !header.is_string() {
+                    errors.push(ValidationError::new(
+                        format!("{config_path}.header"),
+                        "`header` must be a string",
+                    ));
+                }
             }
         }
         PolicyKind::RateLimit => {
@@ -557,6 +615,55 @@ mod tests {
 
         let errors = compile(&b, "edge", 1, "now").unwrap_err();
         assert!(errors.iter().any(|e| e.path == "policies[0].config.keys"));
+    }
+
+    #[test]
+    fn validates_consumer_auth_config() {
+        let mut b = bundle(vec![route("r1", None, "/")]);
+        b.policies.push(PolicySpec {
+            id: "auth".into(),
+            kind: PolicyKind::ConsumerAuth,
+            config: json!({ "consumers": "not-an-array" }),
+        });
+        b.routes[0].policies = vec!["auth".into()];
+
+        let errors = compile(&b, "edge", 1, "now").unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.path == "policies[0].config.consumers"));
+    }
+
+    #[test]
+    fn includes_sorted_credentials_in_the_hash() {
+        let credentials = vec![
+            CompiledCredential {
+                consumer: "beta".into(),
+                prefix: "zzzzzzzz".into(),
+                hash: "11".repeat(32),
+                scopes: vec![],
+            },
+            CompiledCredential {
+                consumer: "alpha".into(),
+                prefix: "aaaaaaaa".into(),
+                hash: "22".repeat(32),
+                scopes: vec!["orders:read".into()],
+            },
+        ];
+
+        let without = compile(&bundle(vec![route("r1", None, "/")]), "edge", 1, "now").unwrap();
+        let with = compile_with_credentials(
+            &bundle(vec![route("r1", None, "/")]),
+            "edge",
+            1,
+            "now",
+            &credentials,
+        )
+        .unwrap();
+
+        assert_eq!(with.credentials[0].prefix, "aaaaaaaa");
+        assert_eq!(with.credentials[1].prefix, "zzzzzzzz");
+        assert_ne!(with.hash, without.hash);
+        assert!(with.find_credential("aaaaaaaa").is_some());
     }
 
     #[test]

@@ -190,6 +190,55 @@ textarea:focus {
   font-size: 20px;
 }
 
+.consumer-layout {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: 18px;
+}
+
+.consumer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.consumer-detail {
+  min-width: 0;
+}
+
+.cred-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.cred-table th,
+.cred-table td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.cred-table th {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.key-value {
+  display: block;
+  margin: 8px 0;
+  padding: 8px 10px;
+  background: #0b0e14;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 12px;
+  word-break: break-all;
+  user-select: all;
+}
+
 a.button {
   display: inline-block;
   text-align: center;

@@ -13,6 +13,9 @@ import {
   newPolicy,
   newRoute,
   newUpstream,
+  type ConsumerDetail,
+  type ConsumerSummary,
+  type CreatedKey,
   type GatewayDetail,
   type GatewaySummary,
   type Identity,
@@ -25,7 +28,7 @@ import {
 
 const NAMESPACE = import.meta.env.VITE_NAMESPACE ?? "default";
 
-type Tab = "routes" | "upstreams" | "policies";
+type Tab = "routes" | "upstreams" | "policies" | "consumers";
 type Notice = { kind: "idle" | "ok" | "error"; text: string };
 
 export default function App() {
@@ -418,20 +421,22 @@ export default function App() {
               )}
 
               <nav className="tabs">
-                {(["routes", "upstreams", "policies"] as Tab[]).map((name) => (
+                {(["routes", "upstreams", "policies", "consumers"] as Tab[]).map((name) => (
                   <button
                     key={name}
                     className={tab === name ? "active" : ""}
                     onClick={() => setTab(name)}
                   >
                     {name}
-                    <span className="count">
-                      {name === "routes"
-                        ? bundle.routes.length
-                        : name === "upstreams"
-                          ? bundle.upstreams.length
-                          : bundle.policies.length}
-                    </span>
+                    {name !== "consumers" && (
+                      <span className="count">
+                        {name === "routes"
+                          ? bundle.routes.length
+                          : name === "upstreams"
+                            ? bundle.upstreams.length
+                            : bundle.policies.length}
+                      </span>
+                    )}
                   </button>
                 ))}
               </nav>
@@ -439,6 +444,7 @@ export default function App() {
               {tab === "routes" && <RoutesEditor bundle={bundle} onChange={edit} />}
               {tab === "upstreams" && <UpstreamsEditor bundle={bundle} onChange={edit} />}
               {tab === "policies" && <PoliciesEditor bundle={bundle} onChange={edit} />}
+              {tab === "consumers" && <ConsumersPanel canPublish={canPublish} />}
 
               <div className="actions">
                 <button onClick={validate} disabled={busy || !canEdit}>
@@ -818,6 +824,8 @@ function PoliciesEditor({
         <pre>{`[
   { "id": "partner-keys", "kind": "api_key",
     "config": { "header": "x-api-key", "keys": ["k_live_abc"] } },
+  { "id": "partner-auth", "kind": "consumer_auth",
+    "config": { "consumers": ["acme"], "methods": ["api_key"] } },
   { "id": "burst", "kind": "rate_limit",
     "config": { "rps": 50 } },
   { "id": "cors", "kind": "cors",
@@ -853,8 +861,223 @@ function PoliciesEditor({
 // Bits
 // ---------------------------------------------------------------------------
 
-function Field({ label, children }: { label: string; children: ReactNode }) {
+function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
+  const [items, setItems] = useState<ConsumerSummary[]>([]);
+  const [selected, setSelected] = useState("");
+  const [detail, setDetail] = useState<ConsumerDetail | null>(null);
+  const [name, setName] = useState("");
+  const [display, setDisplay] = useState("");
+  const [created, setCreated] = useState<CreatedKey | null>(null);
+  const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
+  const [busy, setBusy] = useState(false);
+
+  async function loadList() {
+    try {
+      const { items: next } = await api.listConsumers(NAMESPACE);
+      setItems(next);
+      setSelected((current) => current || next[0]?.name || "");
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    }
+  }
+
+  async function loadDetail(consumer: string) {
+    if (!consumer) {
+      setDetail(null);
+      return;
+    }
+    try {
+      setDetail(await api.getConsumer(NAMESPACE, consumer));
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    }
+  }
+
+  useEffect(() => {
+    void loadList();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    void loadDetail(selected);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected]);
+
+  async function createConsumer() {
+    if (!name.trim()) return;
+    setBusy(true);
+    try {
+      const consumer = await api.createConsumer(
+        NAMESPACE,
+        name.trim(),
+        display.trim() || name.trim(),
+      );
+      setName("");
+      setDisplay("");
+      setNotice({ kind: "ok", text: `Consumer ${consumer.name} created.` });
+      await loadList();
+      setSelected(consumer.name);
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createKey() {
+    if (!selected) return;
+    setBusy(true);
+    try {
+      const key = await api.createConsumerKey(NAMESPACE, selected);
+      setCreated(key);
+      setNotice({ kind: "ok", text: "Key created. Copy it now — it is shown once." });
+      await loadDetail(selected);
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revoke(id: string) {
+    if (!selected) return;
+    if (!window.confirm(`Revoke key ${id}? Requests using it will fail after the next snapshot.`)) {
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.revokeConsumerKey(NAMESPACE, selected, id);
+      setCreated(null);
+      setNotice({ kind: "ok", text: `Key ${id} revoked.` });
+      await loadDetail(selected);
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyKey() {
+    if (!created) return;
+    try {
+      await navigator.clipboard.writeText(created.key);
+      setNotice({ kind: "ok", text: "Key copied to the clipboard." });
+    } catch {
+      setNotice({ kind: "error", text: "Could not access the clipboard; select the key manually." });
+    }
+  }
+
   return (
+    <div className="consumer-layout">
+      <div className="consumer-list">
+        <div className="stack">
+          <input
+            value={name}
+            placeholder="consumer-name (dns label)"
+            onChange={(event) => setName(event.target.value)}
+          />
+          <input
+            value={display}
+            placeholder="display name"
+            onChange={(event) => setDisplay(event.target.value)}
+          />
+          <button onClick={createConsumer} disabled={busy || !canPublish}>
+            Create consumer
+          </button>
+        </div>
+        <ul className="gateway-list">
+          {items.map((consumer) => (
+            <li
+              key={consumer.name}
+              className={consumer.name === selected ? "active" : ""}
+              onClick={() => setSelected(consumer.name)}
+            >
+              <span className="name">{consumer.displayName || consumer.name}</span>
+              <span className="hash">{consumer.name}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      <div className="consumer-detail">
+        {!detail ? (
+          <p className="muted">Select or create a consumer.</p>
+        ) : (
+          <>
+            <h3>{detail.consumer.displayName}</h3>
+            <p className="muted small">
+              {detail.consumer.description || "No description"} · owner:{" "}
+              {detail.consumer.ownerEmail || "—"}
+            </p>
+
+            <div className="actions">
+              <button onClick={createKey} disabled={busy || !canPublish}>
+                Create API key
+              </button>
+            </div>
+
+            {created && (
+              <div className="notice ok">
+                <div>
+                  <strong>Copy this key now — it is not shown again.</strong>
+                </div>
+                <code className="key-value">{created.key}</code>
+                <div className="actions">
+                  <button onClick={copyKey}>Copy</button>
+                  <button className="link" onClick={() => setCreated(null)}>
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <h3>Credentials</h3>
+            {detail.credentials.length === 0 ? (
+              <p className="muted">No keys yet.</p>
+            ) : (
+              <table className="cred-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Prefix</th>
+                    <th>Created</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {detail.credentials.map((credential) => (
+                    <tr key={credential.id}>
+                      <td className="mono">{credential.id}</td>
+                      <td className="mono">{credential.prefix}</td>
+                      <td className="muted small">
+                        {credential.createdAt
+                          ? new Date(credential.createdAt).toLocaleString()
+                          : "—"}
+                      </td>
+                      <td>
+                        <button
+                          className="danger small"
+                          disabled={busy || !canPublish}
+                          onClick={() => revoke(credential.id)}
+                        >
+                          Revoke
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+
+            {notice.text && <div className={`notice ${notice.kind}`}>{notice.text}</div>}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }) {  return (
     <label className="field">
       <span>{label}</span>
       {children}

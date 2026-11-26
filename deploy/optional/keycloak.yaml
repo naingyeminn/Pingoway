@@ -9,6 +9,9 @@ metadata:
     app: keycloak
 spec:
   replicas: 1
+  # H2 is single-writer; never run two pods against the same volume.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: keycloak

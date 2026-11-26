@@ -1,5 +1,5 @@
 .PHONY: fmt check test build portal crds run-control run-data \
-	kind-up kind-forward kind-down kind-status metallb oidc-demo keycloak-demo bff-demo gateway-ingress ingress-smoke
+	kind-up kind-forward kind-down kind-status metallb oidc-demo keycloak-demo bff-demo consumer-demo gateway-ingress ingress-smoke
 
 fmt:
 	cargo fmt --all
@@ -45,6 +45,9 @@ keycloak-demo:
 
 bff-demo:
 	./scripts/bff-demo.sh
+
+consumer-demo:
+	./scripts/consumer-demo.sh
 
 gateway-ingress:
 	./scripts/gateway-ingress.sh

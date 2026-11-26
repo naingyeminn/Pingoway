@@ -1,10 +1,12 @@
 use anyhow::Context;
 use chrono::Utc;
-use gateway_config::compile;
+use gateway_config::{compile_with_credentials, CompiledCredential};
+use k8s_openapi::api::core::v1::Secret;
 use kube::api::{ListParams, Patch, PatchParams};
+use kube::Api;
 use tracing::{info, warn};
 
-use crate::crd::{Gateway, GatewayStatus};
+use crate::crd::{Gateway, GatewayStatus, CREDENTIAL_LABEL};
 use crate::state::AppState;
 
 /// Spawn the reconcile loop: full resync every interval, plus an immediate
@@ -30,6 +32,13 @@ pub fn spawn(state: AppState) {
 async fn reconcile(state: &AppState) -> anyhow::Result<()> {
     let gateways = state.gateway_api();
     let revisions = state.revision_api();
+    let credentials = match load_credentials(state).await {
+        Ok(credentials) => credentials,
+        Err(err) => {
+            warn!(error = %err, "could not load consumer credentials; distributing without them");
+            Vec::new()
+        }
+    };
 
     for gateway in gateways.list(&ListParams::default()).await?.items {
         let Some(name) = gateway.metadata.name.clone() else {
@@ -71,13 +80,15 @@ async fn reconcile(state: &AppState) -> anyhow::Result<()> {
             }
         };
 
-        // Compilation is deterministic: the same frozen bundle, sequence and
-        // timestamp must reproduce the hash recorded at publish time.
-        let compiled = match compile(
+        // Compilation is deterministic for the spec; the snapshot also carries
+        // current credentials, so its hash can legitimately differ from the
+        // revision hash when keys are added or revoked.
+        let compiled = match compile_with_credentials(
             &revision.spec.bundle,
             &name,
             revision.spec.sequence,
             &revision.spec.created_at,
+            &credentials,
         ) {
             Ok(compiled) => compiled,
             Err(errors) => {
@@ -103,11 +114,11 @@ async fn reconcile(state: &AppState) -> anyhow::Result<()> {
         };
 
         if compiled.hash != revision.spec.hash {
-            warn!(
+            tracing::debug!(
                 gateway = %name,
-                expected = %revision.spec.hash,
-                actual = %compiled.hash,
-                "compiled hash differs from the published revision; check compiler determinism"
+                revision_hash = %revision.spec.hash,
+                snapshot_hash = %compiled.hash,
+                "snapshot hash includes credentials"
             );
         }
 
@@ -188,4 +199,50 @@ fn same_status(current: Option<&GatewayStatus>, desired: &GatewayStatus) -> bool
             && current.snapshot_hash == desired.snapshot_hash
             && current.message == desired.message
     })
+}
+
+/// Read hashed credentials from labelled Secrets. Plaintext keys never reach
+/// a CR or a snapshot.
+async fn load_credentials(state: &AppState) -> anyhow::Result<Vec<CompiledCredential>> {
+    let secrets: Api<Secret> = Api::namespaced(state.kube.clone(), &state.settings.namespace);
+    let list = secrets
+        .list(&ListParams::default().labels(&format!("{CREDENTIAL_LABEL}=true")))
+        .await?;
+
+    let mut credentials = Vec::new();
+    for secret in list.items {
+        let Some(data) = secret.data else {
+            continue;
+        };
+        let text = |key: &str| {
+            data.get(key)
+                .and_then(|value| String::from_utf8(value.0.clone()).ok())
+        };
+
+        let (Some(consumer), Some(prefix), Some(hash)) =
+            (text("consumer"), text("prefix"), text("hash"))
+        else {
+            warn!(
+                secret = ?secret.metadata.name,
+                "skipping malformed credential secret"
+            );
+            continue;
+        };
+
+        let scopes = text("scopes")
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default();
+
+        credentials.push(CompiledCredential {
+            consumer,
+            prefix,
+            hash,
+            scopes,
+        });
+    }
+
+    // Consistent ordering keeps snapshots stable across reconciles.
+    credentials.sort_by(|a, b| a.prefix.cmp(&b.prefix));
+    credentials.dedup_by(|a, b| a.prefix == b.prefix);
+    Ok(credentials)
 }

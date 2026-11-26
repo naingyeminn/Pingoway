@@ -877,6 +877,7 @@ dependencies = [
  "futures-core",
  "gateway-config",
  "gateway-proto",
+ "hex",
  "http",
  "log",
  "pingora-core",
@@ -885,6 +886,7 @@ dependencies = [
  "pingora-proxy",
  "prometheus",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tonic",
 ]
