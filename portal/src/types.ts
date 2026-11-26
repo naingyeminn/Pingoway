@@ -8,6 +8,13 @@ export interface Identity {
   mode: string;
 }
 
+export interface SessionInfo {
+  name: string;
+  roles: Role[];
+  csrf: string;
+  via: string;
+}
+
 export interface EndpointSpec {
   host: string;
   port: number;

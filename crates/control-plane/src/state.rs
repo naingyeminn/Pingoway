@@ -5,6 +5,7 @@ use gateway_proto::SnapshotMessage;
 use tokio::sync::{watch, Notify};
 
 use crate::auth::Authenticator;
+use crate::bff::Bff;
 use crate::config::Settings;
 
 /// In-memory view of the last snapshot published per gateway.
@@ -45,6 +46,8 @@ pub struct AppState {
     pub kube: kube::Client,
     pub settings: Arc<Settings>,
     pub authenticator: Arc<Authenticator>,
+    /// Browser login, when configured.
+    pub bff: Option<Arc<Bff>>,
     pub registry: Arc<SnapshotRegistry>,
     /// Wakes the reconcile loop immediately after a publish or rollback.
     pub notify: Arc<Notify>,
@@ -53,10 +56,15 @@ pub struct AppState {
 impl AppState {
     pub async fn new(kube: kube::Client, settings: Settings) -> anyhow::Result<Self> {
         let authenticator = Arc::new(Authenticator::from_settings(&settings).await?);
+        let bff = match settings.bff.as_ref() {
+            Some(options) => Some(Arc::new(Bff::from_options(options.clone()).await?)),
+            None => None,
+        };
         Ok(Self {
             kube,
             settings: Arc::new(settings),
             authenticator,
+            bff,
             registry: Arc::new(SnapshotRegistry::default()),
             notify: Arc::new(Notify::new()),
         })

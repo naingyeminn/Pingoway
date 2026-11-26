@@ -45,7 +45,7 @@ impl std::fmt::Display for Role {
     }
 }
 
-fn parse_role(value: &str) -> Option<Role> {
+pub(crate) fn parse_role(value: &str) -> Option<Role> {
     match value.trim().to_ascii_lowercase().as_str() {
         "viewer" => Some(Role::Viewer),
         "editor" => Some(Role::Editor),
@@ -60,6 +60,7 @@ pub enum Via {
     Open,
     Token,
     Oidc,
+    Session,
 }
 
 impl Via {
@@ -68,6 +69,7 @@ impl Via {
             Self::Open => "open",
             Self::Token => "token",
             Self::Oidc => "oidc",
+            Self::Session => "session",
         }
     }
 }
@@ -304,7 +306,7 @@ impl OidcVerifier {
     }
 }
 
-async fn load_jwks(location: &str) -> anyhow::Result<JwkSet> {
+pub(crate) async fn load_jwks(location: &str) -> anyhow::Result<JwkSet> {
     let raw = if location.starts_with("http://") || location.starts_with("https://") {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
@@ -323,7 +325,7 @@ async fn load_jwks(location: &str) -> anyhow::Result<JwkSet> {
     serde_json::from_str(&raw).map_err(|err| anyhow::anyhow!("parsing JWKS {location}: {err}"))
 }
 
-fn claim_path<'a>(claims: &'a Value, path: &str) -> Option<&'a Value> {
+pub(crate) fn claim_path<'a>(claims: &'a Value, path: &str) -> Option<&'a Value> {
     let mut current = claims;
     for segment in path.split('.') {
         current = current.get(segment)?;
@@ -340,6 +342,10 @@ fn load_tokens(path: &Path) -> anyhow::Result<Vec<TokenEntry>> {
 }
 
 /// Middleware: authenticate, then stash the principal for extractors.
+///
+/// Credentials, in order: `Authorization: Bearer` (service tokens and OIDC
+/// access tokens), then the BFF session cookie. Cookie-authenticated mutations
+/// require `X-CSRF-Token`.
 pub async fn require_token(
     State(state): State<AppState>,
     mut request: Request,
@@ -352,24 +358,65 @@ pub async fn require_token(
         .and_then(|value| value.strip_prefix("Bearer "))
         .map(str::trim);
 
-    match state.authenticator.authenticate(provided) {
-        Some(principal) => {
+    if let Some(token) = provided {
+        return match state.authenticator.authenticate(Some(token)) {
+            Some(principal) => {
+                request.extensions_mut().insert(principal);
+                Ok(next.run(request).await)
+            }
+            None => reject(request.uri().path()),
+        };
+    }
+
+    if let Some(bff) = state.bff.as_ref() {
+        if let Some(session) = bff.session_from_headers(request.headers()) {
+            if session.expired() {
+                return reject(request.uri().path());
+            }
+            if requires_csrf(request.method()) && !bff.csrf_valid(request.headers(), &session) {
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "csrf",
+                    "missing or invalid X-CSRF-Token",
+                ));
+            }
+            let principal = Principal {
+                name: session.name,
+                roles: session.roles,
+                via: Via::Session,
+            };
             request.extensions_mut().insert(principal);
-            Ok(next.run(request).await)
-        }
-        None => {
-            tracing::warn!(
-                target: "audit",
-                path = %request.uri().path(),
-                "publisher request rejected: missing or invalid credentials"
-            );
-            Err(ApiError::new(
-                StatusCode::UNAUTHORIZED,
-                "unauthorized",
-                "missing or invalid bearer token",
-            ))
+            return Ok(next.run(request).await);
         }
     }
+
+    // Open mode (no tokens, no BFF): anonymous publisher.
+    if let Some(principal) = state.authenticator.authenticate(None) {
+        request.extensions_mut().insert(principal);
+        return Ok(next.run(request).await);
+    }
+
+    reject(request.uri().path())
+}
+
+fn requires_csrf(method: &axum::http::Method) -> bool {
+    !matches!(
+        *method,
+        axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
+    )
+}
+
+fn reject(path: &str) -> Result<Response, ApiError> {
+    tracing::warn!(
+        target: "audit",
+        path = %path,
+        "publisher request rejected: missing or invalid credentials"
+    );
+    Err(ApiError::new(
+        StatusCode::UNAUTHORIZED,
+        "unauthorized",
+        "missing or invalid bearer token",
+    ))
 }
 
 /// Handler extractor for the authenticated principal.
@@ -415,7 +462,7 @@ impl Auth {
     }
 }
 
-fn constant_time_eq(a: &str, b: &str) -> bool {
+pub(crate) fn constant_time_eq(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     if a.len() != b.len() {
         return false;

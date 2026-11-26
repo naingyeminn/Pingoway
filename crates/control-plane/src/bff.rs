@@ -1,0 +1,480 @@
+//! Browser login for publishers (OIDC authorization code + PKCE, BFF style).
+//!
+//! The browser never sees tokens: the control plane exchanges the code with
+//! Keycloak, keeps the identity in an encrypted session cookie, and the portal
+//! talks to the API with that cookie plus a CSRF header.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::{Query, State};
+use axum::http::header::{COOKIE, SET_COOKIE};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::Json;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use chrono::Utc;
+use cookie::{Cookie, CookieJar, Key, SameSite};
+use jsonwebtoken::jwk::JwkSet;
+use jsonwebtoken::{decode, decode_header, DecodingKey, Validation};
+use rand::distributions::Alphanumeric;
+use rand::Rng;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use crate::auth::{claim_path, constant_time_eq, load_jwks, parse_role, Role, Via};
+use crate::config::BffOptions;
+use crate::error::ApiError;
+use crate::state::AppState;
+
+const STATE_COOKIE: &str = "pingoway_oauth";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Session {
+    pub sub: String,
+    pub name: String,
+    pub roles: Vec<Role>,
+    pub csrf: String,
+    pub exp: i64,
+}
+
+impl Session {
+    pub fn expired(&self) -> bool {
+        Utc::now().timestamp() >= self.exp
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PendingLogin {
+    state: String,
+    nonce: String,
+    verifier: String,
+}
+
+pub struct Bff {
+    opts: BffOptions,
+    key: Key,
+    jwks: JwkSet,
+    http: reqwest::Client,
+}
+
+impl Bff {
+    pub async fn from_options(opts: BffOptions) -> anyhow::Result<Self> {
+        let jwks = load_jwks(&opts.jwks).await?;
+        if jwks.keys.is_empty() {
+            anyhow::bail!("JWKS {} contains no keys", opts.jwks);
+        }
+
+        let key = Key::from(&opts.session_key);
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()?;
+
+        Ok(Self {
+            opts,
+            key,
+            jwks,
+            http,
+        })
+    }
+
+    pub fn session_from_headers(&self, headers: &HeaderMap) -> Option<Session> {
+        let jar = parse_cookies(headers);
+        let cookie = jar.private(&self.key).get(&self.opts.cookie_name)?;
+        serde_json::from_str(cookie.value()).ok()
+    }
+
+    pub fn csrf_valid(&self, headers: &HeaderMap, session: &Session) -> bool {
+        headers
+            .get("x-csrf-token")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|provided| constant_time_eq(provided, &session.csrf))
+    }
+
+    fn pending_from_headers(&self, headers: &HeaderMap) -> Option<PendingLogin> {
+        let jar = parse_cookies(headers);
+        let cookie = jar.private(&self.key).get(STATE_COOKIE)?;
+        serde_json::from_str(cookie.value()).ok()
+    }
+
+    fn cookie(&self, name: &str, value: String, max_age: i64) -> Cookie<'static> {
+        let mut cookie = Cookie::new(name.to_string(), value);
+        cookie.set_http_only(true);
+        cookie.set_same_site(SameSite::Lax);
+        cookie.set_path("/");
+        cookie.set_max_age(cookie::time::Duration::seconds(max_age));
+        cookie.set_secure(self.opts.secure_cookie);
+        cookie
+    }
+
+    fn encrypted(&self, cookie: Cookie<'static>) -> String {
+        let mut jar = CookieJar::new();
+        jar.private_mut(&self.key).add(cookie);
+        jar.delta()
+            .next()
+            .expect("a cookie was just added")
+            .to_string()
+    }
+
+    async fn exchange_code(&self, code: &str, verifier: &str) -> Result<String, ApiError> {
+        let response = self
+            .http
+            .post(&self.opts.token_endpoint)
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", self.opts.redirect_url.as_str()),
+                ("client_id", self.opts.client_id.as_str()),
+                ("client_secret", self.opts.client_secret.as_str()),
+                ("code_verifier", verifier),
+            ])
+            .send()
+            .await
+            .map_err(|err| login_error(format!("token exchange failed: {err}")))?;
+
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        if !status.is_success() {
+            tracing::warn!(%status, "Keycloak token exchange rejected");
+            return Err(login_error(format!(
+                "Keycloak token endpoint returned {status}"
+            )));
+        }
+
+        let payload: Value = serde_json::from_str(&body)
+            .map_err(|err| login_error(format!("invalid token response: {err}")))?;
+
+        payload
+            .get("id_token")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| login_error("token response did not include an id_token"))
+    }
+
+    fn verify_id_token(&self, token: &str, nonce: &str) -> Result<Value, ApiError> {
+        let header = decode_header(token).map_err(|_| login_error("invalid id_token"))?;
+        if !matches!(header.alg, jsonwebtoken::Algorithm::RS256) {
+            return Err(login_error("unexpected id_token algorithm"));
+        }
+
+        let jwk = match header.kid.as_deref() {
+            Some(kid) => self
+                .jwks
+                .find(kid)
+                .ok_or_else(|| login_error("id_token signing key is unknown"))?,
+            None => self
+                .jwks
+                .keys
+                .first()
+                .ok_or_else(|| login_error("JWKS is empty"))?,
+        };
+
+        let key = DecodingKey::from_jwk(jwk).map_err(|_| login_error("invalid signing key"))?;
+
+        let mut validation = Validation::new(header.alg);
+        validation.algorithms = vec![header.alg];
+        validation.set_issuer(&[self.opts.issuer.as_str()]);
+        validation.set_audience(&[self.opts.client_id.as_str()]);
+        validation.set_required_spec_claims(&["exp", "iss", "aud"]);
+        validation.leeway = 30;
+
+        let data = decode::<Value>(token, &key, &validation)
+            .map_err(|err| login_error(format!("id_token rejected: {err}")))?;
+
+        let claim_nonce = data.claims.get("nonce").and_then(Value::as_str);
+        if claim_nonce != Some(nonce) {
+            return Err(login_error("id_token nonce mismatch"));
+        }
+
+        Ok(data.claims)
+    }
+
+    fn roles_from_claims(&self, claims: &Value) -> Vec<Role> {
+        let mut roles = BTreeSet::new();
+        if let Some(values) = claim_path(claims, &self.opts.roles_claim).and_then(Value::as_array) {
+            for value in values.iter().filter_map(Value::as_str) {
+                let candidate = value.strip_prefix(&self.opts.role_prefix).unwrap_or(value);
+                if let Some(role) = parse_role(candidate) {
+                    roles.insert(role);
+                }
+            }
+        }
+        roles.into_iter().collect()
+    }
+}
+
+/// `GET /auth/publisher/login` — redirect to Keycloak with state + PKCE.
+pub async fn login(State(state): State<AppState>) -> Result<Response, ApiError> {
+    let bff = bff(&state)?;
+
+    let state_param = random_token(32);
+    let nonce = random_token(32);
+    let verifier = random_token(64);
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+
+    let pending = PendingLogin {
+        state: state_param.clone(),
+        nonce: nonce.clone(),
+        verifier,
+    };
+    let pending_value = serde_json::to_string(&pending)
+        .map_err(|err| login_error(format!("could not store login state: {err}")))?;
+
+    let mut url = reqwest::Url::parse(&format!(
+        "{}/protocol/openid-connect/auth",
+        bff.opts.issuer.trim_end_matches('/')
+    ))
+    .map_err(|err| login_error(format!("invalid issuer URL: {err}")))?;
+
+    url.query_pairs_mut()
+        .append_pair("response_type", "code")
+        .append_pair("client_id", &bff.opts.client_id)
+        .append_pair("redirect_uri", &bff.opts.redirect_url)
+        .append_pair("scope", "openid profile email")
+        .append_pair("state", &state_param)
+        .append_pair("nonce", &nonce)
+        .append_pair("code_challenge", &challenge)
+        .append_pair("code_challenge_method", "S256");
+
+    let mut response = Redirect::to(url.as_str()).into_response();
+    add_cookie(
+        &mut response,
+        bff.encrypted(bff.cookie(STATE_COOKIE, pending_value, 600)),
+    )?;
+    Ok(response)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CallbackParams {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+    error_description: Option<String>,
+}
+
+/// `GET /auth/callback` — verify state/nonce, exchange the code, start a session.
+pub async fn callback(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<CallbackParams>,
+) -> Result<Response, ApiError> {
+    let bff = bff(&state)?;
+
+    if let Some(error) = params.error {
+        return Err(login_error(format!(
+            "Keycloak returned `{error}`{}",
+            params
+                .error_description
+                .map(|detail| format!(": {detail}"))
+                .unwrap_or_default()
+        )));
+    }
+
+    let pending = bff
+        .pending_from_headers(&headers)
+        .ok_or_else(|| login_error("login state is missing or expired; start again"))?;
+
+    if params.state.as_deref() != Some(pending.state.as_str()) {
+        return Err(login_error("login state mismatch"));
+    }
+    let code = params
+        .code
+        .ok_or_else(|| login_error("Keycloak did not return a code"))?;
+
+    let id_token = bff.exchange_code(&code, &pending.verifier).await?;
+    let claims = bff.verify_id_token(&id_token, &pending.nonce)?;
+
+    let name = claim_path(&claims, &bff.opts.name_claim)
+        .and_then(Value::as_str)
+        .or_else(|| claim_path(&claims, "sub").and_then(Value::as_str))
+        .unwrap_or("unknown")
+        .to_string();
+    let sub = claim_path(&claims, "sub")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    let session = Session {
+        sub,
+        name,
+        roles: bff.roles_from_claims(&claims),
+        csrf: random_token(32),
+        exp: Utc::now().timestamp() + bff.opts.ttl_secs,
+    };
+    let value = serde_json::to_string(&session)
+        .map_err(|err| login_error(format!("could not store session: {err}")))?;
+
+    tracing::info!(
+        target: "audit",
+        action = "session.login",
+        actor = %session.name,
+        roles = %session
+            .roles
+            .iter()
+            .map(|role| role.as_str())
+            .collect::<Vec<_>>()
+            .join(","),
+        "publisher signed in"
+    );
+
+    let mut response = Redirect::to(&bff.opts.post_login).into_response();
+    add_cookie(
+        &mut response,
+        bff.encrypted(bff.cookie(&bff.opts.cookie_name, value, bff.opts.ttl_secs)),
+    )?;
+    add_cookie(
+        &mut response,
+        bff.encrypted(bff.cookie(STATE_COOKIE, String::new(), 0)),
+    )?;
+    Ok(response)
+}
+
+/// `GET /auth/session` — identity for the portal, or 401 / 404 (BFF disabled).
+pub async fn session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let bff = bff(&state)?;
+    let session = bff
+        .session_from_headers(&headers)
+        .filter(|session| !session.expired())
+        .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "no_session", "not signed in"))?;
+
+    Ok(Json(json!({
+        "name": session.name,
+        "roles": session.roles.iter().map(|role| role.as_str()).collect::<Vec<_>>(),
+        "csrf": session.csrf,
+        "via": Via::Session.as_str(),
+    })))
+}
+
+/// `POST /auth/logout` — clear the session cookie.
+pub async fn logout(State(state): State<AppState>) -> Result<Response, ApiError> {
+    let bff = bff(&state)?;
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    add_cookie(
+        &mut response,
+        bff.encrypted(bff.cookie(&bff.opts.cookie_name, String::new(), 0)),
+    )?;
+    Ok(response)
+}
+
+fn bff(state: &AppState) -> Result<&Arc<Bff>, ApiError> {
+    state
+        .bff
+        .as_ref()
+        .ok_or_else(|| ApiError::not_found("browser login is not configured"))
+}
+
+fn login_error(message: impl Into<String>) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, "login_failed", message)
+}
+
+fn add_cookie(response: &mut Response, value: String) -> Result<(), ApiError> {
+    let header = HeaderValue::from_str(&value)
+        .map_err(|err| login_error(format!("could not set cookie: {err}")))?;
+    response.headers_mut().append(SET_COOKIE, header);
+    Ok(())
+}
+
+fn parse_cookies(headers: &HeaderMap) -> CookieJar {
+    let mut jar = CookieJar::new();
+    for value in headers.get_all(COOKIE) {
+        if let Ok(raw) = value.to_str() {
+            for cookie in Cookie::split_parse(raw).flatten() {
+                jar.add_original(cookie.into_owned());
+            }
+        }
+    }
+    jar
+}
+
+fn random_token(length: usize) -> String {
+    rand::thread_rng()
+        .sample_iter(&Alphanumeric)
+        .take(length)
+        .map(char::from)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::BffOptions;
+
+    fn bff() -> Bff {
+        Bff {
+            opts: BffOptions {
+                issuer: "https://issuer.test".into(),
+                client_id: "client".into(),
+                client_secret: "secret".into(),
+                jwks: "unused".into(),
+                token_endpoint: "https://issuer.test/token".into(),
+                redirect_url: "http://portal/auth/callback".into(),
+                post_login: "/".into(),
+                session_key: vec![7u8; 64],
+                cookie_name: "pingoway_session".into(),
+                ttl_secs: 3600,
+                secure_cookie: false,
+                roles_claim: "realm_access.roles".into(),
+                name_claim: "preferred_username".into(),
+                role_prefix: "pingoway-".into(),
+            },
+            key: Key::from(&[7u8; 64]),
+            jwks: JwkSet { keys: Vec::new() },
+            http: reqwest::Client::new(),
+        }
+    }
+
+    #[test]
+    fn session_cookie_round_trips() {
+        let bff = bff();
+        let session = Session {
+            sub: "s".into(),
+            name: "alice".into(),
+            roles: vec![Role::Publisher],
+            csrf: "token".into(),
+            exp: Utc::now().timestamp() + 60,
+        };
+        let value = serde_json::to_string(&session).unwrap();
+        let set_cookie = bff.encrypted(bff.cookie("pingoway_session", value, 60));
+
+        let mut headers = HeaderMap::new();
+        let pair = set_cookie.split(';').next().unwrap();
+        headers.insert(COOKIE, HeaderValue::from_str(pair).unwrap());
+
+        let restored = bff.session_from_headers(&headers).unwrap();
+        assert_eq!(restored.name, "alice");
+        assert_eq!(restored.roles, vec![Role::Publisher]);
+        assert!(!restored.expired());
+    }
+
+    #[test]
+    fn maps_prefixed_and_bare_roles() {
+        let bff = bff();
+        let claims = json!({
+            "realm_access": { "roles": ["pingoway-editor", "viewer", "other"] }
+        });
+        assert_eq!(bff.roles_from_claims(&claims), vec![Role::Viewer, Role::Editor]);
+    }
+
+    #[test]
+    fn validates_csrf() {
+        let bff = bff();
+        let session = Session {
+            sub: "s".into(),
+            name: "alice".into(),
+            roles: vec![],
+            csrf: "expected".into(),
+            exp: 0,
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("x-csrf-token", HeaderValue::from_static("expected"));
+        assert!(bff.csrf_valid(&headers, &session));
+        headers.insert("x-csrf-token", HeaderValue::from_static("wrong"));
+        assert!(!bff.csrf_valid(&headers, &session));
+    }
+}

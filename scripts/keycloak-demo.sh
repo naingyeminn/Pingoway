@@ -15,7 +15,11 @@ CLIENT="${CLIENT:-pingoway-portal}"
 USER_NAME="${USER_NAME:-alice}"
 USER_PASSWORD="${USER_PASSWORD:-alice}"
 ROLE="${ROLE:-pingoway-publisher}"
-KEYCLOAK_HOST="${KEYCLOAK_HOST:-http://keycloak.pingoway.svc.cluster.local:8080}"
+# Public issuer (browser) and in-cluster addresses are different: the browser
+# reaches Keycloak through a port-forward, the control plane fetches JWKS over
+# the Service.
+KEYCLOAK_PUBLIC="${KEYCLOAK_PUBLIC:-http://keycloak.127.0.0.1.nip.io:18081}"
+KEYCLOAK_INTERNAL="${KEYCLOAK_INTERNAL:-http://keycloak.pingoway.svc.cluster.local:8080}"
 
 for bin in kubectl curl jq python3; do
   command -v "$bin" >/dev/null || { echo "missing required command: $bin" >&2; exit 1; }
@@ -43,6 +47,10 @@ echo "==> realm ${REALM}"
 if ! kc get "realms/${REALM}" >/dev/null 2>&1; then
   kc create realms -s realm="$REALM" -s enabled=true >/dev/null
 fi
+
+# Demo only: this realm is served over http through a port-forward, so
+# Keycloak must not mark its login cookies Secure.
+kc update "realms/${REALM}" -s sslRequired=NONE >/dev/null
 
 client_id="$(kc get clients -r "$REALM" -q clientId="$CLIENT" --fields id --format csv --noquotes | tail -1 | tr -d '\r')"
 if [ -z "$client_id" ]; then
@@ -79,12 +87,12 @@ if ! kc get "clients/${client_id}/protocol-mappers/models" -r "$REALM" 2>/dev/nu
     -s 'config."id.token.claim"=false' >/dev/null
 fi
 
-echo "==> pointing the control plane at ${KEYCLOAK_HOST}/realms/${REALM}"
+echo "==> pointing the control plane at ${KEYCLOAK_PUBLIC}/realms/${REALM}"
 kubectl -n "$NS" patch deployment control-plane --type=strategic -p "$(cat <<JSON
 {"spec":{"template":{"spec":{"containers":[{"name":"control-plane","env":[
-  {"name":"PINGOWAY_OIDC_ISSUER","value":"${KEYCLOAK_HOST}/realms/${REALM}"},
+  {"name":"PINGOWAY_OIDC_ISSUER","value":"${KEYCLOAK_PUBLIC}/realms/${REALM}"},
   {"name":"PINGOWAY_OIDC_AUDIENCE","value":"${CLIENT}"},
-  {"name":"PINGOWAY_OIDC_JWKS","value":"${KEYCLOAK_HOST}/realms/${REALM}/protocol/openid-connect/certs"},
+  {"name":"PINGOWAY_OIDC_JWKS","value":"${KEYCLOAK_INTERNAL}/realms/${REALM}/protocol/openid-connect/certs"},
   {"name":"PINGOWAY_OIDC_ROLES_CLAIM","value":"realm_access.roles"},
   {"name":"PINGOWAY_OIDC_NAME_CLAIM","value":"preferred_username"},
   {"name":"PINGOWAY_OIDC_ROLE_PREFIX","value":"pingoway-"}

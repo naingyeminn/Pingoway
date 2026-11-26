@@ -390,8 +390,54 @@ PUBLISH=1 ./scripts/keycloak-demo.sh  # also publish as alice
 
 Paste the printed access token into the portal; it should show
 `alice · publisher`. Tokens are RS256 and verified against Keycloak, so this is
-the same validation path a browser SSO flow uses (the redirect UI is the
-remaining piece).
+the same validation path a browser SSO flow uses.
+
+Keycloak's public issuer is `http://keycloak.127.0.0.1.nip.io:18081` (the browser
+reaches it through the port-forward; `nip.io` resolves the loopback address).
+`https://nip.io` DNS is only needed at login time; offline, add
+`127.0.0.1 keycloak.127.0.0.1.nip.io` to `/etc/hosts`. The control plane uses the
+in-cluster Service for JWKS and the code exchange.
+
+The realm sets `sslRequired=none` because the demo is served over HTTP.
+
+### Browser login (BFF)
+
+`scripts/bff-demo.sh` turns the portal's paste-token field into Keycloak login:
+
+- confidential client `pingoway-publishers` with authorization code + PKCE
+- realm-role mapper into the ID token
+- encrypted HttpOnly session cookie plus a CSRF token for mutations
+- separate browser-facing issuer and in-cluster JWKS/token endpoint
+
+```bash
+./scripts/bff-demo.sh
+./scripts/kind-forward.sh     # portal + Keycloak port-forwards
+# open http://127.0.0.1:15173 and sign in as alice / alice
+```
+
+The flow is verifiable without a browser:
+
+```bash
+./scripts/bff-smoke.sh
+# drives Keycloak's login form, completes the exchange, publishes via session
+```
+
+The portal calls the API with the session cookie; publishing still requires the
+`publisher` role. Bearer tokens remain supported for automation, and the portal
+offers "Use a token instead" as a fallback. Relevant settings:
+
+| Variable | Meaning |
+| --- | --- |
+| `PINGOWAY_BFF_ISSUER` | issuer the browser sees (token `iss`) |
+| `PINGOWAY_BFF_CLIENT_ID` / `_SECRET` | confidential client |
+| `PINGOWAY_BFF_JWKS` | in-cluster JWKS URL |
+| `PINGOWAY_BFF_TOKEN_ENDPOINT` | in-cluster code-exchange endpoint |
+| `PINGOWAY_BFF_REDIRECT_URL` | external `.../auth/callback` |
+| `PINGOWAY_BFF_SESSION_KEY` | ≥64 bytes hex; cookie encryption |
+| `PINGOWAY_BFF_TTL_SECS` / `_SECURE` | session lifetime / Secure cookie |
+
+Logout clears the session cookie locally; RP-initiated Keycloak logout is not
+wired yet.
 
 ## Bundle reference
 

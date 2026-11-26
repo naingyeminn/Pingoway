@@ -2,12 +2,15 @@ import type {
   GatewayDetail,
   GatewaySummary,
   Identity,
+  SessionInfo,
   SpecBundle,
 } from "./types";
 
 const BASE = import.meta.env.VITE_API_BASE ?? "";
 
 let token = localStorage.getItem("pingoway.token") ?? "";
+let csrfToken = "";
+let bearerMode = token.length > 0;
 
 export function getToken(): string {
   return token;
@@ -15,7 +18,38 @@ export function getToken(): string {
 
 export function setToken(value: string): void {
   token = value;
+  bearerMode = value.length > 0;
   localStorage.setItem("pingoway.token", value);
+}
+
+export function loginUrl(): string {
+  return `${BASE}/auth/publisher/login`;
+}
+
+export type SessionResult =
+  | { state: "session"; session: SessionInfo }
+  | { state: "anonymous" }
+  | { state: "disabled" };
+
+export async function getSession(): Promise<SessionResult> {
+  try {
+    const session = await request<SessionInfo>("/auth/session");
+    csrfToken = session.csrf;
+    return { state: "session", session };
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) {
+      return { state: "disabled" };
+    }
+    if (err instanceof ApiError && err.status === 401) {
+      return { state: "anonymous" };
+    }
+    throw err;
+  }
+}
+
+export async function logout(): Promise<void> {
+  await request<void>("/auth/logout", { method: "POST" });
+  csrfToken = "";
 }
 
 export class ApiError extends Error {
@@ -33,14 +67,21 @@ export interface SpecSummary {
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
+  const method = (init.method ?? "GET").toUpperCase();
   if (init.body) {
     headers.set("Content-Type", "application/json");
   }
-  if (token) {
+  if (bearerMode && token) {
     headers.set("Authorization", `Bearer ${token}`);
+  } else if (csrfToken && !["GET", "HEAD", "OPTIONS"].includes(method)) {
+    headers.set("X-CSRF-Token", csrfToken);
   }
 
-  const response = await fetch(`${BASE}${path}`, { ...init, headers });
+  const response = await fetch(`${BASE}${path}`, {
+    ...init,
+    headers,
+    credentials: "include",
+  });
 
   if (!response.ok) {
     let payload: { error?: { code?: string; message?: string; details?: unknown } } | null = null;

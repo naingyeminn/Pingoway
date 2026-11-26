@@ -1,5 +1,6 @@
 mod api;
 mod auth;
+mod bff;
 mod config;
 mod controller;
 mod crd;
@@ -38,6 +39,15 @@ async fn main() -> anyhow::Result<()> {
             jwks = %oidc.jwks,
             roles_claim = %oidc.roles_claim,
             "OIDC token validation enabled"
+        );
+    }
+
+    if let Some(bff) = &settings.bff {
+        tracing::info!(
+            issuer = %bff.issuer,
+            client_id = %bff.client_id,
+            redirect = %bff.redirect_url,
+            "browser login enabled"
         );
     }
 

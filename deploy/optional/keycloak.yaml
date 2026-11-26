@@ -28,9 +28,12 @@ spec:
               value: admin
             - name: KC_BOOTSTRAP_ADMIN_PASSWORD
               value: admin
-            # Stable issuer for tokens minted through any endpoint.
+            # Public issuer. The browser reaches this through the port-forward;
+            # nip.io resolves the loopback address without /etc/hosts. A name
+            # not recognised as `localhost` keeps Keycloak from forcing
+            # Secure/SameSite=None cookies on plain HTTP.
             - name: KC_HOSTNAME
-              value: http://keycloak.pingoway.svc.cluster.local:8080
+              value: http://keycloak.127.0.0.1.nip.io:18081
             - name: KC_HTTP_ENABLED
               value: "true"
           ports:

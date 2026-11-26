@@ -1,5 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { ApiError, api, getToken, setToken } from "./api";
+import {
+  ApiError,
+  api,
+  getSession,
+  getToken,
+  loginUrl,
+  logout,
+  setToken,
+} from "./api";
 import {
   emptyBundle,
   newPolicy,
@@ -10,6 +18,7 @@ import {
   type Identity,
   type PolicySpec,
   type RouteSpec,
+  type SessionInfo,
   type SpecBundle,
   type UpstreamSpec,
 } from "./types";
@@ -30,6 +39,9 @@ export default function App() {
   const [tokenValue, setTokenValue] = useState(getToken());
   const [unauthorized, setUnauthorized] = useState(false);
   const [identity, setIdentity] = useState<Identity | null>(null);
+  const [authState, setAuthState] = useState<"loading" | "bff" | "token">("loading");
+  const [session, setSession] = useState<SessionInfo | null>(null);
+  const [forceToken, setForceToken] = useState(getToken().length > 0);
   const [message, setMessage] = useState("");
   const [newName, setNewName] = useState("edge");
   const [dirty, setDirty] = useState(false);
@@ -40,7 +52,11 @@ export default function App() {
   const canPublish = identity?.roles.includes("publisher") ?? false;
 
   function report(err: unknown) {
-    setUnauthorized(err instanceof ApiError && err.status === 401);
+    const unauthorized = err instanceof ApiError && err.status === 401;
+    setUnauthorized(unauthorized);
+    if (unauthorized && session) {
+      setSession(null);
+    }
     setNotice({ kind: "error", text: describeError(err) });
   }
 
@@ -88,14 +104,47 @@ export default function App() {
   }
 
   useEffect(() => {
-    // Re-authenticate (and reload the list) shortly after the token changes.
+    // Prefer a BFF session; fall back to pasted tokens when login is disabled.
+    (async () => {
+      try {
+        const result = await getSession();
+        if (result.state === "session") {
+          setSession(result.session);
+          setIdentity({
+            name: result.session.name,
+            roles: result.session.roles,
+            mode: "session",
+          });
+          setAuthState("bff");
+          setForceToken(false);
+          setToken("");
+          setTokenValue("");
+          await refresh();
+        } else if (result.state === "anonymous") {
+          setAuthState("bff");
+        } else {
+          setAuthState("token");
+        }
+      } catch (err) {
+        report(err);
+        setAuthState("token");
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    // Token mode (and the explicit "use a token instead" fallback).
+    if (authState === "loading") return;
+    if (authState === "bff" && !forceToken) return;
+
     const timer = setTimeout(() => {
       void loadIdentity();
       void refresh();
     }, 400);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tokenValue]);
+  }, [tokenValue, forceToken, authState]);
 
   useEffect(() => {
     void load(selected);
@@ -198,6 +247,35 @@ export default function App() {
     }
   }
 
+  if (authState === "loading") {
+    return (
+      <div className="login-screen">
+        <p className="muted">Loading…</p>
+      </div>
+    );
+  }
+
+  if (authState === "bff" && !session && !forceToken) {
+    return (
+      <div className="login-screen">
+        <div className="login-card">
+          <div className="brand">
+            Pingoway <span>publisher</span>
+          </div>
+          <p className="muted">
+            Sign in with your identity provider to manage gateways and publish.
+          </p>
+          <a className="button primary" href={loginUrl()}>
+            Sign in with Keycloak
+          </a>
+          <button className="link" onClick={() => setForceToken(true)}>
+            Use a token instead
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="app">
       <header className="topbar">
@@ -206,33 +284,64 @@ export default function App() {
         </div>
         <div className="meta">
           <span className="pill">namespace: {NAMESPACE}</span>
-          <label className="inline">
-            token
-            <input
-              type="password"
-              value={tokenValue}
-              placeholder="portal bearer token"
-              onChange={(event) => {
-                setTokenValue(event.target.value);
-                setToken(event.target.value);
-              }}
-            />
-          </label>
-          <span className="pill">
-            {identity
-              ? `${identity.name} · ${identity.roles.join(", ") || "no roles"}`
-              : "not authenticated"}
-          </span>
+          {session ? (
+            <>
+              <span className="pill">
+                {session.name} · {session.roles.join(", ") || "no roles"}
+              </span>
+              <button
+                className="link"
+                onClick={async () => {
+                  try {
+                    await logout();
+                  } finally {
+                    window.location.reload();
+                  }
+                }}
+              >
+                Sign out
+              </button>
+            </>
+          ) : (
+            <>
+              <label className="inline">
+                token
+                <input
+                  type="password"
+                  value={tokenValue}
+                  placeholder="portal bearer token"
+                  onChange={(event) => {
+                    setTokenValue(event.target.value);
+                    setToken(event.target.value);
+                  }}
+                />
+              </label>
+              {authState === "bff" && (
+                <button
+                  className="link"
+                  onClick={() => {
+                    setForceToken(false);
+                    setToken("");
+                    setTokenValue("");
+                  }}
+                >
+                  Sign in instead
+                </button>
+              )}
+              <span className="pill">
+                {identity
+                  ? `${identity.name} · ${identity.roles.join(", ") || "no roles"}`
+                  : "not authenticated"}
+              </span>
+            </>
+          )}
         </div>
       </header>
 
       {unauthorized && (
         <div className="auth-banner">
-          <strong>Not authorized.</strong> Paste the control-plane portal token into
-          the <em>token</em> field (top right). In the kind deployment:
-          <code>
-            {"kubectl -n pingoway get secret control-plane -o jsonpath='{.data.portal-token}' | base64 -d"}
-          </code>
+          <strong>Not authorized.</strong> Sign in again, or paste a control-plane
+          token into the <em>token</em> field (top right).
         </div>
       )}
 

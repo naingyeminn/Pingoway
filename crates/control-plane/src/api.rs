@@ -49,8 +49,18 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
             crate::auth::require_token,
         ));
 
+    let public = Router::new()
+        .route("/auth/publisher/login", get(crate::bff::login))
+        .route("/auth/callback", get(crate::bff::callback))
+        .route(
+            "/auth/logout",
+            get(crate::bff::logout).post(crate::bff::logout),
+        )
+        .route("/auth/session", get(crate::bff::session));
+
     let app = Router::new()
         .route("/healthz", get(healthz))
+        .merge(public)
         .merge(api)
         // MVP: the portal dev server runs on another origin. Restrict this in
         // production to the portal's real origin.
