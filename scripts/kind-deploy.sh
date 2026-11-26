@@ -90,8 +90,8 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 
-no_key="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: api.example.com' http://127.0.0.1:18000/)"
-with_key="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: api.example.com' -H 'x-api-key: k_live_replace_me' http://127.0.0.1:18000/)"
+no_key="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: api.pingoway.test' http://127.0.0.1:18000/)"
+with_key="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: api.pingoway.test' -H 'x-api-key: k_live_replace_me' http://127.0.0.1:18000/)"
 echo "    without api key: ${no_key} (expect 401)"
 echo "    with api key:    ${with_key} (expect 200)"
 if [ "$with_key" != "200" ]; then
@@ -99,7 +99,7 @@ if [ "$with_key" != "200" ]; then
   kubectl -n "$NS" logs deploy/data-plane --tail=30 >&2 || true
   exit 1
 fi
-curl -sI -H 'Host: api.example.com' -H 'x-api-key: k_live_replace_me' http://127.0.0.1:18000/ \
+curl -sI -H 'Host: api.pingoway.test' -H 'x-api-key: k_live_replace_me' http://127.0.0.1:18000/ \
   | grep -iE '^(server|x-served-by|x-pingoway-snapshot):'
 kill "$DP_PF" 2>/dev/null || true
 trap - EXIT
@@ -109,7 +109,7 @@ vip="$(kubectl -n "$NS" get svc data-plane \
   -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)"
 if [ -n "$vip" ]; then
   vip_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
-    -H 'Host: api.example.com' -H 'x-api-key: k_live_replace_me' "http://${vip}/")"
+    -H 'Host: api.pingoway.test' -H 'x-api-key: k_live_replace_me' "http://${vip}/")"
   echo "    http://${vip}/ -> ${vip_code} (expect 200)"
   if [ "$vip_code" != "200" ]; then
     echo "LoadBalancer VIP is not reachable from this host; is MetalLB healthy?" >&2
@@ -148,7 +148,7 @@ kill "$PORTAL_PF" 2>/dev/null || true
 rm -f "$PF_LOG" "$PORTAL_HTML"
 trap - EXIT
 
-kubectl -n "$NS" get gateway,configrevision,deploy,pods
+kubectl -n "$NS" get gw,configrevision,deploy,pods
 
 cat <<EOF
 
@@ -157,12 +157,12 @@ Deployed.
   Interactive port-forwards:  ./scripts/kind-forward.sh
     portal         http://127.0.0.1:15173
     control API    http://127.0.0.1:18080
-    data plane     http://127.0.0.1:18000   Host: api.example.com  x-api-key: k_live_replace_me
+    data plane     http://127.0.0.1:18000   Host: api.pingoway.test  x-api-key: k_live_replace_me
 
   Tokens: ${TOKEN} (publisher), editor-token (editor), viewer-token (viewer)
 
   LoadBalancer (MetalLB L2):  http://${vip}
-    curl -H 'Host: api.example.com' -H 'x-api-key: k_live_replace_me' http://${vip}/
+    curl -H 'Host: api.pingoway.test' -H 'x-api-key: k_live_replace_me' http://${vip}/
 
   Logs:    kubectl -n ${NS} logs deploy/data-plane -f
   Tear down: kind delete cluster --name ${CLUSTER}

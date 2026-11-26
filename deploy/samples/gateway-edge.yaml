@@ -35,7 +35,7 @@ spec:
             x-served-by: pingoway
     routes:
       - id: example-api
-        host: api.example.com
+        host: api.pingoway.test
         pathPrefix: /
         methods: ["GET", "HEAD"]
         priority: 0

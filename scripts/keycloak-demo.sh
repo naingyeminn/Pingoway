@@ -32,6 +32,9 @@ kc() { kubectl -n "$NS" exec deploy/keycloak -- "$KC" "$@"; }
 
 echo "==> keycloak"
 kubectl apply -f deploy/optional/keycloak.yaml
+# The manifest carries a default public URL; override it for https ingress or
+# local port-forwarding and let the Deployment roll.
+kubectl -n "$NS" set env deployment/keycloak "KC_HOSTNAME=${KEYCLOAK_PUBLIC}" >/dev/null
 kubectl -n "$NS" rollout status deploy/keycloak --timeout=300s
 
 echo "==> waiting for the admin API"

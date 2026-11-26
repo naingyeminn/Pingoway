@@ -46,11 +46,17 @@ keycloak-demo:
 bff-demo:
 	./scripts/bff-demo.sh
 
+gateway-ingress:
+	./scripts/gateway-ingress.sh
+
+ingress-smoke:
+	./scripts/ingress-smoke.sh
+
 kind-forward:
 	./scripts/kind-forward.sh
 
 kind-status:
-	kubectl -n $${NS:-pingoway} get gateway,configrevision,deploy,pods
+	kubectl -n $${NS:-pingoway} get gw,configrevision,deploy,pods
 
 kind-down:
 	kind delete cluster --name $${CLUSTER:-pingoway}

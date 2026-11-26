@@ -16,7 +16,7 @@ trap 'kill $(jobs -p) 2>/dev/null || true' EXIT INT TERM
 cat <<EOF
 portal       http://127.0.0.1:15173
 control API  http://127.0.0.1:18080
-data plane   http://127.0.0.1:18000  (-H 'Host: api.example.com' -H 'x-api-key: k_live_replace_me')
+data plane   http://127.0.0.1:18000  (-H 'Host: api.pingoway.test' -H 'x-api-key: k_live_replace_me')
 keycloak     http://keycloak.127.0.0.1.nip.io:18081  (login: alice / alice)
 $([ -n "$VIP" ] && echo "MetalLB VIP  http://${VIP}")
 

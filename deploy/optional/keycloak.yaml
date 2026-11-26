@@ -36,6 +36,9 @@ spec:
               value: http://keycloak.127.0.0.1.nip.io:18081
             - name: KC_HTTP_ENABLED
               value: "true"
+            # Trust the Gateway's X-Forwarded-* headers when TLS terminates there.
+            - name: KC_PROXY_HEADERS
+              value: xforwarded
           ports:
             - name: http
               containerPort: 8080

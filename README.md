@@ -227,7 +227,7 @@ Interactive access:
 #   viewer-token viewer
 # control API   http://127.0.0.1:18080
 # data plane    http://127.0.0.1:18000
-#   curl -H 'Host: api.example.com' -H 'x-api-key: k_live_replace_me' http://127.0.0.1:18000/
+#   curl -H 'Host: api.pingoway.test' -H 'x-api-key: k_live_replace_me' http://127.0.0.1:18000/
 ```
 
 `make kind-status` shows the CRs and pods; `make kind-down` deletes the cluster.
@@ -245,7 +245,7 @@ kubectl -n pingoway get svc data-plane
 # NAME         TYPE           CLUSTER-IP     EXTERNAL-IP      PORT(S)
 # data-plane   LoadBalancer   10.96.144.63   172.18.255.204   80:31997/TCP
 
-curl -i -H 'Host: api.example.com' -H 'x-api-key: k_live_replace_me' \
+curl -i -H 'Host: api.pingoway.test' -H 'x-api-key: k_live_replace_me' \
   http://172.18.255.204/
 ```
 
@@ -278,6 +278,46 @@ into the portal's **token** field (top right). The deploy script sets it to
 If you apply `deploy/base` by hand rather than through the script, replace the
 placeholder `portal-token` in the `control-plane` Secret before relying on the
 publisher API.
+
+## Gateway API ingress (TLS)
+
+`scripts/gateway-ingress.sh` installs Envoy Gateway, creates one Gateway
+(`pingoway`) with a MetalLB VIP, terminates TLS with a local CA, and routes:
+
+| Host | Backend |
+| --- | --- |
+| `portal.pingoway.test` | portal (nginx → control plane) |
+| `keycloak.pingoway.test` | Keycloak |
+| `api.pingoway.test` | Pingora data plane |
+
+HTTP is redirected to HTTPS; the certificate covers all three names. Add the
+printed VIP to `/etc/hosts`:
+
+```
+<vip>  portal.pingoway.test
+<vip>  keycloak.pingoway.test
+<vip>  api.pingoway.test
+```
+
+Trust `.local/tls/ca.crt` in your browser (it is a local CA), then open
+`https://portal.pingoway.test` and sign in with Keycloak. Verify headlessly:
+
+```bash
+./scripts/gateway-ingress.sh      # install + configure + publish
+./scripts/ingress-smoke.sh        # endpoints + BFF login + publish
+```
+
+Notes:
+
+- TLS terminates at Envoy Gateway; traffic inside the cluster stays HTTP.
+- Keycloak and the BFF are reconfigured for HTTPS (secure session cookie), so
+  the plain port-forward login is no longer the primary path.
+- The self-signed CA is for development; use cert-manager or a real certificate
+  in a shared environment.
+- Gateway API adds a `Gateway` kind, which makes `kubectl get gateway` ambiguous.
+  Use `gw` (Pingoway's short name) for the gateway CRD.
+- The data-plane LoadBalancer VIP remains as a direct alternative; the Gateway
+  VIP is the single public entry point.
 
 ## Publisher API
 

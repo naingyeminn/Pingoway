@@ -4,3 +4,5 @@ portal/node_modules
 portal/dist
 *.pid
 *.log
+
+.local/
