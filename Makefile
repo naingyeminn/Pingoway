@@ -1,5 +1,5 @@
 .PHONY: fmt check test build portal crds run-control run-data \
-	kind-up kind-forward kind-down kind-status metallb oidc-demo keycloak-demo bff-demo
+	kind-up kind-forward kind-down kind-status metallb oidc-demo keycloak-demo bff-demo gateway-ingress ingress-smoke
 
 fmt:
 	cargo fmt --all

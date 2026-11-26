@@ -18,6 +18,8 @@ spec:
         app: keycloak
     spec:
       automountServiceAccountToken: false
+      securityContext:
+        fsGroup: 1000
       containers:
         - name: keycloak
           image: quay.io/keycloak/keycloak:26.8.2
@@ -42,6 +44,9 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+          volumeMounts:
+            - name: data
+              mountPath: /opt/keycloak/data
           readinessProbe:
             httpGet:
               path: /realms/master
@@ -55,6 +60,21 @@ spec:
               memory: 512Mi
             limits:
               memory: 1536Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: keycloak-data
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: keycloak-data
+  namespace: pingoway
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
 ---
 apiVersion: v1
 kind: Service

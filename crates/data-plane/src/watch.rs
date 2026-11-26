@@ -26,7 +26,9 @@ pub async fn run(config: Config, store: Arc<SnapshotStore>) -> anyhow::Result<()
         }
 
         tokio::time::sleep(backoff).await;
-        backoff = (backoff * 2).min(Duration::from_secs(30));
+        // Keep recovery snappy: a control-plane restart should not leave the
+        // fleet serving stale config for half a minute.
+        backoff = (backoff * 2).min(Duration::from_secs(5));
     }
 }
 

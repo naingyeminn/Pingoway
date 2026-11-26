@@ -65,7 +65,7 @@ proto/distribution.proto
 deploy/crds/             # Gateway + ConfigRevision CRDs (CEL immutability)
 deploy/base/             # namespace, RBAC, control-plane, data-plane
 deploy/samples/          # an example published gateway
-deploy/optional/         # ServiceMonitor (prometheus-operator), Keycloak demo IdP
+deploy/optional/         # ServiceMonitor, Keycloak demo IdP, Gateway API ingress
 portal/                  # Vite + React publisher portal
 scripts/                 # kind deploy + MetalLB + forward, end-to-end smoke test
 ```
