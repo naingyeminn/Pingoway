@@ -873,6 +873,7 @@ dependencies = [
  "arc-swap",
  "async-trait",
  "axum",
+ "bytes",
  "env_logger",
  "futures-core",
  "gateway-config",

@@ -7,6 +7,7 @@ import type {
   Identity,
   SessionInfo,
   SpecBundle,
+  UpstreamTest,
 } from "./types";
 
 const BASE = import.meta.env.VITE_API_BASE ?? "";
@@ -200,6 +201,13 @@ export const api = {
     return request<void>(
       `/v1/namespaces/${enc(namespace)}/consumers/${enc(name)}/keys/${enc(keyId)}`,
       { method: "DELETE" },
+    );
+  },
+
+  testUpstream(namespace: string, gateway: string, host: string, port: number) {
+    return request<UpstreamTest>(
+      `/v1/namespaces/${enc(namespace)}/gateways/${enc(gateway)}/validate-upstream`,
+      { method: "POST", body: JSON.stringify({ host, port }) },
     );
   },
 };

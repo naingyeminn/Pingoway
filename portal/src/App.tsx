@@ -24,6 +24,7 @@ import {
   type SessionInfo,
   type SpecBundle,
   type UpstreamSpec,
+  type UpstreamTest,
 } from "./types";
 
 const NAMESPACE = import.meta.env.VITE_NAMESPACE ?? "default";
@@ -442,7 +443,9 @@ export default function App() {
               </nav>
 
               {tab === "routes" && <RoutesEditor bundle={bundle} onChange={edit} />}
-              {tab === "upstreams" && <UpstreamsEditor bundle={bundle} onChange={edit} />}
+              {tab === "upstreams" && (
+                <UpstreamsEditor bundle={bundle} onChange={edit} gateway={selected} />
+              )}
               {tab === "policies" && <PoliciesEditor bundle={bundle} onChange={edit} />}
               {tab === "consumers" && <ConsumersPanel canPublish={canPublish} />}
 
@@ -647,10 +650,40 @@ function RoutesEditor({
 function UpstreamsEditor({
   bundle,
   onChange,
+  gateway,
 }: {
   bundle: SpecBundle;
   onChange: (bundle: SpecBundle) => void;
+  gateway: string;
 }) {
+  const [tests, setTests] = useState<Record<string, UpstreamTest[]>>({});
+  const [testing, setTesting] = useState("");
+
+  async function testUpstream(upstream: UpstreamSpec) {
+    setTesting(upstream.id);
+    try {
+      const results = await Promise.all(
+        upstream.endpoints.map((endpoint) =>
+          api.testUpstream(NAMESPACE, gateway, endpoint.host, endpoint.port),
+        ),
+      );
+      setTests((current) => ({ ...current, [upstream.id]: results }));
+    } catch (err) {
+      setTests((current) => ({
+        ...current,
+        [upstream.id]: [
+          {
+            reachable: false,
+            address: upstream.id,
+            error: describeError(err),
+          },
+        ],
+      }));
+    } finally {
+      setTesting("");
+    }
+  }
+
   const update = (index: number, patch: Partial<UpstreamSpec>) => {
     onChange({
       ...bundle,
@@ -772,6 +805,28 @@ function UpstreamsEditor({
           >
             Remove upstream
           </button>
+
+          <div className="actions">
+            <button
+              className="link"
+              onClick={() => testUpstream(upstream)}
+              disabled={testing === upstream.id}
+            >
+              {testing === upstream.id ? "Testing…" : "Test upstream"}
+            </button>
+          </div>
+
+          {(tests[upstream.id] ?? []).map((result) => (
+            <div
+              key={result.address}
+              className={`test-result ${result.reachable ? "ok-text" : "error-text"}`}
+            >
+              {result.address}:{" "}
+              {result.reachable
+                ? `reachable (${result.latencyMs ?? 0} ms)`
+                : result.error}
+            </div>
+          ))}
         </div>
       ))}
 
@@ -1022,6 +1077,9 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
                   <strong>Copy this key now — it is not shown again.</strong>
                 </div>
                 <code className="key-value">{created.key}</code>
+                {created.warnings && created.warnings.length > 0 && (
+                  <div className="warning-text">{created.warnings.join(" ")}</div>
+                )}
                 <div className="actions">
                   <button onClick={copyKey}>Copy</button>
                   <button className="link" onClick={() => setCreated(null)}>
@@ -1029,6 +1087,23 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
                   </button>
                 </div>
               </div>
+            )}
+
+            <h3>Route access</h3>
+            {(detail.access ?? []).length === 0 ? (
+              <div className="notice error">
+                This consumer is not allowed on any route. Add it to a{" "}
+                <code>consumer_auth</code> policy and publish.
+              </div>
+            ) : (
+              <ul className="access-list">
+                {(detail.access ?? []).map((access) => (
+                  <li key={`${access.gateway}-${access.policyId}-${access.routeId}`}>
+                    <code>{access.gateway}</code> · {access.host ?? "*"}
+                    {access.pathPrefix} <span className="muted">({access.routeId})</span>
+                  </li>
+                ))}
+              </ul>
             )}
 
             <h3>Credentials</h3>

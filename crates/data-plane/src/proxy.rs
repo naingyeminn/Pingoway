@@ -152,11 +152,17 @@ impl ProxyHttp for GatewayProxy {
                         .unwrap_or_default();
 
                     match credentials::verify(&snapshot, &consumers, &provided) {
-                        Some(credential) => {
+                        Ok(credential) => {
                             ctx.consumer = Some(credential.consumer.clone());
                         }
-                        None => {
-                            session.respond_error(401).await?;
+                        Err(reason) => {
+                            let body = format!(
+                                "{{\"error\":\"invalid_api_key\",\"reason\":\"{}\"}}",
+                                reason.as_str()
+                            );
+                            session
+                                .respond_error_with_body(401, bytes::Bytes::from(body))
+                                .await?;
                             return Ok(true);
                         }
                     }

@@ -336,6 +336,7 @@ token is configured.
 | GET | `/v1/namespaces/{ns}/gateways/{gw}/revisions` | history |
 | POST | `/v1/namespaces/{ns}/gateways/{gw}/rollback/{rev}` | serve an old revision |
 | GET | `/v1/namespaces/{ns}/gateways/{gw}/snapshot` | the compiled artifact |
+| POST | `/v1/namespaces/{ns}/gateways/{gw}/validate-upstream` | dial an endpoint (`host`, `port`) before publishing |
 | GET/POST | `/v1/namespaces/{ns}/consumers` | list / create consumers |
 | GET | `/v1/namespaces/{ns}/consumers/{consumer}` | detail + credential prefixes |
 | POST | `/v1/namespaces/{ns}/consumers/{consumer}/keys` | issue a key (shown once) |
@@ -417,7 +418,20 @@ make consumer-demo
 ```
 
 The portal’s **Consumers** tab creates consumers, issues/revokes keys, and shows
-each key once. The legacy `api_key` policy (inline plaintext keys) remains for
+each key once. It also lists which routes currently allow the consumer, and
+warns when a new consumer has no route access yet — creating a key does not
+authorize it on a route.
+
+`401` responses from the data plane carry a reason:
+
+```json
+{ "error": "invalid_api_key", "reason": "consumer_not_allowed" }
+```
+
+Reasons: `missing_key`, `malformed_key`, `unknown_key`,
+`consumer_not_allowed`, `invalid_key`.
+
+The legacy `api_key` policy (inline plaintext keys) remains for
 compatibility and is deprecated.
 
 ### OIDC

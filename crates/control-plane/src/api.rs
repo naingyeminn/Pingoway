@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -49,7 +50,14 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
             "/v1/namespaces/{ns}/gateways/{gw}/rollback/{revision}",
             post(rollback),
         )
-        .route("/v1/namespaces/{ns}/gateways/{gw}/snapshot", get(snapshot))
+        .route(
+            "/v1/namespaces/{ns}/gateways/{gw}/snapshot",
+            get(snapshot),
+        )
+        .route(
+            "/v1/namespaces/{ns}/gateways/{gw}/validate-upstream",
+            post(validate_upstream),
+        )
         .route(
             "/v1/namespaces/{ns}/consumers",
             get(list_consumers).post(create_consumer),
@@ -530,11 +538,14 @@ async fn get_consumer(
     auth.require(Role::Viewer)?;
 
     let consumer = consumer_api(&state).get(&consumer).await?;
-    let credentials = credentials_for(&state, &consumer.metadata.name.clone().unwrap_or_default()).await?;
+    let name = consumer.metadata.name.clone().unwrap_or_default();
+    let credentials = credentials_for(&state, &name).await?;
+    let access = consumer_access(&state, &name).await?;
 
     Ok(Json(json!({
         "consumer": consumer_summary(&consumer),
         "credentials": credentials,
+        "access": access,
     })))
 }
 
@@ -589,6 +600,13 @@ async fn create_consumer_key(
         .create(&PostParams::default(), &credential)
         .await?;
 
+    let access = consumer_access(&state, &consumer).await?;
+    let warnings = if access.is_empty() {
+        json!(["this consumer is not allowed on any route yet; add it to a consumer_auth policy and publish"])
+    } else {
+        json!([])
+    };
+
     state.trigger_reconcile();
     tracing::info!(
         target: "audit",
@@ -608,6 +626,8 @@ async fn create_consumer_key(
             "consumer": consumer,
             "createdAt": created_at,
             "scopes": [],
+            "warnings": warnings,
+            "access": access,
             "note": "this is the only time the key is shown",
         })),
     ))
@@ -665,6 +685,100 @@ async fn credentials_for(
         .list(&ListParams::default().labels(&selector))
         .await?;
     Ok(list.items.iter().map(credential_summary).collect())
+}
+
+/// Which routes (and therefore which hostnames) currently allow this consumer.
+async fn consumer_access(state: &AppState, consumer: &str) -> Result<Vec<Value>, ApiError> {
+    let gateways = state.gateway_api().list(&ListParams::default()).await?;
+    let mut access = Vec::new();
+
+    for gateway in gateways.items {
+        let gateway_name = gateway.metadata.name.clone().unwrap_or_default();
+        for policy in &gateway.spec.bundle.policies {
+            if policy.kind != gateway_config::PolicyKind::ConsumerAuth {
+                continue;
+            }
+            let allows = policy
+                .config
+                .get("consumers")
+                .and_then(|value| value.as_array())
+                .map(|items| {
+                    items.is_empty()
+                        || items
+                            .iter()
+                            .any(|item| item.as_str() == Some(consumer))
+                })
+                .unwrap_or(true);
+            if !allows {
+                continue;
+            }
+
+            for route in &gateway.spec.bundle.routes {
+                if route.policies.contains(&policy.id) {
+                    access.push(json!({
+                        "gateway": gateway_name,
+                        "routeId": route.id,
+                        "host": route.host,
+                        "pathPrefix": route.path_prefix,
+                        "policyId": policy.id,
+                    }));
+                }
+            }
+        }
+    }
+
+    Ok(access)
+}
+
+/// Dial an upstream endpoint so the portal can catch port/DNS mistakes before
+/// publishing.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpstreamTestRequest {
+    host: String,
+    port: u16,
+}
+
+async fn validate_upstream(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, gw)): Path<(String, String)>,
+    Json(body): Json<UpstreamTestRequest>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Editor)?;
+    state.gateway_api().get(&gw).await?;
+
+    let host = body.host.trim().to_string();
+    if host.is_empty() || body.port == 0 {
+        return Err(ApiError::bad_request("host and port are required"));
+    }
+
+    let address = format!("{host}:{}", body.port);
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::net::TcpStream::connect(&address),
+    )
+    .await;
+
+    Ok(Json(match result {
+        Ok(Ok(_)) => json!({
+            "reachable": true,
+            "address": address,
+            "latencyMs": started.elapsed().as_millis() as u64,
+        }),
+        Ok(Err(err)) => json!({
+            "reachable": false,
+            "address": address,
+            "error": err.to_string(),
+        }),
+        Err(_) => json!({
+            "reachable": false,
+            "address": address,
+            "error": "connection timed out after 2s",
+        }),
+    }))
 }
 
 fn consumer_summary(consumer: &Consumer) -> Value {

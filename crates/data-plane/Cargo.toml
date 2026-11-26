@@ -22,6 +22,7 @@ axum.workspace = true
 tonic.workspace = true
 arc-swap.workspace = true
 prometheus.workspace = true
+bytes = "1"
 sha2.workspace = true
 hex.workspace = true
 async-trait.workspace = true

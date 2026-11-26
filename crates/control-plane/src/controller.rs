@@ -181,7 +181,19 @@ async fn set_status(
         return Ok(());
     };
 
-    let patch = serde_json::json!({ "status": desired });
+    // Merge patches cannot remove fields by omission, so explicitly null the
+    // ones this status no longer carries (otherwise "no revision published yet"
+    // sticks after the gateway becomes Ready).
+    let mut status = serde_json::to_value(&desired)
+        .context("serializing gateway status")?;
+    if let Some(map) = status.as_object_mut() {
+        for key in ["observedRevision", "sequence", "snapshotHash", "message"] {
+            if !map.contains_key(key) {
+                map.insert(key.to_string(), serde_json::Value::Null);
+            }
+        }
+    }
+    let patch = serde_json::json!({ "status": status });
     state
         .gateway_api()
         .patch_status(&name, &PatchParams::default(), &Patch::Merge(&patch))

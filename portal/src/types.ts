@@ -35,6 +35,22 @@ export interface CredentialInfo {
 export interface ConsumerDetail {
   consumer: ConsumerSummary;
   credentials: CredentialInfo[];
+  access: ConsumerAccess[];
+}
+
+export interface ConsumerAccess {
+  gateway: string;
+  routeId: string;
+  host?: string;
+  pathPrefix: string;
+  policyId: string;
+}
+
+export interface UpstreamTest {
+  reachable: boolean;
+  address: string;
+  latencyMs?: number;
+  error?: string;
 }
 
 export interface CreatedKey {
@@ -43,6 +59,8 @@ export interface CreatedKey {
   prefix: string;
   consumer: string;
   createdAt: string;
+  warnings?: string[];
+  access?: ConsumerAccess[];
   note?: string;
 }
 
