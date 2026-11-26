@@ -1,0 +1,15 @@
+# Optional: requires prometheus-operator (kube-prometheus-stack or similar).
+# Apply separately from deploy/base so the core manifests work on any cluster.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: data-plane
+  namespace: pingoway
+spec:
+  selector:
+    matchLabels:
+      app: data-plane-metrics
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 15s

@@ -1,0 +1,49 @@
+syntax = "proto3";
+
+package pingoway.distribution.v1;
+
+// Control plane -> data plane distribution API.
+//
+// The snapshot itself travels as canonical JSON (bytes payload) so the wire
+// contract has exactly one definition: the `gateway-config` crate. When
+// snapshots get large or this becomes a hot path, swap the payload for a
+// protobuf mirror and keep the same envelope.
+service Distribution {
+  // Stream the active snapshot, then every change, to one data plane.
+  // Reconnection with `last_hash` makes re-delivery idempotent.
+  rpc Watch(WatchRequest) returns (stream SnapshotMessage);
+
+  // Data planes report what they applied so the control plane can rebuild
+  // fleet state after its own restart.
+  rpc Ack(AckRequest) returns (AckReply);
+}
+
+message WatchRequest {
+  // Gateway CR name this data plane serves.
+  string gateway = 1;
+  // Stable identity of the data plane instance (pod name, hostname, ...).
+  string node_id = 2;
+  // Hash the data plane already has; the server skips re-sending it.
+  string last_hash = 3;
+}
+
+message SnapshotMessage {
+  string gateway = 1;
+  uint64 sequence = 2;
+  string hash = 3;
+  string generated_at = 4;
+  // Canonical JSON encoding of `gateway_config::CompiledSnapshot`.
+  bytes payload = 5;
+}
+
+message AckRequest {
+  string node_id = 1;
+  string gateway = 2;
+  string hash = 3;
+  bool applied = 4;
+  string message = 5;
+}
+
+message AckReply {
+  bool accepted = 1;
+}

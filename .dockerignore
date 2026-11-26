@@ -1,0 +1,5 @@
+target
+data
+portal/node_modules
+portal/dist
+.git

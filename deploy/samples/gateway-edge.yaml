@@ -1,0 +1,44 @@
+# A minimal published gateway: one upstream, one route, one API-key policy.
+#
+# Normally authored through the portal. Everything below is also valid to apply
+# with kubectl, which is the point of storing config as CRs.
+apiVersion: gateway.pingoway.dev/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+  namespace: pingoway
+spec:
+  bundle:
+    upstreams:
+      - id: example-app
+        endpoints:
+          - host: demo-app.pingoway.svc.cluster.local
+            port: 80
+            weight: 1
+        tls: false
+        lb: round_robin
+    policies:
+      - id: partner-keys
+        kind: api_key
+        config:
+          header: x-api-key
+          keys:
+            - k_live_replace_me
+      - id: burst
+        kind: rate_limit
+        config:
+          rps: 100
+      - id: branding
+        kind: header_transform
+        config:
+          responseSet:
+            x-served-by: pingoway
+    routes:
+      - id: example-api
+        host: api.example.com
+        pathPrefix: /
+        methods: ["GET", "HEAD"]
+        priority: 0
+        upstream: example-app
+        stripPrefix: false
+        policies: ["partner-keys", "burst", "branding"]

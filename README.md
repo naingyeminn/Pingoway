@@ -1,0 +1,503 @@
+# Pingoway
+
+Pingoway is a programmable API gateway: a Rust control plane with a publisher
+portal, and a [Pingora](https://github.com/cloudflare/pingora) data plane.
+
+```d2
+direction: right
+
+publisher: Publisher {
+  portal: React portal
+}
+
+cp: Control plane (axum) {
+  api: Publisher API
+  ctrl: Reconcile loop
+  comp: Snapshot compiler
+  dist: gRPC distributor
+  api -> ctrl
+  ctrl -> comp
+  comp -> dist
+}
+
+etcd: kube-apiserver + etcd {
+  gw: Gateway CR {shape: document}
+  rev: ConfigRevision CRs {shape: documents}
+}
+
+fleet: Pingora data plane {
+  p1: pod
+  p2: pod
+}
+
+portal -> cp.api: HTTPS /v1
+cp.ctrl <-> etcd: CRDs
+cp.dist -> fleet.p1: watch stream
+cp.dist -> fleet.p2: watch stream
+fleet -> cp.api: acks + metrics scrape
+```
+
+The data plane never reads Postgres, etcd, or the control plane's database. It
+receives an immutable, content-addressed **compiled snapshot** and swaps it into
+memory atomically.
+
+## Design decisions
+
+| Decision | Why |
+| --- | --- |
+| Config lives in **CRDs** (so, in the cluster's etcd) | You already operate etcd's backups, TLS, compaction and RBAC. Direct etcd access would bypass admission and RBAC and is unavailable on managed clusters. |
+| **Immutable `ConfigRevision` + `activeRevision` pointer** | etcd keeps only the latest object, so publish history is modelled explicitly. Publish and rollback are one atomic pointer move, not a re-apply of many objects. |
+| **Compiled snapshots**, not raw specs, reach the data plane | Routing decisions are pre-flattened and pre-sorted; the hot path does no referencing, validation, or database lookups. |
+| **blake3 hash identity** | Health, acks, dedupe and rollback all key off one value. A data plane refuses a payload whose hash does not match. |
+| **gRPC watch + periodic full reconcile** | Sub-second propagation, idempotent reconnects via `last_hash`, and a safety net if a change event is ever missed. |
+| **No Kubernetes credentials in the data plane** | It opens one outbound gRPC stream. Compromising a data plane pod does not give cluster access. |
+| **Last-known-good snapshot on disk** | Control plane outage does not become an outage. Cold-started pods still serve the last config they saw. |
+| **Analytics stay out of etcd** | Prometheus scrapes `/metrics`; request logs are stdout. etcd is config storage, not a time-series store. |
+
+## Repository layout
+
+```
+crates/gateway-config/   # the contract: SpecBundle, CompiledSnapshot, compile()
+crates/gateway-proto/    # distribution.proto -> tonic client/server
+crates/control-plane/    # axum publisher API, CRD controller, gRPC distributor
+crates/data-plane/       # Pingora proxy, ArcSwap snapshot, watch client
+proto/distribution.proto
+deploy/crds/             # Gateway + ConfigRevision CRDs (CEL immutability)
+deploy/base/             # namespace, RBAC, control-plane, data-plane
+deploy/samples/          # an example published gateway
+deploy/optional/         # ServiceMonitor (prometheus-operator), Keycloak demo IdP
+portal/                  # Vite + React publisher portal
+scripts/                 # kind deploy + MetalLB + forward, end-to-end smoke test
+```
+
+## Prerequisites
+
+- Rust **1.95+** (`kube 5.2` MSRV; Pingora's is lower)
+- `protoc` (proto codegen)
+- `cmake` (transitive native dependency: `libz-ng-sys`)
+- OpenSSL development headers (`libssl-dev` / `openssl`)
+- Node 22+ for the portal
+- `kubectl` and a cluster (kind is enough)
+
+```bash
+# Arch
+sudo pacman -S protobuf cmake openssl nodejs npm
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+## Quickstart
+
+### 1. Cluster and CRDs
+
+```bash
+kind create cluster --name pingoway
+kubectl apply -f deploy/crds/
+kubectl get crd | grep gateway.pingoway.dev
+```
+
+### 2. Control plane
+
+It uses your kubeconfig, reconciles `default`, and requires a bearer token:
+
+```bash
+PINGOWAY_NAMESPACE=default PINGOWAY_PORTAL_TOKEN=dev cargo run -p control-plane
+```
+
+### 3. Create and publish a gateway
+
+Give the data plane something to proxy to:
+
+```bash
+python3 -m http.server 9000 --directory /tmp
+```
+
+Create the gateway draft:
+
+```bash
+curl -sS -X POST localhost:8080/v1/namespaces/default/gateways \
+  -H 'authorization: Bearer dev' \
+  -H 'content-type: application/json' \
+  -d '{
+    "name": "edge",
+    "bundle": {
+      "upstreams": [
+        { "id": "files", "endpoints": [{ "host": "127.0.0.1", "port": 9000, "weight": 1 }] }
+      ],
+      "policies": [
+        { "id": "branding", "kind": "header_transform",
+          "config": { "responseSet": { "x-served-by": "pingoway" } } }
+      ],
+      "routes": [
+        { "id": "root", "pathPrefix": "/", "upstream": "files", "policies": ["branding"] }
+      ]
+    }
+  }'
+```
+
+Publish it:
+
+```bash
+curl -sS -X POST localhost:8080/v1/namespaces/default/gateways/edge/publish \
+  -H 'authorization: Bearer dev' \
+  -H 'content-type: application/json' \
+  -H 'x-publisher: you' \
+  -d '{"message":"first publish"}'
+```
+
+### 4. Data plane
+
+```bash
+PINGOWAY_CONTROL_PLANE=http://127.0.0.1:50051 \
+PINGOWAY_GATEWAY=edge \
+PINGOWAY_STATE_DIR=$PWD/data \
+cargo run -p data-plane
+```
+
+### 5. Send a request
+
+```bash
+curl -i localhost:8000/
+```
+
+Expect the directory listing, plus:
+
+- `x-served-by: pingoway` (the header-transform policy)
+- `x-pingoway-snapshot: <hash>` (which snapshot served the request)
+- `server: pingoway`
+
+Publish a change, then watch the hash flip without restarting anything:
+
+```bash
+curl -sS -X POST localhost:8080/v1/namespaces/default/gateways/edge/publish \
+  -H 'authorization: Bearer dev' -H 'content-type: application/json' \
+  -d '{"message":"second publish"}'
+watch -n1 'curl -sI localhost:8000/ | grep x-pingoway-snapshot'
+```
+
+Roll back to the first revision by name (`edge-000001`):
+
+```bash
+curl -sS -X POST localhost:8080/v1/namespaces/default/gateways/edge/rollback/edge-000001 \
+  -H 'authorization: Bearer dev'
+```
+
+### 6. Portal
+
+```bash
+cd portal
+npm install
+npm run dev   # http://localhost:5173, token "dev"
+```
+
+The portal calls the control plane through the Vite proxy. It covers draft
+editing (routes, upstreams, policies), validation, publish with a message,
+revision history and rollback.
+
+When building the container image for a cluster namespace other than `default`,
+bake the namespace in, since Vite inlines it at build time:
+
+```bash
+docker build -f portal/Dockerfile \
+  --build-arg VITE_NAMESPACE=pingoway \
+  -t pingoway/portal:0.1.0 portal/
+```
+
+## Deploy on kind
+
+One script builds the images, loads them into a kind cluster, applies the CRDs
+and workloads, publishes the sample gateway, and verifies traffic:
+
+```bash
+./scripts/kind-deploy.sh     # or: make kind-up
+```
+
+It creates a cluster named `pingoway`, deploys into the `pingoway` namespace with a
+bundled nginx demo backend, and checks that the gateway returns `401` without an
+API key and `200` with `k_live_replace_me`. It also installs MetalLB in L2 mode,
+so the data-plane `LoadBalancer` service gets a real address on the kind Docker
+network.
+
+Interactive access:
+
+```bash
+./scripts/kind-forward.sh    # or: make kind-forward
+# portal        http://127.0.0.1:15173
+#   dev-token    publisher
+#   editor-token editor
+#   viewer-token viewer
+# control API   http://127.0.0.1:18080
+# data plane    http://127.0.0.1:18000
+#   curl -H 'Host: api.example.com' -H 'x-api-key: k_live_replace_me' http://127.0.0.1:18000/
+```
+
+`make kind-status` shows the CRs and pods; `make kind-down` deletes the cluster.
+
+### LoadBalancer (MetalLB L2)
+
+`scripts/install-metallb.sh` (or `make metallb`) installs MetalLB and advertises
+a pool carved from the kind Docker network. The pool is derived from
+`docker network inspect kind` — the high addresses of the last `/24` — so it does
+not collide with Docker IPAM, and the subnet is on the same L2 segment as the
+host, which makes the VIP directly reachable:
+
+```bash
+kubectl -n pingoway get svc data-plane
+# NAME         TYPE           CLUSTER-IP     EXTERNAL-IP      PORT(S)
+# data-plane   LoadBalancer   10.96.144.63   172.18.255.204   80:31997/TCP
+
+curl -i -H 'Host: api.example.com' -H 'x-api-key: k_live_replace_me' \
+  http://172.18.255.204/
+```
+
+MetalLB resources live in `metallb-system`: `kind-pool` (IPAddressPool) and
+`kind-l2` (L2Advertisement). If you move to a different network, edit the pool
+range to match. Only the proxy port is exposed; Prometheus scrapes the separate
+`data-plane-metrics` ClusterIP service.
+
+This assumes a Linux host, where the kind bridge is L2-adjacent to the host, so
+the VIP answers ARP and is reachable directly. On Docker Desktop (macOS or
+Windows) add a route for the pool via the Docker VM, or use the port-forward.
+
+Images built: `pingoway/control-plane:0.1.0`, `pingoway/data-plane:0.1.0`,
+`pingoway/portal:0.1.0`. Point the manifests at a registry instead if you are not
+using kind.
+
+If `kind load docker-image` ever fails with `content digest …: not found`,
+Docker is attaching provenance/SBOM attestation manifests; build with
+`--provenance=false --sbom=false` (the script already does).
+
+If the portal returns `401`, it is not sending a token. Paste the value from
+
+```bash
+kubectl -n pingoway get secret control-plane -o jsonpath='{.data.portal-token}' | base64 -d
+```
+
+into the portal's **token** field (top right). The deploy script sets it to
+`dev-token`. The control plane logs these rejections with the request path.
+
+If you apply `deploy/base` by hand rather than through the script, replace the
+placeholder `portal-token` in the `control-plane` Secret before relying on the
+publisher API.
+
+## Publisher API
+
+All `/v1` routes require `Authorization: Bearer <PINGOWAY_PORTAL_TOKEN>` when the
+token is configured.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/healthz` | liveness (unauthenticated) |
+| GET | `/v1/whoami` | caller name, roles, auth mode |
+| GET/POST | `/v1/namespaces/{ns}/gateways` | list / create |
+| GET | `/v1/namespaces/{ns}/gateways/{gw}` | detail + bundle + revisions |
+| PUT | `/v1/namespaces/{ns}/gateways/{gw}/draft` | validate then save draft |
+| POST | `/v1/namespaces/{ns}/gateways/{gw}/validate` | compile without saving |
+| POST | `/v1/namespaces/{ns}/gateways/{gw}/publish` | freeze a revision and serve it |
+| GET | `/v1/namespaces/{ns}/gateways/{gw}/revisions` | history |
+| POST | `/v1/namespaces/{ns}/gateways/{gw}/rollback/{rev}` | serve an old revision |
+| GET | `/v1/namespaces/{ns}/gateways/{gw}/snapshot` | the compiled artifact |
+
+Validation failures return `422` with every problem at once:
+
+```json
+{
+  "error": {
+    "code": "invalid_spec",
+    "message": "the spec has validation errors",
+    "details": {
+      "errors": [
+        { "path": "routes[0].upstream", "message": "route references unknown upstream `files`" }
+      ]
+    }
+  }
+}
+```
+
+`GET /v1/whoami` returns the caller's identity, which the portal uses to gate
+buttons:
+
+```json
+{ "name": "publisher", "roles": ["publisher"], "mode": "token" }
+```
+
+### Publisher roles
+
+| Role | Can |
+| --- | --- |
+| `viewer` | list, read gateways, revisions, snapshots |
+| `editor` | everything a viewer can, plus save drafts and validate |
+| `publisher` | everything an editor can, plus create gateways, publish and roll back |
+
+Tokens live in a JSON file (`PINGOWAY_TOKENS_FILE`), normally mounted from the
+`control-plane` Secret:
+
+```json
+{
+  "tokens": [
+    { "token": "…", "name": "alice", "roles": ["publisher"] },
+    { "token": "…", "name": "bob",   "roles": ["editor"] },
+    { "token": "…", "name": "carol", "roles": ["viewer"] }
+  ]
+}
+```
+
+`PINGOWAY_PORTAL_TOKEN` still works for local development: one token, publisher
+role. With neither configured the API is open (anonymous publisher). Mutating
+requests emit `target: "audit"` events with actor, roles, gateway, revision and
+hash, so `RUST_LOG=audit=info` gives a clean audit stream.
+
+### OIDC
+
+Set `PINGOWAY_OIDC_ISSUER`, `PINGOWAY_OIDC_AUDIENCE` and `PINGOWAY_OIDC_JWKS`
+together to accept OIDC ID tokens in addition to static tokens:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PINGOWAY_OIDC_ISSUER` | — | expected `iss` |
+| `PINGOWAY_OIDC_AUDIENCE` | — | expected `aud` (client id) |
+| `PINGOWAY_OIDC_JWKS` | — | JWKS file path or http(s) URL (`..._JWKS_FILE` also accepted) |
+| `PINGOWAY_OIDC_ROLES_CLAIM` | `groups` | dot path, e.g. `realm_access.roles` |
+| `PINGOWAY_OIDC_NAME_CLAIM` | `preferred_username` | falls back to `sub` |
+| `PINGOWAY_OIDC_ROLE_PREFIX` | `pingoway-` | accept `pingoway-publisher` or `publisher` |
+
+Only asymmetric algorithms are accepted (RS256/384/512, ES256/384); `exp`, `iss`
+and `aud` are required, with 30s leeway. A URL JWKS is fetched once at startup,
+so key rotation means a restart.
+
+`scripts/oidc-demo.sh` generates a throwaway key and token to exercise the path
+without an IdP:
+
+```bash
+./scripts/oidc-demo.sh            # prints whoami and a JWT to paste in the portal
+PUBLISH=1 ./scripts/oidc-demo.sh  # also publish with the JWT
+```
+
+### Keycloak
+
+`deploy/optional/keycloak.yaml` runs a dev-mode Keycloak, and
+`scripts/keycloak-demo.sh` wires it up idempotently:
+
+- realm `pingoway`, public client `pingoway-portal` with direct access grants
+- realm role `pingoway-publisher`, user `alice` with password `alice`
+- an audience mapper so `aud` contains `pingoway-portal`
+- the control plane points at Keycloak's issuer and **live JWKS URL**, with
+  `PINGOWAY_OIDC_ROLES_CLAIM=realm_access.roles`
+
+```bash
+./scripts/keycloak-demo.sh            # prints whoami and a token
+PUBLISH=1 ./scripts/keycloak-demo.sh  # also publish as alice
+```
+
+Paste the printed access token into the portal; it should show
+`alice · publisher`. Tokens are RS256 and verified against Keycloak, so this is
+the same validation path a browser SSO flow uses (the redirect UI is the
+remaining piece).
+
+## Bundle reference
+
+### Route
+
+| Field | Notes |
+| --- | --- |
+| `id` | unique; used in metrics and errors |
+| `host` | exact host, port stripped; omit to match any host |
+| `pathPrefix` | must start with `/`; matches whole segments |
+| `methods` | empty means any |
+| `priority` | tie-breaker within same host and prefix length |
+| `upstream` | upstream id |
+| `stripPrefix` | remove the prefix before forwarding |
+| `policies` | policy ids |
+| `timeoutMs` | compiled today; enforcement is on the roadmap |
+
+Ordering is part of the contract: specific hosts first, then longer prefixes,
+then priority. The data plane returns the first match.
+
+### Policy config
+
+```json
+{ "id": "keys",  "kind": "api_key",         "config": { "header": "x-api-key", "keys": ["k_live_abc"] } }
+{ "id": "burst", "kind": "rate_limit",      "config": { "rps": 50 } }
+{ "id": "cors",  "kind": "cors",            "config": { "allowOrigin": "https://app.example.com" } }
+{ "id": "brand", "kind": "header_transform", "config": { "requestSet": {}, "responseSet": { "x-served-by": "pingoway" } } }
+```
+
+## Failure behaviour
+
+| Failure | What happens |
+| --- | --- |
+| Control plane down | Data planes keep serving; they retry the stream with capped backoff |
+| Data plane restarted | Restores the last snapshot from `/var/lib/pingoway/<gateway>.json` |
+| Control plane restarted | Recompiles every active revision from CRDs and repopulates the stream |
+| Bad draft | Rejected with `422`; nothing is persisted or distributed |
+| Bad active revision | Status flips to `Invalid`; the previously distributed snapshot is untouched |
+| Schema mismatch | Data plane refuses the payload and keeps its current snapshot |
+
+## Observability
+
+```bash
+curl -s localhost:9090/metrics | grep pingoway_requests_total
+kubectl get gw -n pingoway
+kubectl get rev -n pingoway
+```
+
+Every response carries `x-pingoway-snapshot`, which is the cheapest way to confirm
+which config served a request. Counters are per instance; fleet aggregation is
+Prometheus's job.
+
+## Tests
+
+```bash
+cargo test -p gateway-config   # compiler: validation, ordering, hashing
+cargo test -p data-plane       # routing, path rewrite, limiter, disk restore
+cargo test -p control-plane    # settings, token compare, summaries
+```
+
+The compiler tests are the important ones: they pin down ordering and hash
+determinism, which the publish/rollback story depends on.
+
+With the control plane, data plane and a local upstream running, the full loop
+is one script:
+
+```bash
+./scripts/smoke.sh
+```
+
+## Security posture
+
+This is a working vertical slice, not a hardened deployment.
+
+- Publisher access uses bearer tokens mapped to viewer/editor/publisher roles in
+  `PINGOWAY_TOKENS_FILE`. Replace the static token file with OIDC ID-token
+  validation (mapping claims to the same roles) before exposing it widely.
+- gRPC is plaintext in-cluster. mTLS (control plane as server, per-pod client
+  certs) is the next transport step.
+- CORS is wide open for the Vite dev server. Restrict it in production.
+- Certs and secrets never enter the bundle; they belong in `Secret`s.
+- The data plane runs with `automountServiceAccountToken: false`.
+
+## Known limitations
+
+- `least_conn` is accepted by the compiler but the data plane still balances
+  round-robin.
+- Rate limits are per data plane instance, not fleet-global.
+- Per-route `timeoutMs` is compiled but not enforced.
+- Exact-host and path-prefix matching only; no wildcard hosts, header matching,
+  or path parameters yet.
+- Snapshot payload is canonical JSON. That is deliberate for one source of truth;
+  swap in protobuf when size or CPU warrants it.
+- Upstream DNS is resolved per request (Pingora's `HttpPeer::new` path). Fine for
+  a demo, but production needs a service-discovery integration or a DNS cache.
+- One control-plane replica. The design is stateless (state is in CRDs) but
+  leadership for the compiler loop is not implemented.
+
+## Roadmap
+
+1. OIDC discovery + periodic JWKS refresh (validation and Keycloak integration
+   are done), and API-key management for consumers.
+2. mTLS on the distribution stream and per-pod identity.
+3. Path trie, wildcard hosts, header/query matchers, path parameters.
+4. OpenAPI import that generates routes and policies.
+5. Fleet-global quotas (Redis) and circuit breaking.
+6. Per-route timeouts, retries, and real `least_conn`.
+7. Helm chart and a GitOps-friendly `kubectl apply` path (CRDs already support
+   it; the portal is not the only authoring surface).

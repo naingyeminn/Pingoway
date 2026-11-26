@@ -1,0 +1,96 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: data-plane
+  namespace: pingoway
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: data-plane
+  template:
+    metadata:
+      labels:
+        app: data-plane
+    spec:
+      # No service account token: the data plane holds no Kubernetes
+      # credentials. It reaches the control plane over gRPC and nothing else.
+      automountServiceAccountToken: false
+      containers:
+        - name: data-plane
+          # Build with: docker build -f Dockerfile.data-plane -t pingoway/data-plane:0.1.0 .
+          image: pingoway/data-plane:0.1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: proxy
+              containerPort: 8000
+            - name: metrics
+              containerPort: 9090
+          env:
+            - name: PINGOWAY_PROXY_ADDR
+              value: 0.0.0.0:8000
+            - name: PINGOWAY_METRICS_ADDR
+              value: 0.0.0.0:9090
+            - name: PINGOWAY_CONTROL_PLANE
+              value: http://control-plane:50051
+            - name: PINGOWAY_GATEWAY
+              value: edge
+            - name: PINGOWAY_STATE_DIR
+              value: /var/lib/pingoway
+            - name: PINGOWAY_NODE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: RUST_LOG
+              value: info
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/pingoway
+          readinessProbe:
+            tcpSocket:
+              port: proxy
+            initialDelaySeconds: 2
+          livenessProbe:
+            tcpSocket:
+              port: proxy
+            initialDelaySeconds: 5
+          resources:
+            requests:
+              cpu: 250m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+      volumes:
+        - name: state
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: data-plane
+  namespace: pingoway
+spec:
+  type: LoadBalancer
+  selector:
+    app: data-plane
+  ports:
+    - name: http
+      port: 80
+      targetPort: proxy
+---
+# Metrics stay cluster-internal; only the proxy is exposed through the
+# LoadBalancer. On kind, MetalLB (deploy/metallb) assigns the external IP.
+apiVersion: v1
+kind: Service
+metadata:
+  name: data-plane-metrics
+  namespace: pingoway
+  labels:
+    app: data-plane-metrics
+spec:
+  selector:
+    app: data-plane
+  ports:
+    - name: metrics
+      port: 9090
+      targetPort: metrics

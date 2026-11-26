@@ -1,0 +1,32 @@
+[package]
+name = "data-plane"
+description = "Pingora data plane that serves compiled snapshots streamed by the control plane"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "data-plane"
+path = "src/main.rs"
+
+[dependencies]
+gateway-config.workspace = true
+gateway-proto.workspace = true
+
+serde_json.workspace = true
+anyhow.workspace = true
+log.workspace = true
+env_logger.workspace = true
+tokio.workspace = true
+axum.workspace = true
+tonic.workspace = true
+arc-swap.workspace = true
+prometheus.workspace = true
+async-trait.workspace = true
+futures-core.workspace = true
+http = "1"
+
+pingora-core.workspace = true
+pingora-proxy.workspace = true
+pingora-http.workspace = true
+pingora-error.workspace = true

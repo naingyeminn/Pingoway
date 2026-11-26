@@ -1,0 +1,117 @@
+export type PolicyKind = "api_key" | "rate_limit" | "cors" | "header_transform";
+export type LbAlgorithm = "round_robin" | "least_conn";
+export type Role = "viewer" | "editor" | "publisher";
+
+export interface Identity {
+  name: string;
+  roles: Role[];
+  mode: string;
+}
+
+export interface EndpointSpec {
+  host: string;
+  port: number;
+  weight: number;
+}
+
+export interface UpstreamSpec {
+  id: string;
+  endpoints: EndpointSpec[];
+  tls: boolean;
+  lb: LbAlgorithm;
+}
+
+export interface RouteSpec {
+  id: string;
+  host?: string;
+  pathPrefix: string;
+  methods: string[];
+  priority: number;
+  upstream: string;
+  stripPrefix: boolean;
+  policies: string[];
+  timeoutMs?: number;
+}
+
+export interface PolicySpec {
+  id: string;
+  kind: PolicyKind;
+  config: Record<string, unknown>;
+}
+
+export interface SpecBundle {
+  routes: RouteSpec[];
+  upstreams: UpstreamSpec[];
+  policies: PolicySpec[];
+}
+
+export interface GatewayStatus {
+  phase?: string;
+  observedRevision?: string;
+  sequence?: number;
+  snapshotHash?: string;
+  message?: string;
+  updatedAt?: string;
+}
+
+export interface GatewaySummary {
+  name: string;
+  namespace?: string;
+  activeRevision?: string | null;
+  status: GatewayStatus;
+  counts: { routes: number; upstreams: number; policies: number };
+  createdAt?: string;
+}
+
+export interface RevisionSummary {
+  name: string;
+  sequence: number;
+  hash: string;
+  message: string;
+  author: string;
+  createdAt: string;
+}
+
+export interface GatewayDetail {
+  gateway: GatewaySummary;
+  bundle: SpecBundle;
+  revisions: RevisionSummary[];
+}
+
+export interface ValidationIssue {
+  path: string;
+  message: string;
+}
+
+export function emptyBundle(): SpecBundle {
+  return { routes: [], upstreams: [], policies: [] };
+}
+
+export function newUpstream(): UpstreamSpec {
+  return {
+    id: `upstream-${Math.random().toString(36).slice(2, 7)}`,
+    endpoints: [{ host: "127.0.0.1", port: 9000, weight: 1 }],
+    tls: false,
+    lb: "round_robin",
+  };
+}
+
+export function newRoute(upstream: string): RouteSpec {
+  return {
+    id: `route-${Math.random().toString(36).slice(2, 7)}`,
+    pathPrefix: "/",
+    methods: [],
+    priority: 0,
+    upstream,
+    stripPrefix: false,
+    policies: [],
+  };
+}
+
+export function newPolicy(): PolicySpec {
+  return {
+    id: `policy-${Math.random().toString(36).slice(2, 7)}`,
+    kind: "api_key",
+    config: { keys: [] },
+  };
+}

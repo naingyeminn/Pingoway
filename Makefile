@@ -1,0 +1,54 @@
+.PHONY: fmt check test build portal crds run-control run-data \
+	kind-up kind-forward kind-down kind-status metallb oidc-demo keycloak-demo
+
+fmt:
+	cargo fmt --all
+
+check:
+	cargo check --workspace --all-targets --locked
+
+test:
+	cargo test --workspace --locked
+
+build:
+	cargo build --workspace --release --locked
+
+portal:
+	cd portal && npm install && npm run build
+
+crds:
+	kubectl apply -f deploy/crds/
+
+run-control:
+	PINGOWAY_NAMESPACE=default PINGOWAY_PORTAL_TOKEN=dev cargo run -p control-plane
+
+run-data:
+	PINGOWAY_CONTROL_PLANE=http://127.0.0.1:50051 \
+	PINGOWAY_GATEWAY=edge \
+	PINGOWAY_STATE_DIR=$$PWD/data \
+	cargo run -p data-plane
+
+portal-dev:
+	cd portal && npm install && npm run dev
+
+kind-up:
+	./scripts/kind-deploy.sh
+
+metallb:
+	./scripts/install-metallb.sh
+
+oidc-demo:
+	./scripts/oidc-demo.sh
+
+keycloak-demo:
+	./scripts/keycloak-demo.sh
+
+kind-forward:
+	./scripts/kind-forward.sh
+
+kind-status:
+	kubectl -n $${NS:-pingoway} get gateway,configrevision,deploy,pods
+
+kind-down:
+	kind delete cluster --name $${CLUSTER:-pingoway}
+

@@ -1,0 +1,573 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use crate::error::ValidationError;
+use crate::snapshot::{
+    CompiledPolicy, CompiledRoute, CompiledSnapshot, CompiledUpstream, Endpoint, SCHEMA_VERSION,
+};
+use crate::spec::{
+    EndpointSpec, LbAlgorithm, PolicyKind, PolicySpec, RouteSpec, SpecBundle,
+};
+
+const ALLOWED_METHODS: &[&str] = &[
+    "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT",
+];
+
+/// Turn a publisher's [`SpecBundle`] into a data-plane [`CompiledSnapshot`].
+///
+/// Deterministic: the same inputs always produce the same bytes and hash, which
+/// is what makes a `ConfigRevision` and a distributed snapshot comparable.
+/// Returns *all* validation problems at once so the portal can show a full list
+/// instead of one error per save.
+pub fn compile(
+    bundle: &SpecBundle,
+    gateway: &str,
+    sequence: u64,
+    generated_at: &str,
+) -> Result<CompiledSnapshot, Vec<ValidationError>> {
+    let mut errors = Vec::new();
+
+    let upstreams = compile_upstreams(bundle, &mut errors);
+    let policies = compile_policies(bundle, &mut errors);
+    let routes = compile_routes(bundle, &upstreams, &policies, &mut errors);
+
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    Ok(CompiledSnapshot {
+        schema_version: SCHEMA_VERSION,
+        gateway: gateway.to_string(),
+        sequence,
+        hash: String::new(),
+        generated_at: generated_at.to_string(),
+        routes,
+        upstreams,
+        policies,
+    }
+    .seal())
+}
+
+fn compile_upstreams(
+    bundle: &SpecBundle,
+    errors: &mut Vec<ValidationError>,
+) -> BTreeMap<String, CompiledUpstream> {
+    let mut out = BTreeMap::new();
+
+    for (i, upstream) in bundle.upstreams.iter().enumerate() {
+        let path = format!("upstreams[{i}]");
+        check_id(&path, &upstream.id, errors);
+
+        if out.contains_key(&upstream.id) {
+            errors.push(ValidationError::new(
+                format!("{path}.id"),
+                format!("duplicate upstream id `{}`", upstream.id),
+            ));
+        }
+
+        if upstream.endpoints.is_empty() {
+            errors.push(ValidationError::new(
+                format!("{path}.endpoints"),
+                "an upstream needs at least one endpoint",
+            ));
+        }
+
+        let endpoints = upstream
+            .endpoints
+            .iter()
+            .enumerate()
+            .map(|(j, endpoint)| validate_endpoint(&format!("{path}.endpoints[{j}]"), endpoint, errors))
+            .collect();
+
+        out.insert(
+            upstream.id.clone(),
+            CompiledUpstream {
+                id: upstream.id.clone(),
+                endpoints,
+                tls: upstream.tls,
+                lb: upstream.lb,
+            },
+        );
+    }
+
+    out
+}
+
+fn validate_endpoint(
+    path: &str,
+    endpoint: &EndpointSpec,
+    errors: &mut Vec<ValidationError>,
+) -> Endpoint {
+    let host = endpoint.host.trim().to_ascii_lowercase();
+    if host.is_empty() {
+        errors.push(ValidationError::new(
+            format!("{path}.host"),
+            "endpoint host is required",
+        ));
+    } else if host.contains('/') || host.contains("://") {
+        errors.push(ValidationError::new(
+            format!("{path}.host"),
+            "endpoint host must be a hostname or IP, not a URL",
+        ));
+    }
+    if endpoint.port == 0 {
+        errors.push(ValidationError::new(
+            format!("{path}.port"),
+            "endpoint port must be between 1 and 65535",
+        ));
+    }
+    if endpoint.weight == 0 {
+        errors.push(ValidationError::new(
+            format!("{path}.weight"),
+            "endpoint weight must be at least 1",
+        ));
+    }
+
+    Endpoint {
+        host,
+        port: endpoint.port,
+        weight: endpoint.weight,
+    }
+}
+
+fn compile_policies(
+    bundle: &SpecBundle,
+    errors: &mut Vec<ValidationError>,
+) -> BTreeMap<String, CompiledPolicy> {
+    let mut out = BTreeMap::new();
+
+    for (i, policy) in bundle.policies.iter().enumerate() {
+        let path = format!("policies[{i}]");
+        check_id(&path, &policy.id, errors);
+
+        if out.contains_key(&policy.id) {
+            errors.push(ValidationError::new(
+                format!("{path}.id"),
+                format!("duplicate policy id `{}`", policy.id),
+            ));
+        }
+
+        validate_policy_config(&path, policy, errors);
+
+        out.insert(
+            policy.id.clone(),
+            CompiledPolicy {
+                id: policy.id.clone(),
+                kind: policy.kind,
+                config: policy.config.clone(),
+            },
+        );
+    }
+
+    out
+}
+
+fn validate_policy_config(path: &str, policy: &PolicySpec, errors: &mut Vec<ValidationError>) {
+    let config_path = format!("{path}.config");
+    match policy.kind {
+        PolicyKind::ApiKey => {
+            let keys = policy
+                .config
+                .get("keys")
+                .and_then(|value| value.as_array())
+                .filter(|keys| !keys.is_empty() && keys.iter().all(|key| key.is_string()));
+
+            if keys.is_none() {
+                errors.push(ValidationError::new(
+                    format!("{config_path}.keys"),
+                    "api_key policies need a non-empty `keys` array of strings",
+                ));
+            }
+        }
+        PolicyKind::RateLimit => {
+            let rps = policy.config.get("rps").and_then(|value| value.as_u64());
+            if rps.unwrap_or(0) == 0 {
+                errors.push(ValidationError::new(
+                    format!("{config_path}.rps"),
+                    "rate_limit policies need `rps` greater than zero",
+                ));
+            }
+        }
+        PolicyKind::Cors => {
+            if let Some(origin) = policy.config.get("allowOrigin") {
+                if !origin.is_string() {
+                    errors.push(ValidationError::new(
+                        format!("{config_path}.allowOrigin"),
+                        "`allowOrigin` must be a string",
+                    ));
+                }
+            }
+        }
+        PolicyKind::HeaderTransform => {
+            if let Some(set) = policy.config.get("responseSet") {
+                let valid = set
+                    .as_object()
+                    .is_some_and(|map| map.values().all(|value| value.is_string()));
+                if !valid {
+                    errors.push(ValidationError::new(
+                        format!("{config_path}.responseSet"),
+                        "`responseSet` must be an object of header name to string value",
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn compile_routes(
+    bundle: &SpecBundle,
+    upstreams: &BTreeMap<String, CompiledUpstream>,
+    policies: &BTreeMap<String, CompiledPolicy>,
+    errors: &mut Vec<ValidationError>,
+) -> Vec<CompiledRoute> {
+    let mut routes = Vec::new();
+    let mut seen_ids = BTreeSet::new();
+    // Normalized methods parallel to `bundle.routes`, so collision checks
+    // compare apples to apples.
+    let mut normalized_methods: Vec<Vec<String>> = Vec::with_capacity(bundle.routes.len());
+    // (host, normalized prefix) -> indexes, for collision detection.
+    let mut matchers: HashMap<(Option<String>, String), Vec<usize>> = HashMap::new();
+
+    for (i, route) in bundle.routes.iter().enumerate() {
+        let path = format!("routes[{i}]");
+        check_id(&path, &route.id, errors);
+
+        if !seen_ids.insert(route.id.clone()) {
+            errors.push(ValidationError::new(
+                format!("{path}.id"),
+                format!("duplicate route id `{}`", route.id),
+            ));
+        }
+
+        let host = normalize_host(&path, route, errors);
+        let path_prefix = normalize_prefix(&path, &route.path_prefix, errors);
+        let methods = normalize_methods(&path, &route.methods, errors);
+
+        if route.path_prefix.contains('?') || route.path_prefix.contains('#') {
+            errors.push(ValidationError::new(
+                format!("{path}.pathPrefix"),
+                "path prefixes cannot contain a query or fragment",
+            ));
+        }
+
+        if !upstreams.contains_key(&route.upstream) {
+            errors.push(ValidationError::new(
+                format!("{path}.upstream"),
+                format!("route references unknown upstream `{}`", route.upstream),
+            ));
+        }
+
+        for policy in &route.policies {
+            if !policies.contains_key(policy) {
+                errors.push(ValidationError::new(
+                    format!("{path}.policies"),
+                    format!("route references unknown policy `{policy}`"),
+                ));
+            }
+        }
+
+        if let Some(timeout) = route.timeout_ms {
+            if timeout == 0 {
+                errors.push(ValidationError::new(
+                    format!("{path}.timeoutMs"),
+                    "timeout must be greater than zero",
+                ));
+            }
+        }
+
+        if let Some(same_matcher) = matchers.get(&(host.clone(), path_prefix.clone())) {
+            for other in same_matcher {
+                let other_route = &bundle.routes[*other];
+                if methods_overlap(&methods, &normalized_methods[*other]) {
+                    errors.push(ValidationError::new(
+                        format!("{path}.methods"),
+                        format!(
+                            "overlaps route `{}` on the same host and path prefix; \
+                             make the prefixes or methods disjoint",
+                            other_route.id
+                        ),
+                    ));
+                    break;
+                }
+            }
+        }
+        matchers
+            .entry((host.clone(), path_prefix.clone()))
+            .or_default()
+            .push(i);
+        normalized_methods.push(methods.clone());
+
+        routes.push(CompiledRoute {
+            id: route.id.clone(),
+            host,
+            path_prefix,
+            methods,
+            priority: route.priority,
+            upstream: route.upstream.clone(),
+            strip_prefix: route.strip_prefix,
+            policies: route.policies.clone(),
+            timeout_ms: route.timeout_ms,
+        });
+    }
+
+    // Most specific first. The data plane returns the first match, so this sort
+    // is part of the contract, not an optimisation.
+    routes.sort_by(|a, b| {
+        b.host
+            .is_some()
+            .cmp(&a.host.is_some())
+            .then_with(|| b.path_prefix.len().cmp(&a.path_prefix.len()))
+            .then_with(|| b.priority.cmp(&a.priority))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    routes
+}
+
+fn check_id(path: &str, id: &str, errors: &mut Vec<ValidationError>) {
+    if id.trim().is_empty() {
+        errors.push(ValidationError::new(
+            format!("{path}.id"),
+            "id is required",
+        ));
+    } else if !id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        errors.push(ValidationError::new(
+            format!("{path}.id"),
+            "ids may only contain letters, digits, `-`, `_` and `.`",
+        ));
+    }
+}
+
+fn normalize_host(
+    path: &str,
+    route: &RouteSpec,
+    errors: &mut Vec<ValidationError>,
+) -> Option<String> {
+    let host = route.host.as_ref()?.trim().to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    if host.contains('/') || host.contains("://") {
+        errors.push(ValidationError::new(
+            format!("{path}.host"),
+            "host must be a hostname, not a URL",
+        ));
+    }
+    if host.contains('*') {
+        errors.push(ValidationError::new(
+            format!("{path}.host"),
+            "wildcard hosts are not supported yet; omit `host` to match any host",
+        ));
+    }
+    Some(host)
+}
+
+fn normalize_prefix(path: &str, prefix: &str, errors: &mut Vec<ValidationError>) -> String {
+    let prefix = prefix.trim();
+    if prefix.is_empty() {
+        errors.push(ValidationError::new(
+            format!("{path}.pathPrefix"),
+            "path prefix is required",
+        ));
+        return "/".to_string();
+    }
+    if !prefix.starts_with('/') {
+        errors.push(ValidationError::new(
+            format!("{path}.pathPrefix"),
+            "path prefix must start with `/`",
+        ));
+    }
+    if prefix.len() > 1 {
+        prefix.trim_end_matches('/').to_string()
+    } else {
+        prefix.to_string()
+    }
+}
+
+fn normalize_methods(
+    path: &str,
+    methods: &[String],
+    errors: &mut Vec<ValidationError>,
+) -> Vec<String> {
+    let mut out = BTreeSet::new();
+    for method in methods {
+        let upper = method.trim().to_ascii_uppercase();
+        if !ALLOWED_METHODS.contains(&upper.as_str()) {
+            errors.push(ValidationError::new(
+                format!("{path}.methods"),
+                format!("`{method}` is not a supported HTTP method"),
+            ));
+            continue;
+        }
+        out.insert(upper);
+    }
+    out.into_iter().collect()
+}
+
+fn methods_overlap(a: &[String], b: &[String]) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return true;
+    }
+    a.iter().any(|method| b.iter().any(|other| other == method))
+}
+
+/// Round-robin helper shared by the data plane; kept here so tests cover the
+/// same arithmetic the proxy uses.
+pub fn pick_endpoint<'a>(endpoints: &'a [Endpoint], counter: u64) -> Option<&'a Endpoint> {
+    if endpoints.is_empty() {
+        return None;
+    }
+    let total: u64 = endpoints
+        .iter()
+        .map(|endpoint| u64::from(endpoint.weight.max(1)))
+        .sum();
+    if total == 0 {
+        return None;
+    }
+    let mut slot = counter % total;
+    for endpoint in endpoints {
+        let weight = u64::from(endpoint.weight.max(1));
+        if slot < weight {
+            return Some(endpoint);
+        }
+        slot -= weight;
+    }
+    endpoints.last()
+}
+
+/// Exposed for the control plane's status message.
+pub fn describe_algorithm(algorithm: LbAlgorithm) -> &'static str {
+    match algorithm {
+        LbAlgorithm::RoundRobin => "round_robin",
+        LbAlgorithm::LeastConn => "least_conn",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spec::UpstreamSpec;
+    use serde_json::json;
+
+    fn upstream(id: &str) -> UpstreamSpec {
+        UpstreamSpec {
+            id: id.to_string(),
+            endpoints: vec![EndpointSpec {
+                host: "10.0.0.1".into(),
+                port: 8080,
+                weight: 1,
+            }],
+            tls: false,
+            lb: LbAlgorithm::RoundRobin,
+        }
+    }
+
+    fn route(id: &str, host: Option<&str>, prefix: &str) -> RouteSpec {
+        RouteSpec {
+            id: id.to_string(),
+            host: host.map(ToString::to_string),
+            path_prefix: prefix.to_string(),
+            methods: vec![],
+            priority: 0,
+            upstream: "app".into(),
+            strip_prefix: false,
+            policies: vec![],
+            timeout_ms: None,
+        }
+    }
+
+    fn bundle(routes: Vec<RouteSpec>) -> SpecBundle {
+        SpecBundle {
+            routes,
+            upstreams: vec![upstream("app")],
+            policies: vec![],
+        }
+    }
+
+    #[test]
+    fn compiles_a_minimal_bundle() {
+        let snapshot = compile(&bundle(vec![route("r1", Some("api.example.com"), "/v1")]), "edge", 1, "now")
+            .expect("valid bundle");
+
+        assert_eq!(snapshot.schema_version, SCHEMA_VERSION);
+        assert_eq!(snapshot.routes.len(), 1);
+        assert!(snapshot.verify());
+        assert_eq!(snapshot.routes[0].path_prefix, "/v1");
+    }
+
+    #[test]
+    fn hash_is_stable_and_detects_tampering() {
+        let first = compile(&bundle(vec![route("r1", None, "/")]), "edge", 1, "now").unwrap();
+        let second = compile(&bundle(vec![route("r1", None, "/")]), "edge", 1, "now").unwrap();
+        assert_eq!(first.hash, second.hash);
+
+        let mut tampered = first.clone();
+        tampered.routes[0].upstream = "other".into();
+        assert!(!tampered.verify());
+    }
+
+    #[test]
+    fn rejects_unknown_upstream() {
+        let mut b = bundle(vec![route("r1", None, "/")]);
+        b.routes[0].upstream = "missing".into();
+        let errors = compile(&b, "edge", 1, "now").unwrap_err();
+        assert!(errors.iter().any(|e| e.path == "routes[0].upstream"));
+    }
+
+    #[test]
+    fn rejects_colliding_routes_but_allows_disjoint_methods() {
+        let mut colliding = bundle(vec![route("a", Some("x.test"), "/v1"), route("b", Some("x.test"), "/v1/")]);
+        let errors = compile(&colliding, "edge", 1, "now").unwrap_err();
+        assert!(errors.iter().any(|e| e.path.starts_with("routes[1]")));
+
+        colliding.routes[0].methods = vec!["GET".into()];
+        colliding.routes[1].methods = vec!["POST".into()];
+        assert!(compile(&colliding, "edge", 1, "now").is_ok());
+    }
+
+    #[test]
+    fn longer_prefixes_and_specific_hosts_sort_first() {
+        let snapshot = compile(
+            &bundle(vec![
+                route("wildcard", None, "/"),
+                route("short", Some("a.test"), "/v1"),
+                route("long", Some("a.test"), "/v1/users"),
+            ]),
+            "edge",
+            1,
+            "now",
+        )
+        .unwrap();
+
+        let ids: Vec<_> = snapshot.routes.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["long", "short", "wildcard"]);
+    }
+
+    #[test]
+    fn validates_policy_configs() {
+        let mut b = bundle(vec![route("r1", None, "/")]);
+        b.policies.push(PolicySpec {
+            id: "keys".into(),
+            kind: PolicyKind::ApiKey,
+            config: json!({}),
+        });
+        b.routes[0].policies = vec!["keys".into()];
+
+        let errors = compile(&b, "edge", 1, "now").unwrap_err();
+        assert!(errors.iter().any(|e| e.path == "policies[0].config.keys"));
+    }
+
+    #[test]
+    fn weighted_pick_covers_every_endpoint() {
+        let endpoints = vec![
+            Endpoint { host: "a".into(), port: 80, weight: 1 },
+            Endpoint { host: "b".into(), port: 80, weight: 2 },
+        ];
+        let picks: Vec<_> = (0..3)
+            .map(|i| pick_endpoint(&endpoints, i).unwrap().host.as_str())
+            .collect();
+        assert_eq!(picks, ["a", "b", "b"]);
+    }
+}

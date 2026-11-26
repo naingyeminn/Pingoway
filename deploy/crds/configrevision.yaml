@@ -1,0 +1,67 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: configrevisions.gateway.pingoway.dev
+spec:
+  group: gateway.pingoway.dev
+  scope: Namespaced
+  names:
+    kind: ConfigRevision
+    listKind: ConfigRevisionList
+    plural: configrevisions
+    singular: configrevision
+    shortNames: ["rev"]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+        - name: Sequence
+          type: integer
+          format: int64
+          jsonPath: .spec.sequence
+        - name: Hash
+          type: string
+          jsonPath: .spec.hash
+        - name: Author
+          type: string
+          jsonPath: .spec.author
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: ["spec"]
+          properties:
+            spec:
+              type: object
+              required: ["gateway", "sequence", "hash", "createdAt", "bundle"]
+              properties:
+                gateway:
+                  type: string
+                sequence:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                hash:
+                  type: string
+                  minLength: 16
+                message:
+                  type: string
+                  maxLength: 1024
+                author:
+                  type: string
+                  maxLength: 256
+                createdAt:
+                  type: string
+                  format: date-time
+                bundle:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+              # Append-only history is enforced by the API server, not by
+              # convention. A revision is a commit object: if it is wrong, you
+              # publish a new one and point at it.
+              x-kubernetes-validations:
+                - rule: "self == oldSelf"
+                  message: "ConfigRevision is immutable; publish a new revision instead"

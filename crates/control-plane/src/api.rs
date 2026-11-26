@@ -1,0 +1,506 @@
+use std::collections::BTreeMap;
+
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use chrono::Utc;
+use gateway_config::{compile, SpecBundle};
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
+use kube::api::{ListParams, Patch, PatchParams, PostParams};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::trace::TraceLayer;
+
+use crate::auth::{Auth, Role};
+use crate::crd::{
+    gateway_label, ConfigRevision, ConfigRevisionSpec, Gateway, GatewaySpec, GatewayStatus,
+    GATEWAY_LABEL,
+};
+use crate::error::ApiError;
+use crate::state::AppState;
+
+pub async fn serve(state: AppState) -> anyhow::Result<()> {
+    let api = Router::new()
+        .route("/v1/whoami", get(whoami))
+        .route(
+            "/v1/namespaces/{ns}/gateways",
+            get(list_gateways).post(create_gateway),
+        )
+        .route("/v1/namespaces/{ns}/gateways/{gw}", get(get_gateway))
+        .route("/v1/namespaces/{ns}/gateways/{gw}/draft", put(put_draft))
+        .route(
+            "/v1/namespaces/{ns}/gateways/{gw}/validate",
+            post(validate_bundle),
+        )
+        .route("/v1/namespaces/{ns}/gateways/{gw}/publish", post(publish))
+        .route(
+            "/v1/namespaces/{ns}/gateways/{gw}/revisions",
+            get(list_revisions),
+        )
+        .route(
+            "/v1/namespaces/{ns}/gateways/{gw}/rollback/{revision}",
+            post(rollback),
+        )
+        .route("/v1/namespaces/{ns}/gateways/{gw}/snapshot", get(snapshot))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::auth::require_token,
+        ));
+
+    let app = Router::new()
+        .route("/healthz", get(healthz))
+        .merge(api)
+        // MVP: the portal dev server runs on another origin. Restrict this in
+        // production to the portal's real origin.
+        .layer(
+            CorsLayer::new()
+                .allow_origin(Any)
+                .allow_methods(Any)
+                .allow_headers(Any),
+        )
+        .layer(TraceLayer::new_for_http())
+        .with_state(state.clone());
+
+    let addr = state.settings.http_addr;
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    tracing::info!(%addr, "publisher API listening");
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+async fn healthz() -> &'static str {
+    "ok"
+}
+
+/// Lets the portal render identity and gate actions on role.
+async fn whoami(State(state): State<AppState>, auth: Auth) -> Json<Value> {
+    Json(json!({
+        "name": auth.0.name,
+        "roles": auth.0.roles.iter().map(|role| role.as_str()).collect::<Vec<_>>(),
+        "via": auth.0.via.as_str(),
+        "mode": state.authenticator.mode(),
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Gateways
+// ---------------------------------------------------------------------------
+
+async fn list_gateways(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(ns): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Viewer)?;
+    let list = state.gateway_api().list(&ListParams::default()).await?;
+    let items: Vec<Value> = list.items.iter().map(gateway_summary).collect();
+    Ok(Json(json!({ "items": items })))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateGatewayRequest {
+    name: String,
+    #[serde(default)]
+    bundle: SpecBundle,
+}
+
+async fn create_gateway(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(ns): Path<String>,
+    Json(body): Json<CreateGatewayRequest>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Publisher)?;
+
+    if body.name.trim().is_empty() {
+        return Err(ApiError::bad_request("name is required"));
+    }
+
+    // Fail early instead of creating a CR that can never be published.
+    compile(&body.bundle, &body.name, 0, &Utc::now().to_rfc3339())
+        .map_err(ApiError::validation)?;
+
+    let gateway = Gateway {
+        metadata: ObjectMeta {
+            name: Some(body.name.clone()),
+            ..ObjectMeta::default()
+        },
+        spec: GatewaySpec {
+            bundle: body.bundle,
+            active_revision: None,
+        },
+        status: None,
+    };
+
+    let created = state
+        .gateway_api()
+        .create(&PostParams::default(), &gateway)
+        .await?;
+
+    tracing::info!(
+        target: "audit",
+        action = "gateway.create",
+        actor = %auth.0.name,
+        roles = %auth.0.roles_csv(),
+        gateway = %body.name,
+        "gateway created"
+    );
+    Ok((StatusCode::CREATED, Json(gateway_summary(&created))))
+}
+
+async fn get_gateway(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, gw)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Viewer)?;
+    let gateway = state.gateway_api().get(&gw).await?;
+    let revisions = list_revisions_for(&state, &gw).await?;
+
+    Ok(Json(json!({
+        "gateway": gateway_summary(&gateway),
+        "bundle": gateway.spec.bundle,
+        "revisions": revisions.iter().map(revision_summary).collect::<Vec<_>>(),
+    })))
+}
+
+// ---------------------------------------------------------------------------
+// Draft + validation
+// ---------------------------------------------------------------------------
+
+async fn put_draft(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, gw)): Path<(String, String)>,
+    Json(bundle): Json<SpecBundle>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Editor)?;
+    // Compile first: a draft that cannot compile is not worth persisting, and
+    // the publisher gets the full error list in one round trip.
+    let preview = compile(&bundle, &gw, 0, &Utc::now().to_rfc3339())
+        .map_err(ApiError::validation)?;
+
+    let patch = json!({ "spec": { "bundle": bundle } });
+    let updated = state
+        .gateway_api()
+        .patch(&gw, &PatchParams::default(), &Patch::Merge(&patch))
+        .await?;
+
+    tracing::info!(
+        target: "audit",
+        action = "draft.save",
+        actor = %auth.0.name,
+        roles = %auth.0.roles_csv(),
+        gateway = %gw,
+        routes = preview.routes.len(),
+        "draft saved"
+    );
+
+    Ok(Json(json!({
+        "saved": true,
+        "published": false,
+        "gateway": gateway_summary(&updated),
+        "summary": snapshot_summary(&preview),
+    })))
+}
+
+async fn validate_bundle(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, gw)): Path<(String, String)>,
+    Json(bundle): Json<SpecBundle>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Editor)?;
+    let compiled = compile(&bundle, &gw, 0, &Utc::now().to_rfc3339())
+        .map_err(ApiError::validation)?;
+
+    Ok(Json(json!({
+        "valid": true,
+        "summary": snapshot_summary(&compiled),
+    })))
+}
+
+// ---------------------------------------------------------------------------
+// Publish, revisions, rollback
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PublishRequest {
+    #[serde(default)]
+    message: String,
+}
+
+async fn publish(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, gw)): Path<(String, String)>,
+    body: Option<Json<PublishRequest>>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Publisher)?;
+    let body = body.map(|Json(body)| body).unwrap_or_default();
+
+    let gateway = state.gateway_api().get(&gw).await?;
+    let revisions = list_revisions_for(&state, &gw).await?;
+    let sequence = revisions
+        .first()
+        .map(|revision| revision.spec.sequence + 1)
+        .unwrap_or(1);
+
+    let now = Utc::now().to_rfc3339();
+    let compiled = compile(&gateway.spec.bundle, &gw, sequence, &now)
+        .map_err(ApiError::validation)?;
+
+    let revision_name = format!("{gw}-{sequence:06}");
+
+    let mut labels = BTreeMap::new();
+    labels.insert(GATEWAY_LABEL.to_string(), gw.clone());
+    labels.insert("pingoway.dev/publisher".to_string(), auth.0.name.clone());
+
+    let revision = ConfigRevision {
+        metadata: ObjectMeta {
+            name: Some(revision_name.clone()),
+            labels: Some(labels),
+            ..ObjectMeta::default()
+        },
+        spec: ConfigRevisionSpec {
+            gateway: gw.clone(),
+            sequence,
+            hash: compiled.hash.clone(),
+            message: body.message,
+            author: auth.0.name.clone(),
+            created_at: now,
+            bundle: gateway.spec.bundle.clone(),
+        },
+    };
+
+    state
+        .revision_api()
+        .create(&PostParams::default(), &revision)
+        .await?;
+
+    let patch = json!({ "spec": { "activeRevision": revision_name } });
+    state
+        .gateway_api()
+        .patch(&gw, &PatchParams::default(), &Patch::Merge(&patch))
+        .await?;
+
+    state.trigger_reconcile();
+
+    tracing::info!(
+        target: "audit",
+        action = "revision.publish",
+        actor = %auth.0.name,
+        roles = %auth.0.roles_csv(),
+        gateway = %gw,
+        revision = %revision_name,
+        hash = %compiled.hash,
+        "published revision"
+    );
+
+    Ok(Json(json!({
+        "revision": revision_name,
+        "sequence": sequence,
+        "hash": compiled.hash,
+        "summary": snapshot_summary(&compiled),
+    })))
+}
+
+async fn list_revisions(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, gw)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Viewer)?;
+    let revisions = list_revisions_for(&state, &gw).await?;
+    Ok(Json(json!({
+        "items": revisions.iter().map(revision_summary).collect::<Vec<_>>(),
+    })))
+}
+
+async fn rollback(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, gw, revision_name)): Path<(String, String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Publisher)?;
+
+    let revision = state
+        .revision_api()
+        .get(&revision_name)
+        .await
+        .map_err(|_| ApiError::not_found(format!("revision `{revision_name}` not found")))?;
+
+    if revision.spec.gateway != gw {
+        return Err(ApiError::not_found(format!(
+            "revision `{revision_name}` does not belong to gateway `{gw}`"
+        )));
+    }
+
+    let patch = json!({ "spec": { "activeRevision": revision_name } });
+    state
+        .gateway_api()
+        .patch(&gw, &PatchParams::default(), &Patch::Merge(&patch))
+        .await?;
+
+    state.trigger_reconcile();
+    tracing::info!(
+        target: "audit",
+        action = "revision.rollback",
+        actor = %auth.0.name,
+        roles = %auth.0.roles_csv(),
+        gateway = %gw,
+        revision = %revision_name,
+        hash = %revision.spec.hash,
+        "rolled back"
+    );
+
+    Ok(Json(json!({
+        "activeRevision": revision_name,
+        "sequence": revision.spec.sequence,
+        "hash": revision.spec.hash,
+    })))
+}
+
+async fn snapshot(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, gw)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Viewer)?;
+    let gateway = state.gateway_api().get(&gw).await?;
+
+    let Some(active) = gateway.spec.active_revision.clone() else {
+        return Err(ApiError::not_found("no revision has been published yet"));
+    };
+
+    let revision = state.revision_api().get(&active).await?;
+    let compiled = compile(
+        &revision.spec.bundle,
+        &gw,
+        revision.spec.sequence,
+        &revision.spec.created_at,
+    )
+    .map_err(ApiError::validation)?;
+
+    Ok(Json(
+        serde_json::to_value(compiled).expect("compiled snapshot serializes"),
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn ensure_namespace(state: &AppState, ns: &str) -> Result<(), ApiError> {
+    if ns != state.settings.namespace {
+        return Err(ApiError::not_found(format!(
+            "this control plane serves namespace `{}`",
+            state.settings.namespace
+        )));
+    }
+    Ok(())
+}
+
+async fn list_revisions_for(
+    state: &AppState,
+    gateway: &str,
+) -> Result<Vec<ConfigRevision>, ApiError> {
+    let params = ListParams::default().labels(&gateway_label(gateway));
+    let mut items = state.revision_api().list(&params).await?.items;
+    items.sort_by_key(|revision| std::cmp::Reverse(revision.spec.sequence));
+    Ok(items)
+}
+
+fn gateway_summary(gateway: &Gateway) -> Value {
+    json!({
+        "name": gateway.metadata.name,
+        "namespace": gateway.metadata.namespace,
+        "activeRevision": gateway.spec.active_revision,
+        "status": gateway.status.clone().unwrap_or(GatewayStatus {
+            phase: "Unknown".to_string(),
+            ..GatewayStatus::default()
+        }),
+        "counts": {
+            "routes": gateway.spec.bundle.routes.len(),
+            "upstreams": gateway.spec.bundle.upstreams.len(),
+            "policies": gateway.spec.bundle.policies.len(),
+        },
+        "createdAt": gateway
+            .metadata
+            .creation_timestamp
+            .as_ref()
+            .map(|time| time.0.to_string()),
+    })
+}
+
+fn revision_summary(revision: &ConfigRevision) -> Value {
+    json!({
+        "name": revision.metadata.name,
+        "sequence": revision.spec.sequence,
+        "hash": revision.spec.hash,
+        "message": revision.spec.message,
+        "author": revision.spec.author,
+        "createdAt": revision.spec.created_at,
+    })
+}
+
+fn snapshot_summary(snapshot: &gateway_config::CompiledSnapshot) -> Value {
+    json!({
+        "routes": snapshot.routes.len(),
+        "upstreams": snapshot.upstreams.len(),
+        "policies": snapshot.policies.len(),
+        "routeIds": snapshot.routes.iter().map(|route| &route.id).collect::<Vec<_>>(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gateway_config::{EndpointSpec, LbAlgorithm, RouteSpec, UpstreamSpec};
+
+    #[test]
+    fn summary_counts_sections() {
+        let bundle = SpecBundle {
+            routes: vec![RouteSpec {
+                id: "r".into(),
+                host: None,
+                path_prefix: "/".into(),
+                methods: vec![],
+                priority: 0,
+                upstream: "u".into(),
+                strip_prefix: false,
+                policies: vec![],
+                timeout_ms: None,
+            }],
+            upstreams: vec![UpstreamSpec {
+                id: "u".into(),
+                endpoints: vec![EndpointSpec {
+                    host: "127.0.0.1".into(),
+                    port: 9,
+                    weight: 1,
+                }],
+                tls: false,
+                lb: LbAlgorithm::RoundRobin,
+            }],
+            policies: vec![],
+        };
+
+        let compiled = compile(&bundle, "gw", 1, "now").unwrap();
+        let summary = snapshot_summary(&compiled);
+        assert_eq!(summary["routes"], 1);
+        assert_eq!(summary["upstreams"], 1);
+    }
+}
