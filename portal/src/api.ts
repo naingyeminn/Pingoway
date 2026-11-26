@@ -174,13 +174,30 @@ export const api = {
     );
   },
 
-  createConsumer(namespace: string, name: string, displayName: string) {
+  createConsumer(
+    namespace: string,
+    input: {
+      name: string;
+      displayName: string;
+      ownerEmail?: string;
+      ownerSub?: string;
+      description?: string;
+    },
+  ) {
     return request<ConsumerSummary>(
       `/v1/namespaces/${enc(namespace)}/consumers`,
       {
         method: "POST",
-        body: JSON.stringify({ name, displayName }),
+        body: JSON.stringify(input),
       },
+    );
+  },
+
+  deleteConsumer(namespace: string, name: string, force = false) {
+    const query = force ? "?force=true" : "";
+    return request<void>(
+      `/v1/namespaces/${enc(namespace)}/consumers/${enc(name)}${query}`,
+      { method: "DELETE" },
     );
   },
 

@@ -338,7 +338,8 @@ token is configured.
 | GET | `/v1/namespaces/{ns}/gateways/{gw}/snapshot` | the compiled artifact |
 | POST | `/v1/namespaces/{ns}/gateways/{gw}/validate-upstream` | dial an endpoint (`host`, `port`) before publishing |
 | GET/POST | `/v1/namespaces/{ns}/consumers` | list / create consumers |
-| GET | `/v1/namespaces/{ns}/consumers/{consumer}` | detail + credential prefixes |
+| GET | `/v1/namespaces/{ns}/consumers/{consumer}` | detail + credential prefixes + route access |
+| DELETE | `/v1/namespaces/{ns}/consumers/{consumer}` | delete a consumer and its keys (`?force=true` skips the reference check) |
 | POST | `/v1/namespaces/{ns}/consumers/{consumer}/keys` | issue a key (shown once) |
 | DELETE | `/v1/namespaces/{ns}/consumers/{consumer}/keys/{id}` | revoke a key |
 
@@ -371,7 +372,7 @@ buttons:
 | --- | --- |
 | `viewer` | list, read gateways, revisions, snapshots |
 | `editor` | everything a viewer can, plus save drafts and validate |
-| `publisher` | everything an editor can, plus create gateways, publish and roll back |
+| `publisher` | everything an editor can, plus create gateways, publish and roll back, and manage consumers/keys |
 
 Tokens live in a JSON file (`PINGOWAY_TOKENS_FILE`), normally mounted from the
 `control-plane` Secret:
@@ -418,9 +419,27 @@ make consumer-demo
 ```
 
 The portal’s **Consumers** tab creates consumers, issues/revokes keys, and shows
-each key once. It also lists which routes currently allow the consumer, and
-warns when a new consumer has no route access yet — creating a key does not
-authorize it on a route.
+each key once. A consumer can carry an owner email, a description, and (under
+**Advanced**) a Keycloak `sub` for future self-service login. The tab also lists
+which routes currently allow the consumer, and warns when a new consumer has no
+route access yet — creating a key does not authorize it on a route.
+
+Deleting a consumer removes its credential Secrets and the `Consumer` CR. It
+refuses with `409 consumer_in_use` when a `consumer_auth` policy still lists the
+consumer; `?force=true` deletes anyway. Policies keep the name so the removal
+stays visible in config history, and that consumer simply stops authenticating.
+
+```json
+{
+  "error": {
+    "code": "consumer_in_use",
+    "message": "consumer `acme` is referenced by 1 consumer_auth policy(ies); …",
+    "details": {
+      "references": [{ "gateway": "edge", "policyId": "partner-auth", "routes": ["example-api"] }]
+    }
+  }
+}
+```
 
 `401` responses from the data plane carry a reason:
 

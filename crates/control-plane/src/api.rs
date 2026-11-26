@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
@@ -64,7 +64,7 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
         )
         .route(
             "/v1/namespaces/{ns}/consumers/{consumer}",
-            get(get_consumer),
+            get(get_consumer).delete(delete_consumer),
         )
         .route(
             "/v1/namespaces/{ns}/consumers/{consumer}/keys",
@@ -674,6 +674,118 @@ async fn revoke_consumer_key(
     );
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_consumer(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, consumer)): Path<(String, String)>,
+    Query(query): Query<ForceDeleteQuery>,
+) -> Result<StatusCode, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Publisher)?;
+
+    consumer_api(&state).get(&consumer).await?;
+
+    if !query.force {
+        let references = consumer_references(&state, &consumer).await?;
+        if !references.is_empty() {
+            let mut error = ApiError::new(
+                StatusCode::CONFLICT,
+                "consumer_in_use",
+                format!(
+                    "consumer `{consumer}` is referenced by {} consumer_auth policy(ies); \
+                     remove it from those policies or retry with ?force=true",
+                    references.len()
+                ),
+            );
+            error.details = Some(json!({ "references": references }));
+            return Err(error);
+        }
+    }
+
+    let selector = format!("{CREDENTIAL_CONSUMER_LABEL}={consumer}");
+    let credentials = credential_api(&state)
+        .list(&ListParams::default().labels(&selector))
+        .await?;
+    let mut deleted_credentials = 0usize;
+    for credential in credentials.items {
+        if let Some(name) = credential.metadata.name {
+            credential_api(&state)
+                .delete(&name, &DeleteParams::default())
+                .await?;
+            deleted_credentials += 1;
+        }
+    }
+
+    consumer_api(&state)
+        .delete(&consumer, &DeleteParams::default())
+        .await?;
+
+    state.trigger_reconcile();
+    tracing::info!(
+        target: "audit",
+        action = "consumer.delete",
+        actor = %auth.0.name,
+        consumer = %consumer,
+        credentials = deleted_credentials,
+        forced = query.force,
+        "consumer deleted"
+    );
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+struct ForceDeleteQuery {
+    #[serde(default)]
+    force: bool,
+}
+
+/// Gateways/policies that explicitly list this consumer.
+async fn consumer_references(
+    state: &AppState,
+    consumer: &str,
+) -> Result<Vec<Value>, ApiError> {
+    let gateways = state.gateway_api().list(&ListParams::default()).await?;
+    let mut references = Vec::new();
+
+    for gateway in gateways.items {
+        let gateway_name = gateway.metadata.name.clone().unwrap_or_default();
+        for policy in &gateway.spec.bundle.policies {
+            if policy.kind != gateway_config::PolicyKind::ConsumerAuth {
+                continue;
+            }
+            let mentions = policy
+                .config
+                .get("consumers")
+                .and_then(|value| value.as_array())
+                .is_some_and(|items| {
+                    items
+                        .iter()
+                        .any(|item| item.as_str() == Some(consumer))
+                });
+            if !mentions {
+                continue;
+            }
+
+            let routes: Vec<&str> = gateway
+                .spec.bundle
+                .routes
+                .iter()
+                .filter(|route| route.policies.contains(&policy.id))
+                .map(|route| route.id.as_str())
+                .collect();
+
+            references.push(json!({
+                "gateway": gateway_name,
+                "policyId": policy.id,
+                "routes": routes,
+            }));
+        }
+    }
+
+    Ok(references)
 }
 
 async fn credentials_for(

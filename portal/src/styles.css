@@ -473,6 +473,17 @@ h3 {
   gap: 12px;
 }
 
+.advanced summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.advanced input {
+  margin-top: 8px;
+  width: 100%;
+}
+
 .card {
   background: var(--panel);
   border: 1px solid var(--border);

@@ -922,6 +922,9 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
   const [detail, setDetail] = useState<ConsumerDetail | null>(null);
   const [name, setName] = useState("");
   const [display, setDisplay] = useState("");
+  const [ownerEmail, setOwnerEmail] = useState("");
+  const [ownerSub, setOwnerSub] = useState("");
+  const [description, setDescription] = useState("");
   const [created, setCreated] = useState<CreatedKey | null>(null);
   const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
   const [busy, setBusy] = useState(false);
@@ -962,17 +965,78 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
     if (!name.trim()) return;
     setBusy(true);
     try {
-      const consumer = await api.createConsumer(
-        NAMESPACE,
-        name.trim(),
-        display.trim() || name.trim(),
-      );
+      const consumer = await api.createConsumer(NAMESPACE, {
+        name: name.trim(),
+        displayName: display.trim() || name.trim(),
+        ownerEmail: ownerEmail.trim() || undefined,
+        ownerSub: ownerSub.trim() || undefined,
+        description: description.trim() || undefined,
+      });
       setName("");
       setDisplay("");
+      setOwnerEmail("");
+      setOwnerSub("");
+      setDescription("");
       setNotice({ kind: "ok", text: `Consumer ${consumer.name} created.` });
       await loadList();
       setSelected(consumer.name);
     } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeConsumer(force = false) {
+    if (!selected) return;
+    if (
+      !force &&
+      !window.confirm(
+        `Delete consumer ${selected}? Its API keys stop working after the next snapshot.`,
+      )
+    ) {
+      return;
+    }
+
+    setBusy(true);
+    try {
+      await api.deleteConsumer(NAMESPACE, selected, force);
+      setCreated(null);
+      setDetail(null);
+      setItems((current) => current.filter((item) => item.name !== selected));
+      setSelected("");
+      setNotice({ kind: "ok", text: `Consumer ${selected} deleted.` });
+      await loadList();
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "consumer_in_use") {
+        const details = err.details as
+          | {
+              references?: Array<{
+                gateway: string;
+                policyId: string;
+                routes?: string[];
+              }>;
+            }
+          | undefined;
+        const references = details?.references ?? [];
+        const summary = references
+          .map(
+            (ref) =>
+              `${ref.gateway}/${ref.policyId}${
+                ref.routes?.length ? ` (${ref.routes.join(", ")})` : ""
+              }`,
+          )
+          .join("\n");
+        if (
+          window.confirm(
+            `This consumer is still allowed by:\n\n${summary}\n\nDelete anyway? ` +
+              "Those policies keep the name, but this consumer will no longer authenticate.",
+          )
+        ) {
+          await removeConsumer(true);
+          return;
+        }
+      }
       setNotice({ kind: "error", text: describeError(err) });
     } finally {
       setBusy(false);
@@ -1036,6 +1100,24 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
             placeholder="display name"
             onChange={(event) => setDisplay(event.target.value)}
           />
+          <input
+            value={ownerEmail}
+            placeholder="owner email (optional)"
+            onChange={(event) => setOwnerEmail(event.target.value)}
+          />
+          <input
+            value={description}
+            placeholder="description (optional)"
+            onChange={(event) => setDescription(event.target.value)}
+          />
+          <details className="advanced">
+            <summary>Advanced</summary>
+            <input
+              value={ownerSub}
+              placeholder="owner subject (Keycloak sub)"
+              onChange={(event) => setOwnerSub(event.target.value)}
+            />
+          </details>
           <button onClick={createConsumer} disabled={busy || !canPublish}>
             Create consumer
           </button>
@@ -1062,12 +1144,22 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
             <h3>{detail.consumer.displayName}</h3>
             <p className="muted small">
               {detail.consumer.description || "No description"} · owner:{" "}
-              {detail.consumer.ownerEmail || "—"}
+              {detail.consumer.ownerEmail || detail.consumer.ownerSub || "—"}
+              {detail.consumer.ownerEmail && detail.consumer.ownerSub && (
+                <> · sub: {detail.consumer.ownerSub}</>
+              )}
             </p>
 
             <div className="actions">
               <button onClick={createKey} disabled={busy || !canPublish}>
                 Create API key
+              </button>
+              <button
+                className="danger"
+                onClick={() => removeConsumer()}
+                disabled={busy || !canPublish}
+              >
+                Delete consumer
               </button>
             </div>
 
