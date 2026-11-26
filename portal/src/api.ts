@@ -5,6 +5,7 @@ import type {
   GatewayDetail,
   GatewaySummary,
   Identity,
+  Readiness,
   SessionInfo,
   SpecBundle,
   UpstreamTest,
@@ -116,6 +117,10 @@ const enc = encodeURIComponent;
 export const api = {
   whoami() {
     return request<Identity>("/v1/whoami");
+  },
+
+  readyz() {
+    return request<Readiness>("/readyz");
   },
 
   listGateways(namespace: string) {

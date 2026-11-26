@@ -66,7 +66,8 @@ kubectl -n "$NS" patch deployment control-plane --type=strategic -p "$(cat <<JSO
 JSON
 )" >/dev/null
 
-# Restart so a rotated JWKS is re-read (it is loaded at startup).
+# Restart to pick up the new env and mount. The JWKS itself is refreshed in
+# the background, so rotating it later does not require another restart.
 kubectl -n "$NS" rollout restart deployment/control-plane >/dev/null
 kubectl -n "$NS" rollout status deployment/control-plane --timeout=180s
 

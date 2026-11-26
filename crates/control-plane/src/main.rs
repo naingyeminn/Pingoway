@@ -6,6 +6,7 @@ mod controller;
 mod crd;
 mod distributor;
 mod error;
+mod jwks;
 mod state;
 
 use tracing_subscriber::EnvFilter;

@@ -1,19 +1,19 @@
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::Arc;
 
 use axum::extract::{FromRequestParts, Request, State};
 use axum::http::request::Parts;
 use axum::http::{header, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
-use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::{OidcOptions, Settings};
 use crate::error::ApiError;
+use crate::jwks::{JwksCache, JwksStatus};
 use crate::state::AppState;
 
 /// Ordered capabilities. A principal may hold several; the highest one wins.
@@ -133,9 +133,17 @@ pub struct Authenticator {
 }
 
 impl Authenticator {
-    pub async fn from_settings(settings: &Settings) -> anyhow::Result<Self> {
+    pub fn from_settings(
+        settings: &Settings,
+        oidc_jwks: Option<Arc<JwksCache>>,
+    ) -> anyhow::Result<Self> {
         let oidc = match settings.oidc.as_ref() {
-            Some(options) => Some(OidcVerifier::from_options(options).await?),
+            Some(options) => {
+                let jwks = oidc_jwks.ok_or_else(|| {
+                    anyhow::anyhow!("OIDC is configured but no JWKS cache was created")
+                })?;
+                Some(OidcVerifier::from_options(options, jwks))
+            }
             None => None,
         };
 
@@ -183,6 +191,15 @@ impl Authenticator {
         }
     }
 
+    pub fn has_static_tokens(&self) -> bool {
+        !self.tokens.is_empty()
+    }
+
+    /// Health of the OIDC key cache, when OIDC is configured.
+    pub fn jwks_status(&self) -> Option<JwksStatus> {
+        self.oidc.as_ref().map(OidcVerifier::jwks_status)
+    }
+
     pub fn authenticate(&self, provided: Option<&str>) -> Option<Principal> {
         if self.open {
             return Some(Principal {
@@ -218,10 +235,10 @@ impl Authenticator {
     }
 }
 
-/// Validates OIDC ID tokens against a JWKS loaded at startup.
+/// Validates OIDC ID tokens against a refreshable JWKS cache.
 #[derive(Debug, Clone)]
 pub struct OidcVerifier {
-    jwks: JwkSet,
+    jwks: Arc<JwksCache>,
     issuer: String,
     audience: String,
     algorithms: Vec<Algorithm>,
@@ -231,13 +248,8 @@ pub struct OidcVerifier {
 }
 
 impl OidcVerifier {
-    pub async fn from_options(options: &OidcOptions) -> anyhow::Result<Self> {
-        let jwks = load_jwks(&options.jwks).await?;
-        if jwks.keys.is_empty() {
-            anyhow::bail!("JWKS {} contains no keys", options.jwks);
-        }
-
-        Ok(Self {
+    pub fn from_options(options: &OidcOptions, jwks: Arc<JwksCache>) -> Self {
+        Self {
             jwks,
             issuer: options.issuer.clone(),
             audience: options.audience.clone(),
@@ -251,7 +263,11 @@ impl OidcVerifier {
             roles_claim: options.roles_claim.clone(),
             name_claim: options.name_claim.clone(),
             role_prefix: options.role_prefix.clone(),
-        })
+        }
+    }
+
+    pub fn jwks_status(&self) -> JwksStatus {
+        self.jwks.status()
     }
 
     pub fn verify(&self, token: &str) -> Option<Principal> {
@@ -260,9 +276,10 @@ impl OidcVerifier {
             return None;
         }
 
+        let jwks = self.jwks.keys()?;
         let jwk = match header.kid.as_deref() {
-            Some(kid) => self.jwks.find(kid)?,
-            None => self.jwks.keys.first()?,
+            Some(kid) => jwks.find(kid)?,
+            None => jwks.keys.first()?,
         };
         let key = DecodingKey::from_jwk(jwk).ok()?;
 
@@ -289,9 +306,7 @@ impl OidcVerifier {
         let mut roles = BTreeSet::new();
         if let Some(groups) = claim_path(claims, &self.roles_claim).and_then(Value::as_array) {
             for group in groups.iter().filter_map(Value::as_str) {
-                let candidate = group
-                    .strip_prefix(&self.role_prefix)
-                    .unwrap_or(group);
+                let candidate = group.strip_prefix(&self.role_prefix).unwrap_or(group);
                 if let Some(role) = parse_role(candidate) {
                     roles.insert(role);
                 }
@@ -304,25 +319,6 @@ impl OidcVerifier {
             via: Via::Oidc,
         })
     }
-}
-
-pub(crate) async fn load_jwks(location: &str) -> anyhow::Result<JwkSet> {
-    let raw = if location.starts_with("http://") || location.starts_with("https://") {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .build()?;
-        client
-            .get(location)
-            .send()
-            .await?
-            .error_for_status()?
-            .text()
-            .await?
-    } else {
-        tokio::fs::read_to_string(location).await?
-    };
-
-    serde_json::from_str(&raw).map_err(|err| anyhow::anyhow!("parsing JWKS {location}: {err}"))
 }
 
 pub(crate) fn claim_path<'a>(claims: &'a Value, path: &str) -> Option<&'a Value> {
@@ -477,6 +473,7 @@ pub(crate) fn constant_time_eq(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jsonwebtoken::jwk::JwkSet;
     use jsonwebtoken::{encode, EncodingKey, Header};
     use serde_json::json;
 
@@ -517,9 +514,10 @@ P3qpOShn81KvZR/nlxc48ow=
 
     fn test_verifier() -> OidcVerifier {
         let jwks: JwkSet = serde_json::from_str(TEST_JWKS).unwrap();
+        let cache = Arc::new(JwksCache::from_jwks("test", jwks));
 
         OidcVerifier {
-            jwks,
+            jwks: cache,
             issuer: TEST_ISSUER.to_string(),
             audience: TEST_AUDIENCE.to_string(),
             algorithms: vec![Algorithm::RS256, Algorithm::ES256],
@@ -706,10 +704,9 @@ P3qpOShn81KvZR/nlxc48ow=
 
     #[test]
     fn parses_tokens_file() {
-        let file: TokensFile = serde_json::from_str(
-            r#"{"tokens":[{"token":"t","name":"n","roles":["editor"]}]}"#,
-        )
-        .unwrap();
+        let file: TokensFile =
+            serde_json::from_str(r#"{"tokens":[{"token":"t","name":"n","roles":["editor"]}]}"#)
+                .unwrap();
         assert_eq!(file.tokens.len(), 1);
         assert_eq!(file.tokens[0].roles, vec![Role::Editor]);
     }

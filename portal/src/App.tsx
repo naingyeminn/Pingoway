@@ -20,6 +20,7 @@ import {
   type GatewaySummary,
   type Identity,
   type PolicySpec,
+  type Readiness,
   type RouteSpec,
   type SessionInfo,
   type SpecBundle,
@@ -45,6 +46,7 @@ export default function App() {
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [authState, setAuthState] = useState<"loading" | "bff" | "token">("loading");
   const [session, setSession] = useState<SessionInfo | null>(null);
+  const [readiness, setReadiness] = useState<Readiness | null>(null);
   const [forceToken, setForceToken] = useState(getToken().length > 0);
   const [loginError] = useState(() => {
     const params = new URLSearchParams(window.location.search);
@@ -145,6 +147,26 @@ export default function App() {
     if (window.location.search.includes("login_error")) {
       window.history.replaceState({}, "", window.location.pathname);
     }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+
+    async function checkReadiness() {
+      try {
+        const next = await api.readyz();
+        if (active) setReadiness(next);
+      } catch {
+        if (active) setReadiness(null);
+      }
+    }
+
+    void checkReadiness();
+    const timer = window.setInterval(checkReadiness, 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, []);
 
   useEffect(() => {
@@ -357,6 +379,19 @@ export default function App() {
         <div className="auth-banner">
           <strong>Not authorized.</strong> Sign in again, or paste a control-plane
           token into the <em>token</em> field (top right).
+        </div>
+      )}
+
+      {readiness?.status === "degraded" && (
+        <div className="auth-banner">
+          <strong>Identity provider degraded.</strong> Keycloak keys could not be
+          refreshed. API keys, existing sessions, and the last published snapshot
+          still work; new sign-ins may fail.
+          {(readiness.auth.bff?.lastError ?? readiness.auth.oidc?.lastError) && (
+            <span className="muted small">
+              {readiness.auth.bff?.lastError ?? readiness.auth.oidc?.lastError}
+            </span>
+          )}
         </div>
       )}
 

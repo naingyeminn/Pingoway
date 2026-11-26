@@ -17,7 +17,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::Utc;
 use cookie::{Cookie, CookieJar, Key, SameSite};
-use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{decode, decode_header, DecodingKey, Validation};
 use rand::distributions::Alphanumeric;
 use rand::Rng;
@@ -25,9 +24,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::auth::{claim_path, constant_time_eq, load_jwks, parse_role, Role, Via};
+use crate::auth::{claim_path, constant_time_eq, parse_role, Role, Via};
 use crate::config::BffOptions;
 use crate::error::ApiError;
+use crate::jwks::{JwksCache, JwksStatus};
 use crate::state::AppState;
 
 const STATE_COOKIE: &str = "pingoway_oauth";
@@ -58,28 +58,28 @@ struct PendingLogin {
 pub struct Bff {
     opts: BffOptions,
     key: Key,
-    jwks: JwkSet,
+    jwks: Arc<JwksCache>,
     http: reqwest::Client,
 }
 
 impl Bff {
-    pub async fn from_options(opts: BffOptions) -> anyhow::Result<Self> {
-        let jwks = load_jwks(&opts.jwks).await?;
-        if jwks.keys.is_empty() {
-            anyhow::bail!("JWKS {} contains no keys", opts.jwks);
-        }
-
+    pub fn from_options(opts: BffOptions, jwks: Arc<JwksCache>) -> Self {
         let key = Key::from(&opts.session_key);
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
-            .build()?;
+            .build()
+            .unwrap_or_default();
 
-        Ok(Self {
+        Self {
             opts,
             key,
             jwks,
             http,
-        })
+        }
+    }
+
+    pub fn jwks_status(&self) -> JwksStatus {
+        self.jwks.status()
     }
 
     pub fn session_from_headers(&self, headers: &HeaderMap) -> Option<Session> {
@@ -191,13 +191,15 @@ impl Bff {
             return Err(login_error("unexpected id_token algorithm"));
         }
 
+        let jwks = self
+            .jwks
+            .keys()
+            .ok_or_else(|| login_error("JWKS has no keys yet"))?;
         let jwk = match header.kid.as_deref() {
-            Some(kid) => self
-                .jwks
+            Some(kid) => jwks
                 .find(kid)
                 .ok_or_else(|| login_error("id_token signing key is unknown"))?,
-            None => self
-                .jwks
+            None => jwks
                 .keys
                 .first()
                 .ok_or_else(|| login_error("JWKS is empty"))?,
@@ -492,7 +494,10 @@ mod tests {
                 role_prefix: "pingoway-".into(),
             },
             key: Key::from(&[7u8; 64]),
-            jwks: JwkSet { keys: Vec::new() },
+            jwks: Arc::new(JwksCache::from_jwks(
+                "test",
+                serde_json::from_str(r#"{"keys":[]}"#).unwrap(),
+            )),
             http: reqwest::Client::new(),
         }
     }
@@ -526,7 +531,10 @@ mod tests {
         let claims = json!({
             "realm_access": { "roles": ["pingoway-editor", "viewer", "other"] }
         });
-        assert_eq!(bff.roles_from_claims(&claims), vec![Role::Viewer, Role::Editor]);
+        assert_eq!(
+            bff.roles_from_claims(&claims),
+            vec![Role::Viewer, Role::Editor]
+        );
     }
 
     #[test]

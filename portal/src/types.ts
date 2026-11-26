@@ -53,6 +53,24 @@ export interface UpstreamTest {
   error?: string;
 }
 
+export interface JwksStatus {
+  keys: number;
+  source?: "network" | "cache" | null;
+  lastSuccess?: string | null;
+  lastAttempt?: string | null;
+  lastError?: string | null;
+}
+
+export interface Readiness {
+  status: "ok" | "degraded";
+  auth: {
+    mode: string;
+    staticTokens: boolean;
+    oidc: JwksStatus | null;
+    bff: JwksStatus | null;
+  };
+}
+
 export interface CreatedKey {
   key: string;
   id: string;

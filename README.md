@@ -327,7 +327,9 @@ token is configured.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/healthz` | liveness (unauthenticated) |
+| GET | `/readyz` | readiness + JWKS state (unauthenticated) |
 | GET | `/v1/whoami` | caller name, roles, auth mode |
+| GET | `/v1/status` | JWKS refresh diagnostics (viewer) |
 | GET/POST | `/v1/namespaces/{ns}/gateways` | list / create |
 | GET | `/v1/namespaces/{ns}/gateways/{gw}` | detail + bundle + revisions |
 | PUT | `/v1/namespaces/{ns}/gateways/{gw}/draft` | validate then save draft |
@@ -468,8 +470,32 @@ together to accept OIDC ID tokens in addition to static tokens:
 | `PINGOWAY_OIDC_ROLE_PREFIX` | `pingoway-` | accept `pingoway-publisher` or `publisher` |
 
 Only asymmetric algorithms are accepted (RS256/384/512, ES256/384); `exp`, `iss`
-and `aud` are required, with 30s leeway. A URL JWKS is fetched once at startup,
-so key rotation means a restart.
+and `aud` are required, with 30s leeway. The JWKS is refreshed in the
+background, so key rotation does not require a restart.
+
+### Identity provider resilience
+
+The control plane never fails startup because Keycloak is unavailable.
+
+- The last good JWKS is kept in memory and in a ConfigMap
+  (`control-plane-jwks-<hash>`) in the control-plane namespace.
+- A background task refreshes it every 5 minutes. Failures keep the previous
+  keys and retry with `5s → 10s → 20s → 40s → 60s` backoff.
+- If the first fetch fails and there is no cache, the API still starts; OIDC
+  requests fail closed until a refresh succeeds.
+- `/readyz` returns `200` with `status: degraded` while keys are stale or
+  missing. Static tokens, existing sessions, and the last published snapshot
+  keep working. Set `PINGOWAY_REQUIRE_JWKS=true` to return `503` instead when a
+  configured JWKS has no keys.
+- `/v1/status` shows refresh timestamps, the last error, and the cache source.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PINGOWAY_JWKS_REFRESH_SECS` | `300` | normal refresh interval |
+| `PINGOWAY_JWKS_RETRY_MAX_SECS` | `60` | retry backoff cap |
+| `PINGOWAY_JWKS_TIMEOUT_SECS` | `5` | per-fetch timeout |
+| `PINGOWAY_JWKS_CACHE` | `configmap` | `configmap` or `none` |
+| `PINGOWAY_REQUIRE_JWKS` | `false` | strict readiness when keys are missing |
 
 `scripts/oidc-demo.sh` generates a throwaway key and token to exercise the path
 without an IdP:
@@ -587,6 +613,7 @@ then priority. The data plane returns the first match.
 | Control plane down | Data planes keep serving; they retry the stream with capped backoff |
 | Data plane restarted | Restores the last snapshot from `/var/lib/pingoway/<gateway>.json` |
 | Control plane restarted | Recompiles every active revision from CRDs and repopulates the stream |
+| Keycloak / JWKS unavailable | Control plane starts, keeps the last keys from its ConfigMap, `/readyz` reports `degraded`, and refresh retries with backoff |
 | Bad draft | Rejected with `422`; nothing is persisted or distributed |
 | Bad active revision | Status flips to `Invalid`; the previously distributed snapshot is untouched |
 | Schema mismatch | Data plane refuses the payload and keeps its current snapshot |

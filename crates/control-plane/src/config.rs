@@ -18,6 +18,33 @@ pub struct OidcOptions {
     pub role_prefix: String,
 }
 
+/// How the last good JWKS is persisted between restarts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JwksCacheMode {
+    ConfigMap,
+    None,
+}
+
+/// Background JWKS refresh behaviour.
+#[derive(Debug, Clone)]
+pub struct JwksOptions {
+    pub refresh: Duration,
+    pub retry_max: Duration,
+    pub timeout: Duration,
+    pub cache: JwksCacheMode,
+}
+
+impl Default for JwksOptions {
+    fn default() -> Self {
+        Self {
+            refresh: Duration::from_secs(300),
+            retry_max: Duration::from_secs(60),
+            timeout: Duration::from_secs(5),
+            cache: JwksCacheMode::ConfigMap,
+        }
+    }
+}
+
 /// Browser (BFF) login for publishers. Enabled only when all required values
 /// are present; the portal then redirects to Keycloak instead of asking for a
 /// pasted token.
@@ -68,6 +95,10 @@ pub struct Settings {
     pub oidc: Option<OidcOptions>,
     /// Enables browser login (authorization code + PKCE) for publishers.
     pub bff: Option<BffOptions>,
+    /// Background JWKS refresh and cache settings.
+    pub jwks: JwksOptions,
+    /// Make `/readyz` return 503 while a configured JWKS has no keys.
+    pub require_jwks: bool,
     /// Full reconcile period. Watch events trigger immediate reconciles too.
     pub reconcile_interval: Duration,
 }
@@ -87,6 +118,8 @@ impl Settings {
                 .filter(|token| !token.is_empty()),
             oidc: oidc_from_env()?,
             bff: bff_from_env()?,
+            jwks: jwks_from_env()?,
+            require_jwks: env_or("PINGOWAY_REQUIRE_JWKS", "false") == "true",
             reconcile_interval: Duration::from_secs(
                 std::env::var("PINGOWAY_RECONCILE_SECS")
                     .ok()
@@ -100,7 +133,8 @@ impl Settings {
 fn oidc_from_env() -> anyhow::Result<Option<OidcOptions>> {
     let issuer = non_empty_var("PINGOWAY_OIDC_ISSUER");
     let audience = non_empty_var("PINGOWAY_OIDC_AUDIENCE");
-    let jwks = non_empty_var("PINGOWAY_OIDC_JWKS").or_else(|| non_empty_var("PINGOWAY_OIDC_JWKS_FILE"));
+    let jwks =
+        non_empty_var("PINGOWAY_OIDC_JWKS").or_else(|| non_empty_var("PINGOWAY_OIDC_JWKS_FILE"));
 
     match (issuer, audience, jwks) {
         (None, None, None) => Ok(None),
@@ -182,11 +216,7 @@ fn bff_from_env() -> anyhow::Result<Option<BffOptions>> {
                 .filter(|origin| !origin.is_empty())
                 .collect::<Vec<_>>()
         })
-        .unwrap_or_else(|| {
-            origin_of(&redirect_url)
-                .into_iter()
-                .collect()
-        });
+        .unwrap_or_else(|| origin_of(&redirect_url).into_iter().collect());
 
     Ok(Some(BffOptions {
         issuer,
@@ -208,6 +238,34 @@ fn bff_from_env() -> anyhow::Result<Option<BffOptions>> {
         name_claim: env_or("PINGOWAY_OIDC_NAME_CLAIM", "preferred_username"),
         role_prefix: env_or("PINGOWAY_OIDC_ROLE_PREFIX", "pingoway-"),
     }))
+}
+
+fn jwks_from_env() -> anyhow::Result<JwksOptions> {
+    let refresh: u64 = env_parse("PINGOWAY_JWKS_REFRESH_SECS", "300")?;
+    let retry: u64 = env_parse("PINGOWAY_JWKS_RETRY_MAX_SECS", "60")?;
+    let timeout: u64 = env_parse("PINGOWAY_JWKS_TIMEOUT_SECS", "5")?;
+    if refresh < 5 {
+        anyhow::bail!("PINGOWAY_JWKS_REFRESH_SECS must be at least 5");
+    }
+    if retry == 0 || timeout == 0 {
+        anyhow::bail!("JWKS retry and timeout values must be positive");
+    }
+
+    let cache = match env_or("PINGOWAY_JWKS_CACHE", "configmap")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "configmap" => JwksCacheMode::ConfigMap,
+        "none" => JwksCacheMode::None,
+        other => anyhow::bail!("PINGOWAY_JWKS_CACHE must be `configmap` or `none`, got {other:?}"),
+    };
+
+    Ok(JwksOptions {
+        refresh: Duration::from_secs(refresh),
+        retry_max: Duration::from_secs(retry),
+        timeout: Duration::from_secs(timeout),
+        cache,
+    })
 }
 
 fn env_or(key: &str, default: &str) -> String {

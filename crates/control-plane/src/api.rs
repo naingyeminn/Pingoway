@@ -31,6 +31,7 @@ use crate::state::AppState;
 pub async fn serve(state: AppState) -> anyhow::Result<()> {
     let api = Router::new()
         .route("/v1/whoami", get(whoami))
+        .route("/v1/status", get(status))
         .route(
             "/v1/namespaces/{ns}/gateways",
             get(list_gateways).post(create_gateway),
@@ -50,10 +51,7 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
             "/v1/namespaces/{ns}/gateways/{gw}/rollback/{revision}",
             post(rollback),
         )
-        .route(
-            "/v1/namespaces/{ns}/gateways/{gw}/snapshot",
-            get(snapshot),
-        )
+        .route("/v1/namespaces/{ns}/gateways/{gw}/snapshot", get(snapshot))
         .route(
             "/v1/namespaces/{ns}/gateways/{gw}/validate-upstream",
             post(validate_upstream),
@@ -90,6 +88,7 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
 
     let app = Router::new()
         .route("/healthz", get(healthz))
+        .route("/readyz", get(readyz))
         .merge(public)
         .merge(api)
         // MVP: the portal dev server runs on another origin. Restrict this in
@@ -112,6 +111,65 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
 
 async fn healthz() -> &'static str {
     "ok"
+}
+
+/// Readiness tells operators whether auth dependencies are healthy without
+/// taking the API out of service: static tokens and the last snapshot still
+/// work while Keycloak is down.
+async fn readyz(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
+    let oidc = state.authenticator.jwks_status();
+    let bff = state.bff.as_ref().map(|bff| bff.jwks_status());
+
+    let oidc_missing =
+        state.settings.oidc.is_some() && oidc.as_ref().is_none_or(|status| !status.available());
+    let bff_missing =
+        state.settings.bff.is_some() && bff.as_ref().is_none_or(|status| !status.available());
+    let stale = oidc.as_ref().is_some_and(|status| status.degraded())
+        || bff.as_ref().is_some_and(|status| status.degraded());
+    let degraded = oidc_missing || bff_missing || stale;
+
+    let code = if state.settings.require_jwks && (oidc_missing || bff_missing) {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::OK
+    };
+
+    (
+        code,
+        Json(json!({
+            "status": if degraded { "degraded" } else { "ok" },
+            "auth": {
+                "mode": state.authenticator.mode(),
+                "staticTokens": state.authenticator.has_static_tokens(),
+                "oidc": oidc,
+                "bff": bff,
+            }
+        })),
+    )
+}
+
+async fn status(State(state): State<AppState>, auth: Auth) -> Result<Json<Value>, ApiError> {
+    auth.require(Role::Viewer)?;
+
+    Ok(Json(json!({
+        "namespace": state.settings.namespace,
+        "authMode": state.authenticator.mode(),
+        "staticTokens": state.authenticator.has_static_tokens(),
+        "requireJwks": state.settings.require_jwks,
+        "snapshotSchema": gateway_config::SCHEMA_VERSION,
+        "reconcileSecs": state.settings.reconcile_interval.as_secs(),
+        "jwks": {
+            "refreshSecs": state.settings.jwks.refresh.as_secs(),
+            "retryMaxSecs": state.settings.jwks.retry_max.as_secs(),
+            "timeoutSecs": state.settings.jwks.timeout.as_secs(),
+            "cache": match state.settings.jwks.cache {
+                crate::config::JwksCacheMode::ConfigMap => "configmap",
+                crate::config::JwksCacheMode::None => "none",
+            },
+        },
+        "oidc": state.authenticator.jwks_status(),
+        "bff": state.bff.as_ref().map(|bff| bff.jwks_status()),
+    })))
 }
 
 /// Lets the portal render identity and gate actions on role.
@@ -162,8 +220,7 @@ async fn create_gateway(
     }
 
     // Fail early instead of creating a CR that can never be published.
-    compile(&body.bundle, &body.name, 0, &Utc::now().to_rfc3339())
-        .map_err(ApiError::validation)?;
+    compile(&body.bundle, &body.name, 0, &Utc::now().to_rfc3339()).map_err(ApiError::validation)?;
 
     let gateway = Gateway {
         metadata: ObjectMeta {
@@ -224,8 +281,8 @@ async fn put_draft(
     auth.require(Role::Editor)?;
     // Compile first: a draft that cannot compile is not worth persisting, and
     // the publisher gets the full error list in one round trip.
-    let preview = compile(&bundle, &gw, 0, &Utc::now().to_rfc3339())
-        .map_err(ApiError::validation)?;
+    let preview =
+        compile(&bundle, &gw, 0, &Utc::now().to_rfc3339()).map_err(ApiError::validation)?;
 
     let patch = json!({ "spec": { "bundle": bundle } });
     let updated = state
@@ -259,8 +316,8 @@ async fn validate_bundle(
 ) -> Result<Json<Value>, ApiError> {
     ensure_namespace(&state, &ns)?;
     auth.require(Role::Editor)?;
-    let compiled = compile(&bundle, &gw, 0, &Utc::now().to_rfc3339())
-        .map_err(ApiError::validation)?;
+    let compiled =
+        compile(&bundle, &gw, 0, &Utc::now().to_rfc3339()).map_err(ApiError::validation)?;
 
     Ok(Json(json!({
         "valid": true,
@@ -297,8 +354,8 @@ async fn publish(
         .unwrap_or(1);
 
     let now = Utc::now().to_rfc3339();
-    let compiled = compile(&gateway.spec.bundle, &gw, sequence, &now)
-        .map_err(ApiError::validation)?;
+    let compiled =
+        compile(&gateway.spec.bundle, &gw, sequence, &now).map_err(ApiError::validation)?;
 
     let revision_name = format!("{gw}-{sequence:06}");
 
@@ -743,10 +800,7 @@ struct ForceDeleteQuery {
 }
 
 /// Gateways/policies that explicitly list this consumer.
-async fn consumer_references(
-    state: &AppState,
-    consumer: &str,
-) -> Result<Vec<Value>, ApiError> {
+async fn consumer_references(state: &AppState, consumer: &str) -> Result<Vec<Value>, ApiError> {
     let gateways = state.gateway_api().list(&ListParams::default()).await?;
     let mut references = Vec::new();
 
@@ -760,17 +814,14 @@ async fn consumer_references(
                 .config
                 .get("consumers")
                 .and_then(|value| value.as_array())
-                .is_some_and(|items| {
-                    items
-                        .iter()
-                        .any(|item| item.as_str() == Some(consumer))
-                });
+                .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(consumer)));
             if !mentions {
                 continue;
             }
 
             let routes: Vec<&str> = gateway
-                .spec.bundle
+                .spec
+                .bundle
                 .routes
                 .iter()
                 .filter(|route| route.policies.contains(&policy.id))
@@ -788,10 +839,7 @@ async fn consumer_references(
     Ok(references)
 }
 
-async fn credentials_for(
-    state: &AppState,
-    consumer: &str,
-) -> Result<Vec<Value>, ApiError> {
+async fn credentials_for(state: &AppState, consumer: &str) -> Result<Vec<Value>, ApiError> {
     let selector = format!("{CREDENTIAL_CONSUMER_LABEL}={consumer}");
     let list = credential_api(state)
         .list(&ListParams::default().labels(&selector))
@@ -815,10 +863,7 @@ async fn consumer_access(state: &AppState, consumer: &str) -> Result<Vec<Value>,
                 .get("consumers")
                 .and_then(|value| value.as_array())
                 .map(|items| {
-                    items.is_empty()
-                        || items
-                            .iter()
-                            .any(|item| item.as_str() == Some(consumer))
+                    items.is_empty() || items.iter().any(|item| item.as_str() == Some(consumer))
                 })
                 .unwrap_or(true);
             if !allows {

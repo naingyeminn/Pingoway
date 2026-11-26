@@ -6,7 +6,8 @@ use tokio::sync::{watch, Notify};
 
 use crate::auth::Authenticator;
 use crate::bff::Bff;
-use crate::config::Settings;
+use crate::config::{JwksCacheMode, JwksOptions, Settings};
+use crate::jwks::{CacheBackend, JwksCache};
 
 /// In-memory view of the last snapshot published per gateway.
 ///
@@ -53,13 +54,63 @@ pub struct AppState {
     pub notify: Arc<Notify>,
 }
 
+async fn jwks_cache(
+    kube: &kube::Client,
+    namespace: &str,
+    location: &str,
+    options: &JwksOptions,
+    caches: &mut HashMap<String, Arc<JwksCache>>,
+) -> Arc<JwksCache> {
+    if let Some(cache) = caches.get(location) {
+        return cache.clone();
+    }
+
+    let backend = match options.cache {
+        JwksCacheMode::ConfigMap => CacheBackend::config_map(kube.clone(), namespace, location),
+        JwksCacheMode::None => CacheBackend::None,
+    };
+    let cache = JwksCache::start(location.to_string(), options.clone(), backend).await;
+    caches.insert(location.to_string(), cache.clone());
+    cache
+}
+
 impl AppState {
     pub async fn new(kube: kube::Client, settings: Settings) -> anyhow::Result<Self> {
-        let authenticator = Arc::new(Authenticator::from_settings(&settings).await?);
-        let bff = match settings.bff.as_ref() {
-            Some(options) => Some(Arc::new(Bff::from_options(options.clone()).await?)),
+        let mut caches = HashMap::new();
+
+        let oidc_jwks = match settings.oidc.as_ref() {
+            Some(options) => Some(
+                jwks_cache(
+                    &kube,
+                    &settings.namespace,
+                    &options.jwks,
+                    &settings.jwks,
+                    &mut caches,
+                )
+                .await,
+            ),
             None => None,
         };
+        let bff_jwks = match settings.bff.as_ref() {
+            Some(options) => Some(
+                jwks_cache(
+                    &kube,
+                    &settings.namespace,
+                    &options.jwks,
+                    &settings.jwks,
+                    &mut caches,
+                )
+                .await,
+            ),
+            None => None,
+        };
+
+        let authenticator = Arc::new(Authenticator::from_settings(&settings, oidc_jwks)?);
+        let bff = match (settings.bff.as_ref(), bff_jwks) {
+            (Some(options), Some(jwks)) => Some(Arc::new(Bff::from_options(options.clone(), jwks))),
+            _ => None,
+        };
+
         Ok(Self {
             kube,
             settings: Arc::new(settings),
