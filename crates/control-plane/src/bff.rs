@@ -30,8 +30,6 @@ use crate::error::ApiError;
 use crate::state::AppState;
 use gateway_jwks::{JwksCache, JwksStatus};
 
-const STATE_COOKIE: &str = "pingoway_oauth";
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
     pub sub: String,
@@ -101,7 +99,7 @@ impl Bff {
 
     fn pending_from_headers(&self, headers: &HeaderMap) -> Option<PendingLogin> {
         let jar = parse_cookies(headers);
-        let cookie = jar.private(&self.key).get(STATE_COOKIE)?;
+        let cookie = jar.private(&self.key).get(&self.opts.state_cookie)?;
         serde_json::from_str(cookie.value()).ok()
     }
 
@@ -142,7 +140,7 @@ impl Bff {
                 .iter()
                 .any(|allowed| allowed.eq_ignore_ascii_case(&origin))
             {
-                return format!("{origin}/auth/callback");
+                return format!("{origin}{}", self.opts.callback_path);
             }
         }
 
@@ -248,7 +246,17 @@ pub async fn login(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let bff = bff(&state)?;
+    login_with(bff(&state)?, headers).await
+}
+
+pub async fn consumer_login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    login_with(consumer_bff(&state)?, headers).await
+}
+
+async fn login_with(bff: &Bff, headers: HeaderMap) -> Result<Response, ApiError> {
     let redirect_uri = bff.redirect_uri(&headers);
 
     let state_param = random_token(32);
@@ -284,7 +292,7 @@ pub async fn login(
     let mut response = Redirect::to(url.as_str()).into_response();
     add_cookie(
         &mut response,
-        bff.encrypted(bff.cookie(STATE_COOKIE, pending_value, 600)),
+        bff.encrypted(bff.cookie(&bff.opts.state_cookie, pending_value, 600)),
     )?;
     Ok(response)
 }
@@ -305,14 +313,30 @@ pub async fn callback(
     headers: HeaderMap,
     Query(params): Query<CallbackParams>,
 ) -> Result<Response, ApiError> {
-    let bff = bff(&state)?;
+    callback_with(bff(&state)?, headers, params, "publisher").await
+}
 
+pub async fn consumer_callback(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<CallbackParams>,
+) -> Result<Response, ApiError> {
+    callback_with(consumer_bff(&state)?, headers, params, "consumer").await
+}
+
+async fn callback_with(
+    bff: &Bff,
+    headers: HeaderMap,
+    params: CallbackParams,
+    flow: &str,
+) -> Result<Response, ApiError> {
     match callback_inner(bff, headers, params).await {
         Ok(response) => Ok(response),
         Err(err) => {
             tracing::warn!(
                 target: "audit",
                 reason = %err.message,
+                flow = %flow,
                 "publisher login failed"
             );
             let target = login_error_target(&bff.opts.post_login, &err.message);
@@ -393,7 +417,7 @@ async fn callback_inner(
     )?;
     add_cookie(
         &mut response,
-        bff.encrypted(bff.cookie(STATE_COOKIE, String::new(), 0)),
+        bff.encrypted(bff.cookie(&bff.opts.state_cookie, String::new(), 0)),
     )?;
     Ok(response)
 }
@@ -403,7 +427,17 @@ pub async fn session(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let bff = bff(&state)?;
+    session_with(bff(&state)?, headers)
+}
+
+pub async fn consumer_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    session_with(consumer_bff(&state)?, headers)
+}
+
+fn session_with(bff: &Bff, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let session = bff
         .session_from_headers(&headers)
         .filter(|session| !session.expired())
@@ -411,6 +445,7 @@ pub async fn session(
 
     Ok(Json(json!({
         "name": session.name,
+        "subject": session.sub,
         "roles": session.roles.iter().map(|role| role.as_str()).collect::<Vec<_>>(),
         "csrf": session.csrf,
         "via": Via::Session.as_str(),
@@ -423,7 +458,17 @@ pub async fn logout(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let bff = bff(&state)?;
+    logout_with(bff(&state)?, headers).await
+}
+
+pub async fn consumer_logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    logout_with(consumer_bff(&state)?, headers).await
+}
+
+async fn logout_with(bff: &Bff, headers: HeaderMap) -> Result<Response, ApiError> {
     let session = bff
         .session_from_headers(&headers)
         .filter(|session| !session.expired());
@@ -454,6 +499,13 @@ fn bff(state: &AppState) -> Result<&Arc<Bff>, ApiError> {
         .bff
         .as_ref()
         .ok_or_else(|| ApiError::not_found("browser login is not configured"))
+}
+
+fn consumer_bff(state: &AppState) -> Result<&Arc<Bff>, ApiError> {
+    state
+        .consumer_bff
+        .as_ref()
+        .ok_or_else(|| ApiError::not_found("consumer login is not configured"))
 }
 
 fn login_error(message: impl Into<String>) -> ApiError {
@@ -509,6 +561,8 @@ mod tests {
                 jwks: "unused".into(),
                 token_endpoint: "https://issuer.test/token".into(),
                 redirect_url: "http://portal/auth/callback".into(),
+                callback_path: "/auth/callback".into(),
+                state_cookie: "pingoway_oauth".into(),
                 end_session_endpoint: "https://issuer.test/logout".into(),
                 logout_redirect_url: "http://portal/".into(),
                 allowed_origins: vec!["http://portal".into()],

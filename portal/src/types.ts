@@ -4,12 +4,14 @@ export type Role = "viewer" | "editor" | "publisher";
 
 export interface Identity {
   name: string;
+  subject?: string;
   roles: Role[];
   mode: string;
 }
 
 export interface SessionInfo {
   name: string;
+  subject?: string;
   roles: Role[];
   csrf: string;
   via: string;

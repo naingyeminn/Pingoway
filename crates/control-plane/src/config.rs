@@ -70,6 +70,10 @@ pub struct BffOptions {
     /// Absolute URL Keycloak redirects back to when the request origin is not
     /// in `allowed_origins`, e.g. `http://127.0.0.1:15173/auth/callback`.
     pub redirect_url: String,
+    /// Path used to build the redirect URI for an allowlisted origin.
+    pub callback_path: String,
+    /// Cookie name for the short-lived login state.
+    pub state_cookie: String,
     /// Keycloak RP-initiated logout endpoint.
     pub end_session_endpoint: String,
     /// Where Keycloak sends the browser after terminating SSO.
@@ -107,6 +111,8 @@ pub struct Settings {
     pub oidc: Option<OidcOptions>,
     /// Enables browser login (authorization code + PKCE) for publishers.
     pub bff: Option<BffOptions>,
+    /// Enables browser login for consumers in the developer console.
+    pub consumer_bff: Option<BffOptions>,
     /// Background JWKS refresh and cache settings.
     pub jwks: JwksOptions,
     pub jwks_cache: JwksCacheMode,
@@ -133,7 +139,20 @@ impl Settings {
                 .ok()
                 .filter(|token| !token.is_empty()),
             oidc: oidc_from_env()?,
-            bff: bff_from_env()?,
+            bff: bff_from_env(
+                "PINGOWAY_BFF",
+                "pingoway_session",
+                "/auth/callback",
+                "pingoway_oauth",
+                "/",
+            )?,
+            consumer_bff: bff_from_env(
+                "PINGOWAY_CONSUMER_BFF",
+                "pingoway_consumer_session",
+                "/auth/consumer/callback",
+                "pingoway_consumer_oauth",
+                "/developer",
+            )?,
             jwks,
             jwks_cache,
             oauth: oauth_from_env()?,
@@ -183,11 +202,20 @@ fn origin_of(url: &str) -> Option<String> {
     Some(format!("{scheme}://{host}"))
 }
 
-fn bff_from_env() -> anyhow::Result<Option<BffOptions>> {
-    let client_id = non_empty_var("PINGOWAY_BFF_CLIENT_ID");
-    let client_secret = non_empty_var("PINGOWAY_BFF_CLIENT_SECRET");
-    let redirect_url = non_empty_var("PINGOWAY_BFF_REDIRECT_URL");
-    let session_key_hex = non_empty_var("PINGOWAY_BFF_SESSION_KEY");
+fn bff_from_env(
+    prefix: &str,
+    default_cookie: &str,
+    callback_path: &str,
+    state_cookie: &str,
+    default_post_login: &str,
+) -> anyhow::Result<Option<BffOptions>> {
+    let var = |suffix: &str| non_empty_var(&format!("{prefix}_{suffix}"));
+    let key = |suffix: &str| format!("{prefix}_{suffix}");
+
+    let client_id = var("CLIENT_ID");
+    let client_secret = var("CLIENT_SECRET");
+    let redirect_url = var("REDIRECT_URL");
+    let session_key_hex = var("SESSION_KEY");
 
     if client_id.is_none()
         && client_secret.is_none()
@@ -197,50 +225,51 @@ fn bff_from_env() -> anyhow::Result<Option<BffOptions>> {
         return Ok(None);
     }
 
-    let issuer = non_empty_var("PINGOWAY_BFF_ISSUER")
+    let issuer = var("ISSUER")
         .or_else(|| non_empty_var("PINGOWAY_OIDC_ISSUER"))
-        .ok_or_else(|| anyhow::anyhow!("BFF login requires PINGOWAY_BFF_ISSUER"))?;
-    let jwks = non_empty_var("PINGOWAY_BFF_JWKS")
+        .ok_or_else(|| anyhow::anyhow!("BFF login requires {}", key("ISSUER")))?;
+    let jwks = var("JWKS")
         .or_else(|| non_empty_var("PINGOWAY_OIDC_JWKS"))
         .or_else(|| non_empty_var("PINGOWAY_OIDC_JWKS_FILE"))
-        .ok_or_else(|| anyhow::anyhow!("BFF login requires PINGOWAY_BFF_JWKS"))?;
+        .ok_or_else(|| anyhow::anyhow!("BFF login requires {}", key("JWKS")))?;
     let client_id =
-        client_id.ok_or_else(|| anyhow::anyhow!("BFF login requires PINGOWAY_BFF_CLIENT_ID"))?;
+        client_id.ok_or_else(|| anyhow::anyhow!("BFF login requires {}", key("CLIENT_ID")))?;
     let client_secret = client_secret
-        .ok_or_else(|| anyhow::anyhow!("BFF login requires PINGOWAY_BFF_CLIENT_SECRET"))?;
+        .ok_or_else(|| anyhow::anyhow!("BFF login requires {}", key("CLIENT_SECRET")))?;
     let redirect_url = redirect_url
-        .ok_or_else(|| anyhow::anyhow!("BFF login requires PINGOWAY_BFF_REDIRECT_URL"))?;
+        .ok_or_else(|| anyhow::anyhow!("BFF login requires {}", key("REDIRECT_URL")))?;
     let session_key_hex = session_key_hex
-        .ok_or_else(|| anyhow::anyhow!("BFF login requires PINGOWAY_BFF_SESSION_KEY"))?;
+        .ok_or_else(|| anyhow::anyhow!("BFF login requires {}", key("SESSION_KEY")))?;
 
     let session_key = hex::decode(session_key_hex.trim())
-        .map_err(|err| anyhow::anyhow!("PINGOWAY_BFF_SESSION_KEY must be hex: {err}"))?;
+        .map_err(|err| anyhow::anyhow!("{} must be hex: {err}", key("SESSION_KEY")))?;
     if session_key.len() < 64 {
-        anyhow::bail!("PINGOWAY_BFF_SESSION_KEY must be at least 64 bytes (128 hex chars)");
+        anyhow::bail!(
+            "{} must be at least 64 bytes (128 hex chars)",
+            key("SESSION_KEY")
+        );
     }
 
-    let token_endpoint = non_empty_var("PINGOWAY_BFF_TOKEN_ENDPOINT").unwrap_or_else(|| {
+    let token_endpoint = var("TOKEN_ENDPOINT").unwrap_or_else(|| {
         format!(
             "{}/protocol/openid-connect/token",
             issuer.trim_end_matches('/')
         )
     });
-    let end_session_endpoint =
-        non_empty_var("PINGOWAY_BFF_END_SESSION_ENDPOINT").unwrap_or_else(|| {
-            format!(
-                "{}/protocol/openid-connect/logout",
-                issuer.trim_end_matches('/')
-            )
-        });
-    let logout_redirect_url =
-        non_empty_var("PINGOWAY_BFF_LOGOUT_REDIRECT_URL").unwrap_or_else(|| {
-            let portal = redirect_url
-                .strip_suffix("/auth/callback")
-                .unwrap_or(&redirect_url);
-            format!("{}/", portal.trim_end_matches('/'))
-        });
+    let end_session_endpoint = var("END_SESSION_ENDPOINT").unwrap_or_else(|| {
+        format!(
+            "{}/protocol/openid-connect/logout",
+            issuer.trim_end_matches('/')
+        )
+    });
+    let logout_redirect_url = var("LOGOUT_REDIRECT_URL").unwrap_or_else(|| {
+        let portal = redirect_url
+            .strip_suffix(callback_path)
+            .unwrap_or(&redirect_url);
+        format!("{}/", portal.trim_end_matches('/'))
+    });
 
-    let allowed_origins = non_empty_var("PINGOWAY_BFF_ALLOWED_ORIGINS")
+    let allowed_origins = var("ALLOWED_ORIGINS")
         .map(|value| {
             value
                 .split(',')
@@ -257,17 +286,22 @@ fn bff_from_env() -> anyhow::Result<Option<BffOptions>> {
         jwks,
         token_endpoint,
         redirect_url,
+        callback_path: callback_path.to_string(),
+        state_cookie: state_cookie.to_string(),
         end_session_endpoint,
         logout_redirect_url,
         allowed_origins,
-        post_login: env_or("PINGOWAY_BFF_POST_LOGIN", "/"),
+        post_login: std::env::var(key("POST_LOGIN"))
+            .unwrap_or_else(|_| default_post_login.to_string()),
         session_key,
-        cookie_name: env_or("PINGOWAY_BFF_COOKIE_NAME", "pingoway_session"),
-        ttl_secs: std::env::var("PINGOWAY_BFF_TTL_SECS")
+        cookie_name: var("COOKIE_NAME").unwrap_or_else(|| default_cookie.to_string()),
+        ttl_secs: std::env::var(key("TTL_SECS"))
             .ok()
             .and_then(|value| value.parse().ok())
             .unwrap_or(8 * 60 * 60),
-        secure_cookie: env_or("PINGOWAY_BFF_SECURE", "false") == "true",
+        secure_cookie: std::env::var(key("SECURE"))
+            .map(|value| value == "true")
+            .unwrap_or(false),
         roles_claim: env_or("PINGOWAY_OIDC_ROLES_CLAIM", "groups"),
         name_claim: env_or("PINGOWAY_OIDC_NAME_CLAIM", "preferred_username"),
         role_prefix: env_or("PINGOWAY_OIDC_ROLE_PREFIX", "pingoway-"),

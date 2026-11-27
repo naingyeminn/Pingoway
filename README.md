@@ -340,12 +340,16 @@ token is configured.
 | GET | `/v1/namespaces/{ns}/gateways/{gw}/snapshot` | the compiled artifact |
 | POST | `/v1/namespaces/{ns}/gateways/{gw}/validate-upstream` | dial an endpoint (`host`, `port`) before publishing |
 | GET/POST | `/v1/namespaces/{ns}/consumers` | list / create consumers |
-| GET | `/v1/namespaces/{ns}/consumers/{consumer}` | detail + credential prefixes + route access |
+| GET/PATCH | `/v1/namespaces/{ns}/consumers/{consumer}` | detail + credential prefixes + route access; patch owner/display fields |
 | DELETE | `/v1/namespaces/{ns}/consumers/{consumer}` | delete a consumer and its keys (`?force=true` skips the reference check) |
 | POST | `/v1/namespaces/{ns}/consumers/{consumer}/keys` | issue a key (shown once) |
 | DELETE | `/v1/namespaces/{ns}/consumers/{consumer}/keys/{id}` | revoke a key |
 | POST | `/v1/namespaces/{ns}/consumers/{consumer}/oauth-client` | provision a Keycloak client (secret shown once) |
 | DELETE | `/v1/namespaces/{ns}/consumers/{consumer}/oauth-client` | delete the Keycloak client and revoke its tokens |
+| GET | `/v1/me/consumers` | consumers owned by the caller's `sub` |
+| GET | `/v1/me/consumers/{consumer}` | owned consumer detail |
+| POST/DELETE | `/v1/me/consumers/{consumer}/keys[/{id}]` | issue / revoke an owned consumer's key |
+| POST/DELETE | `/v1/me/consumers/{consumer}/oauth-client` | manage an owned consumer's Keycloak client |
 
 Validation failures return `422` with every problem at once:
 
@@ -374,6 +378,7 @@ buttons:
 
 | Role | Can |
 | --- | --- |
+| `consumer` | developer console: list and manage only consumers whose `ownerSub` matches the caller's `sub` |
 | `viewer` | list, read gateways, revisions, snapshots |
 | `editor` | everything a viewer can, plus save drafts and validate |
 | `publisher` | everything an editor can, plus create gateways, publish and roll back, and manage consumers/keys |
@@ -453,6 +458,32 @@ stays visible in config history, and that consumer simply stops authenticating.
 
 Reasons: `missing_key`, `malformed_key`, `unknown_key`,
 `consumer_not_allowed`, `invalid_key`.
+
+### Developer console
+
+Consumers can sign in at `https://portal.pingoway.test/developer`. The console
+uses a second Keycloak BFF client (`pingoway-consumers`) and a separate
+encrypted cookie, and only shows consumers whose `spec.ownerSub` equals the
+Keycloak `sub`.
+
+Publishers assign ownership in the Consumers tab (Owner subject) or via:
+
+```bash
+curl -sS -X PATCH \
+  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"ownerEmail":"bob@example.com","ownerSub":"<keycloak-sub>"}' \
+  https://portal.pingoway.test/v1/namespaces/pingoway/consumers/knowyourlinux
+```
+
+The developer can then issue/revoke API keys and create/delete the OAuth2
+client. `/v1/me` is the only consumer API; a consumer session receives `403` on
+the publisher `/v1/namespaces/...` routes.
+
+`scripts/bff-demo.sh` provisions the consumer client, the `pingoway-consumer`
+realm role, and a demo user `bob` / `bob`, and prints bob's subject for owner
+assignment. The consumer BFF is configured with `PINGOWAY_CONSUMER_BFF_*`
+variables (`ISSUER`, `CLIENT_ID`, `CLIENT_SECRET`, `JWKS`, `TOKEN_ENDPOINT`,
+`REDIRECT_URL`, `SESSION_KEY`, `COOKIE_NAME`, `TTL_SECS`, `SECURE`).
 
 ### OAuth2 client credentials
 
@@ -742,8 +773,8 @@ This is a working vertical slice, not a hardened deployment.
 - `least_conn` is accepted by the compiler but the data plane still balances
   round-robin.
 - Rate limits are per data plane instance, not fleet-global.
-- Consumer self-service login (a second BFF client and developer console) is not
-  built yet; publishers manage consumers today.
+- Consumer self-service uses `Consumer.spec.ownerSub`; a publisher must assign the
+  Keycloak subject before the developer sees the consumer.
 - The legacy inline `api_key` policy still exists for compatibility; use
   `consumer_auth` for new routes.
 - Credentials are part of the snapshot hash but not of a revision, so adding or
@@ -760,12 +791,10 @@ This is a working vertical slice, not a hardened deployment.
 
 ## Roadmap
 
-1. Consumer self-service login and console (publisher-managed consumers, hashed
-   API keys, OAuth2 client credentials and rotation/revocation are done).
-2. mTLS on the distribution stream and per-pod identity.
-3. Path trie, wildcard hosts, header/query matchers, path parameters.
-4. OpenAPI import that generates routes and policies.
-5. Fleet-global quotas (Redis) and circuit breaking.
-6. Per-route timeouts, retries, and real `least_conn`.
-7. Helm chart and a GitOps-friendly `kubectl apply` path (CRDs already support
+1. mTLS on the distribution stream and per-pod identity.
+2. Path trie, wildcard hosts, header/query matchers, path parameters.
+3. OpenAPI import that generates routes and policies.
+4. Fleet-global quotas (Redis) and circuit breaking.
+5. Per-route timeouts, retries, and real `least_conn`.
+6. Helm chart and a GitOps-friendly `kubectl apply` path (CRDs already support
    it; the portal is not the only authoring surface).

@@ -15,6 +15,10 @@ CLIENT="${CLIENT:-pingoway-publishers}"
 ADMIN_CLIENT="${ADMIN_CLIENT:-pingoway-control-plane}"
 OAUTH_AUDIENCE="${OAUTH_AUDIENCE:-pingoway-api}"
 OAUTH_CLIENT_SCOPE="${OAUTH_CLIENT_SCOPE:-$OAUTH_AUDIENCE}"
+CONSUMER_CLIENT="${CONSUMER_CLIENT:-pingoway-consumers}"
+CONSUMER_ROLE="${CONSUMER_ROLE:-pingoway-consumer}"
+CONSUMER_USER="${CONSUMER_USER:-bob}"
+CONSUMER_PASSWORD="${CONSUMER_PASSWORD:-bob}"
 API_PUBLIC="${API_PUBLIC:-https://api.pingoway.test}"
 PORTAL_URL="${PORTAL_URL:-http://127.0.0.1:15173}"
 KEYCLOAK_PUBLIC="${KEYCLOAK_PUBLIC:-http://keycloak.127.0.0.1.nip.io:18081}"
@@ -149,6 +153,65 @@ kubectl -n "$NS" exec -i deploy/keycloak -- "$KC" \
 }
 JSON
 
+echo "==> consumer role and user ${CONSUMER_USER}"
+if ! kc get "roles/${CONSUMER_ROLE}" -r "$REALM" >/dev/null 2>&1; then
+  kc create roles -r "$REALM" -s name="$CONSUMER_ROLE" >/dev/null
+fi
+consumer_user_id="$(kc get users -r "$REALM" -q username="$CONSUMER_USER" --fields id --format csv --noquotes | tail -1 | tr -d '\r')"
+if [ -z "$consumer_user_id" ]; then
+  kc create users -r "$REALM" -s username="$CONSUMER_USER" -s enabled=true \
+    -s firstName=Bob -s lastName=Developer \
+    -s email="${CONSUMER_USER}@example.com" -s emailVerified=true >/dev/null
+  consumer_user_id="$(kc get users -r "$REALM" -q username="$CONSUMER_USER" --fields id --format csv --noquotes | tail -1 | tr -d '\r')"
+fi
+kc update "users/${consumer_user_id}" -r "$REALM" -s 'requiredActions=[]' \
+  -s firstName=Bob -s lastName=Developer -s emailVerified=true >/dev/null
+kc set-password -r "$REALM" --username "$CONSUMER_USER" --new-password "$CONSUMER_PASSWORD" >/dev/null
+kc add-roles -r "$REALM" --uusername "$CONSUMER_USER" --rolename "$CONSUMER_ROLE" >/dev/null 2>&1 || true
+
+echo "==> consumer BFF client ${CONSUMER_CLIENT}"
+consumer_secret="$(openssl rand -hex 32)"
+consumer_redirects="[\"${PORTAL_URL}/auth/consumer/callback\",\"${PORTAL_URL}/\",\"http://localhost:15173/auth/consumer/callback\",\"http://localhost:15173/\",\"http://127.0.0.1:8080/auth/consumer/callback\",\"http://127.0.0.1:8080/\",\"http://localhost:8080/auth/consumer/callback\",\"http://localhost:8080/\",\"http://localhost:5173/auth/consumer/callback\",\"http://localhost:5173/\",\"http://127.0.0.1:5173/auth/consumer/callback\",\"http://127.0.0.1:5173/\"]"
+consumer_client_id="$(kc get clients -r "$REALM" -q clientId="$CONSUMER_CLIENT" --fields id --format csv --noquotes | tail -1 | tr -d '\r')"
+if [ -z "$consumer_client_id" ]; then
+  kc create clients -r "$REALM" \
+    -s clientId="$CONSUMER_CLIENT" \
+    -s enabled=true \
+    -s publicClient=false \
+    -s standardFlowEnabled=true \
+    -s directAccessGrantsEnabled=false \
+    -s "secret=${consumer_secret}" \
+    -s "redirectUris=${consumer_redirects}" \
+    -s 'webOrigins=["+"]' \
+    -s 'attributes."pkce.code.challenge.method"=S256' \
+    -s 'attributes."post.logout.redirect.uris"=+' >/dev/null
+else
+  kc update "clients/${consumer_client_id}" -r "$REALM" \
+    -s enabled=true \
+    -s publicClient=false \
+    -s standardFlowEnabled=true \
+    -s directAccessGrantsEnabled=false \
+    -s "secret=${consumer_secret}" \
+    -s "redirectUris=${consumer_redirects}" \
+    -s 'attributes."pkce.code.challenge.method"=S256' \
+    -s 'attributes."post.logout.redirect.uris"=+' >/dev/null
+fi
+consumer_client_id="$(kc get clients -r "$REALM" -q clientId="$CONSUMER_CLIENT" --fields id --format csv --noquotes | tail -1 | tr -d '\r')"
+mappers="$(kc get "clients/${consumer_client_id}/protocol-mappers/models" -r "$REALM" \
+  --fields name --format csv --noquotes 2>/dev/null || true)"
+if ! echo "$mappers" | grep -qx 'realm-roles-idtoken'; then
+  kc create "clients/${consumer_client_id}/protocol-mappers/models" -r "$REALM" \
+    -s name=realm-roles-idtoken \
+    -s protocol=openid-connect \
+    -s protocolMapper=oidc-usermodel-realm-role-mapper \
+    -s 'config."claim.name"=realm_access.roles' \
+    -s 'config."jsonType.label"=String' \
+    -s 'config."multivalued"=true' \
+    -s 'config."id.token.claim"=true' \
+    -s 'config."access.token.claim"=true' \
+    -s 'config."userinfo.token.claim"=true' >/dev/null
+fi
+
 echo "==> session secret and control-plane configuration"
 session_key="$(openssl rand -hex 64)"
 secure_cookie=false
@@ -160,6 +223,11 @@ kubectl -n "$NS" create secret generic control-plane-bff \
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 kubectl -n "$NS" create secret generic control-plane-oauth \
   --from-literal=client-secret="$admin_secret" \
+  --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+consumer_session_key="$(openssl rand -hex 64)"
+kubectl -n "$NS" create secret generic control-plane-consumer-bff \
+  --from-literal=client-secret="$consumer_secret" \
+  --from-literal=session-key="$consumer_session_key" \
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 
 kubectl -n "$NS" patch deployment control-plane --type=strategic -p "$(cat <<JSON
@@ -185,6 +253,18 @@ kubectl -n "$NS" patch deployment control-plane --type=strategic -p "$(cat <<JSO
   {"name":"PINGOWAY_OAUTH_AUDIENCE","value":"${OAUTH_AUDIENCE}"},
   {"name":"PINGOWAY_OAUTH_CLIENT_SCOPE","value":"${OAUTH_CLIENT_SCOPE}"},
   {"name":"PINGOWAY_OAUTH_TOKEN_ENDPOINT","value":"${API_PUBLIC}/token"},
+  {"name":"PINGOWAY_CONSUMER_BFF_ISSUER","value":"${KEYCLOAK_PUBLIC}/realms/${REALM}"},
+  {"name":"PINGOWAY_CONSUMER_BFF_CLIENT_ID","value":"${CONSUMER_CLIENT}"},
+  {"name":"PINGOWAY_CONSUMER_BFF_CLIENT_SECRET","valueFrom":{"secretKeyRef":{"name":"control-plane-consumer-bff","key":"client-secret"}}},
+  {"name":"PINGOWAY_CONSUMER_BFF_JWKS","value":"${KEYCLOAK_INTERNAL}/realms/${REALM}/protocol/openid-connect/certs"},
+  {"name":"PINGOWAY_CONSUMER_BFF_TOKEN_ENDPOINT","value":"${KEYCLOAK_INTERNAL}/realms/${REALM}/protocol/openid-connect/token"},
+  {"name":"PINGOWAY_CONSUMER_BFF_REDIRECT_URL","value":"${PORTAL_URL}/auth/consumer/callback"},
+  {"name":"PINGOWAY_CONSUMER_BFF_ALLOWED_ORIGINS","value":"${allowed_origins}"},
+  {"name":"PINGOWAY_CONSUMER_BFF_POST_LOGIN","value":"/developer"},
+  {"name":"PINGOWAY_CONSUMER_BFF_SESSION_KEY","valueFrom":{"secretKeyRef":{"name":"control-plane-consumer-bff","key":"session-key"}}},
+  {"name":"PINGOWAY_CONSUMER_BFF_COOKIE_NAME","value":"pingoway_consumer_session"},
+  {"name":"PINGOWAY_CONSUMER_BFF_TTL_SECS","value":"28800"},
+  {"name":"PINGOWAY_CONSUMER_BFF_SECURE","value":"${secure_cookie}"},
   {"name":"PINGOWAY_OIDC_ROLES_CLAIM","value":"realm_access.roles"},
   {"name":"PINGOWAY_OIDC_NAME_CLAIM","value":"preferred_username"},
   {"name":"PINGOWAY_OIDC_ROLE_PREFIX","value":"pingoway-"}
@@ -222,7 +302,12 @@ Browser login configured.
 
   Start the port-forwards (portal + Keycloak): ./scripts/kind-forward.sh
   Open: ${PORTAL_URL}
-  Sign in with Keycloak as alice / alice.
+  Publisher: alice / alice
+  Developer: ${PORTAL_URL}/developer · ${CONSUMER_USER} / ${CONSUMER_PASSWORD}
+
+Assign a consumer to the developer by setting its owner subject to:
+
+  ${consumer_user_id}
 
 The browser reaches Keycloak at ${KEYCLOAK_PUBLIC}; the control plane talks to
 ${KEYCLOAK_INTERNAL} for JWKS, the code exchange, and OAuth2 client provisioning.

@@ -20,6 +20,7 @@ use gateway_jwks::{JwksCache, JwksStatus};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
+    Consumer,
     Viewer,
     Editor,
     Publisher,
@@ -32,6 +33,7 @@ impl Role {
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Consumer => "consumer",
             Self::Viewer => "viewer",
             Self::Editor => "editor",
             Self::Publisher => "publisher",
@@ -47,6 +49,7 @@ impl std::fmt::Display for Role {
 
 pub(crate) fn parse_role(value: &str) -> Option<Role> {
     match value.trim().to_ascii_lowercase().as_str() {
+        "consumer" => Some(Role::Consumer),
         "viewer" => Some(Role::Viewer),
         "editor" => Some(Role::Editor),
         "publisher" => Some(Role::Publisher),
@@ -100,6 +103,9 @@ pub struct TokensFile {
 #[derive(Debug, Clone)]
 pub struct Principal {
     pub name: String,
+    /// Stable subject (`sub`) when the identity came from OIDC or a BFF
+    /// session. Consumers are matched to `Consumer.spec.ownerSub` with this.
+    pub subject: Option<String>,
     pub roles: Vec<Role>,
     pub via: Via,
 }
@@ -204,6 +210,7 @@ impl Authenticator {
         if self.open {
             return Some(Principal {
                 name: "anonymous".to_string(),
+                subject: None,
                 roles: vec![Role::Publisher],
                 via: Via::Open,
             });
@@ -214,6 +221,7 @@ impl Authenticator {
         if let Some(entry) = self.match_static(provided) {
             return Some(Principal {
                 name: entry.name.clone(),
+                subject: None,
                 roles: entry.roles.clone(),
                 via: Via::Token,
             });
@@ -315,6 +323,9 @@ impl OidcVerifier {
 
         Some(Principal {
             name,
+            subject: claim_path(claims, "sub")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             roles: roles.into_iter().collect(),
             via: Via::Oidc,
         })
@@ -364,7 +375,10 @@ pub async fn require_token(
         };
     }
 
-    if let Some(bff) = state.bff.as_ref() {
+    for bff in [state.bff.as_ref(), state.consumer_bff.as_ref()]
+        .into_iter()
+        .flatten()
+    {
         if let Some(session) = bff.session_from_headers(request.headers()) {
             if session.expired() {
                 return reject(request.uri().path());
@@ -378,6 +392,7 @@ pub async fn require_token(
             }
             let principal = Principal {
                 name: session.name,
+                subject: Some(session.sub),
                 roles: session.roles,
                 via: Via::Session,
             };
@@ -642,6 +657,8 @@ P3qpOShn81KvZR/nlxc48ow=
 
     #[test]
     fn roles_are_ordered() {
+        assert!(Role::Viewer.allows(Role::Consumer));
+        assert!(!Role::Consumer.allows(Role::Viewer));
         assert!(Role::Publisher.allows(Role::Editor));
         assert!(Role::Editor.allows(Role::Viewer));
         assert!(!Role::Viewer.allows(Role::Editor));
@@ -694,6 +711,7 @@ P3qpOShn81KvZR/nlxc48ow=
     fn principal_checks_roles() {
         let principal = Principal {
             name: "bob".into(),
+            subject: None,
             roles: vec![Role::Editor],
             via: Via::Token,
         };

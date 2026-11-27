@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import ConsumerApp from "./ConsumerApp";
 import {
   ApiError,
   api,
@@ -34,7 +35,7 @@ const NAMESPACE = import.meta.env.VITE_NAMESPACE ?? "default";
 type Tab = "routes" | "upstreams" | "policies" | "consumers";
 type Notice = { kind: "idle" | "ok" | "error"; text: string };
 
-export default function App() {
+function PublisherApp() {
   const [gateways, setGateways] = useState<GatewaySummary[]>([]);
   const [selected, setSelected] = useState("");
   const [detail, setDetail] = useState<GatewayDetail | null>(null);
@@ -327,6 +328,9 @@ export default function App() {
               <span className="pill">
                 {session.name} · {session.roles.join(", ") || "no roles"}
               </span>
+              <a className="link" href="/developer">
+                Developer console
+              </a>
               <button
                 className="link"
                 onClick={async () => {
@@ -966,6 +970,8 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
   const [ownerEmail, setOwnerEmail] = useState("");
   const [ownerSub, setOwnerSub] = useState("");
   const [description, setDescription] = useState("");
+  const [ownerSubEdit, setOwnerSubEdit] = useState("");
+  const [ownerEmailEdit, setOwnerEmailEdit] = useState("");
   const [created, setCreated] = useState<CreatedKey | null>(null);
   const [oauthCreated, setOauthCreated] = useState<CreatedOAuthClient | null>(null);
   const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
@@ -1023,6 +1029,28 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
       setNotice({ kind: "ok", text: `Consumer ${consumer.name} created.` });
       await loadList();
       setSelected(consumer.name);
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    setOwnerSubEdit(detail?.consumer.ownerSub ?? "");
+    setOwnerEmailEdit(detail?.consumer.ownerEmail ?? "");
+  }, [detail]);
+
+  async function saveOwner() {
+    if (!selected) return;
+    setBusy(true);
+    try {
+      await api.updateConsumer(NAMESPACE, selected, {
+        ownerSub: ownerSubEdit.trim(),
+        ownerEmail: ownerEmailEdit.trim(),
+      });
+      setNotice({ kind: "ok", text: "Consumer owner updated." });
+      await loadDetail(selected);
     } catch (err) {
       setNotice({ kind: "error", text: describeError(err) });
     } finally {
@@ -1232,6 +1260,28 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
                 <> · sub: {detail.consumer.ownerSub}</>
               )}
             </p>
+
+            <div className="card-grid">
+              <Field label="Owner email">
+                <input
+                  value={ownerEmailEdit}
+                  placeholder="developer@example.com"
+                  onChange={(event) => setOwnerEmailEdit(event.target.value)}
+                />
+              </Field>
+              <Field label="Owner subject">
+                <input
+                  value={ownerSubEdit}
+                  placeholder="Keycloak sub"
+                  onChange={(event) => setOwnerSubEdit(event.target.value)}
+                />
+              </Field>
+            </div>
+            <div className="actions">
+              <button onClick={saveOwner} disabled={busy || !canPublish}>
+                Save owner
+              </button>
+            </div>
 
             <div className="actions">
               <button onClick={createKey} disabled={busy || !canPublish}>
@@ -1443,4 +1493,12 @@ function describeError(err: unknown): string {
     return `${err.status} ${err.code ?? ""}: ${err.message}`.trim();
   }
   return err instanceof Error ? err.message : String(err);
+}
+
+export default function App() {
+  return window.location.pathname.startsWith("/developer") ? (
+    <ConsumerApp />
+  ) : (
+    <PublisherApp />
+  );
 }

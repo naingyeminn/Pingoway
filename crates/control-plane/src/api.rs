@@ -62,7 +62,9 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
         )
         .route(
             "/v1/namespaces/{ns}/consumers/{consumer}",
-            get(get_consumer).delete(delete_consumer),
+            get(get_consumer)
+                .patch(update_consumer)
+                .delete(delete_consumer),
         )
         .route(
             "/v1/namespaces/{ns}/consumers/{consumer}/keys",
@@ -81,8 +83,38 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
             crate::auth::require_token,
         ));
 
+    let me = Router::new()
+        .route("/v1/me/consumers", get(me_list_consumers))
+        .route("/v1/me/consumers/{consumer}", get(me_get_consumer))
+        .route(
+            "/v1/me/consumers/{consumer}/keys",
+            post(me_create_consumer_key),
+        )
+        .route(
+            "/v1/me/consumers/{consumer}/keys/{key_id}",
+            delete(me_revoke_consumer_key),
+        )
+        .route(
+            "/v1/me/consumers/{consumer}/oauth-client",
+            post(me_create_oauth_client).delete(me_delete_oauth_client),
+        )
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::auth::require_token,
+        ));
+
     let public = Router::new()
         .route("/auth/publisher/login", get(crate::bff::login))
+        .route("/auth/consumer/login", get(crate::bff::consumer_login))
+        .route(
+            "/auth/consumer/callback",
+            get(crate::bff::consumer_callback),
+        )
+        .route(
+            "/auth/consumer/logout",
+            get(crate::bff::consumer_logout).post(crate::bff::consumer_logout),
+        )
+        .route("/auth/consumer/session", get(crate::bff::consumer_session))
         .route("/auth/callback", get(crate::bff::callback))
         .route(
             "/auth/logout",
@@ -95,6 +127,7 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
         .route("/readyz", get(readyz))
         .merge(public)
         .merge(api)
+        .merge(me)
         // MVP: the portal dev server runs on another origin. Restrict this in
         // production to the portal's real origin.
         .layer(
@@ -185,6 +218,7 @@ async fn status(State(state): State<AppState>, auth: Auth) -> Result<Json<Value>
 async fn whoami(State(state): State<AppState>, auth: Auth) -> Json<Value> {
     Json(json!({
         "name": auth.0.name,
+        "subject": auth.0.subject,
         "roles": auth.0.roles.iter().map(|role| role.as_str()).collect::<Vec<_>>(),
         "via": auth.0.via.as_str(),
         "mode": state.authenticator.mode(),
@@ -622,11 +656,14 @@ async fn get_consumer(
 ) -> Result<Json<Value>, ApiError> {
     ensure_namespace(&state, &ns)?;
     auth.require(Role::Viewer)?;
+    Ok(Json(consumer_detail(&state, &consumer).await?))
+}
 
-    let consumer = consumer_api(&state).get(&consumer).await?;
+async fn consumer_detail(state: &AppState, consumer: &str) -> Result<Value, ApiError> {
+    let consumer = consumer_api(state).get(consumer).await?;
     let name = consumer.metadata.name.clone().unwrap_or_default();
-    let credentials = credentials_for(&state, &name).await?;
-    let access = consumer_access(&state, &name).await?;
+    let credentials = credentials_for(state, &name).await?;
+    let access = consumer_access(state, &name).await?;
 
     let oauth = state.settings.oauth.as_ref().map(|options| {
         json!({
@@ -638,12 +675,74 @@ async fn get_consumer(
         })
     });
 
-    Ok(Json(json!({
+    Ok(json!({
         "consumer": consumer_summary(&consumer),
         "credentials": credentials,
         "access": access,
         "oauth": oauth,
-    })))
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateConsumerRequest {
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    owner_sub: Option<String>,
+    #[serde(default)]
+    owner_email: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+async fn update_consumer(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, consumer)): Path<(String, String)>,
+    Json(body): Json<UpdateConsumerRequest>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Publisher)?;
+    consumer_api(&state).get(&consumer).await?;
+
+    let mut spec = serde_json::Map::new();
+    if let Some(display_name) = body.display_name {
+        let display_name = display_name.trim().to_string();
+        if display_name.is_empty() {
+            return Err(ApiError::bad_request("displayName must not be empty"));
+        }
+        spec.insert("displayName".into(), json!(display_name));
+    }
+    if let Some(owner_sub) = body.owner_sub {
+        spec.insert("ownerSub".into(), json!(owner_sub.trim()));
+    }
+    if let Some(owner_email) = body.owner_email {
+        spec.insert("ownerEmail".into(), json!(owner_email.trim()));
+    }
+    if let Some(description) = body.description {
+        spec.insert("description".into(), json!(description.trim()));
+    }
+    if spec.is_empty() {
+        return Err(ApiError::bad_request("nothing to update"));
+    }
+
+    let updated = consumer_api(&state)
+        .patch(
+            &consumer,
+            &PatchParams::default(),
+            &Patch::Merge(&json!({ "spec": spec })),
+        )
+        .await?;
+
+    tracing::info!(
+        target: "audit",
+        action = "consumer.update",
+        actor = %auth.0.name,
+        consumer = %consumer,
+        "consumer updated"
+    );
+    Ok(Json(consumer_summary(&updated)))
 }
 
 async fn create_oauth_client(
@@ -653,8 +752,25 @@ async fn create_oauth_client(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     ensure_namespace(&state, &ns)?;
     auth.require(Role::Publisher)?;
+    provision_oauth_client(&state, &auth.0.name, &consumer).await
+}
 
-    let item = consumer_api(&state).get(&consumer).await?;
+async fn delete_oauth_client(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, consumer)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Publisher)?;
+    delete_oauth_client_core(&state, &auth.0.name, &consumer).await
+}
+
+async fn provision_oauth_client(
+    state: &AppState,
+    actor: &str,
+    consumer: &str,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let item = consumer_api(state).get(consumer).await?;
     if !item.spec.oauth_client_id.is_empty() {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -675,12 +791,12 @@ async fn create_oauth_client(
     };
 
     let provisioned = admin
-        .create_client(&consumer, &item.spec.display_name)
+        .create_client(consumer, &item.spec.display_name)
         .await
         .map_err(oauth_api_error)?;
 
     let patch = json!({ "spec": { "oauthClientId": provisioned.client_id } });
-    if let Err(err) = consumer_api(&state)
+    if let Err(err) = consumer_api(state)
         .patch(&consumer, &PatchParams::default(), &Patch::Merge(&patch))
         .await
     {
@@ -693,7 +809,7 @@ async fn create_oauth_client(
     tracing::info!(
         target: "audit",
         action = "oauth_client.create",
-        actor = %auth.0.name,
+        actor = %actor,
         consumer = %consumer,
         client_id = %provisioned.client_id,
         "OAuth2 client created"
@@ -712,21 +828,18 @@ async fn create_oauth_client(
     ))
 }
 
-async fn delete_oauth_client(
-    State(state): State<AppState>,
-    auth: Auth,
-    Path((ns, consumer)): Path<(String, String)>,
+async fn delete_oauth_client_core(
+    state: &AppState,
+    actor: &str,
+    consumer: &str,
 ) -> Result<StatusCode, ApiError> {
-    ensure_namespace(&state, &ns)?;
-    auth.require(Role::Publisher)?;
-
-    let item = consumer_api(&state).get(&consumer).await?;
-    revoke_oauth_client(&state, &consumer, &item).await;
+    let item = consumer_api(state).get(consumer).await?;
+    revoke_oauth_client(state, consumer, &item).await;
 
     tracing::info!(
         target: "audit",
         action = "oauth_client.delete",
-        actor = %auth.0.name,
+        actor = %actor,
         consumer = %consumer,
         "OAuth2 client deleted"
     );
@@ -787,9 +900,16 @@ async fn create_consumer_key(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     ensure_namespace(&state, &ns)?;
     auth.require(Role::Publisher)?;
+    issue_consumer_key(&state, &auth.0.name, &consumer).await
+}
 
+async fn issue_consumer_key(
+    state: &AppState,
+    actor: &str,
+    consumer: &str,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
     // The consumer must exist before it owns credentials.
-    consumer_api(&state).get(&consumer).await?;
+    consumer_api(state).get(consumer).await?;
 
     let prefix = random_token(8);
     let key_id = random_token(6);
@@ -814,7 +934,7 @@ async fn create_consumer_key(
 
     let mut labels = BTreeMap::new();
     labels.insert(CREDENTIAL_LABEL.to_string(), "true".to_string());
-    labels.insert(CREDENTIAL_CONSUMER_LABEL.to_string(), consumer.clone());
+    labels.insert(CREDENTIAL_CONSUMER_LABEL.to_string(), consumer.to_string());
     labels.insert(CREDENTIAL_ID_LABEL.to_string(), key_id.clone());
 
     let credential = Secret {
@@ -827,11 +947,11 @@ async fn create_consumer_key(
         ..Secret::default()
     };
 
-    credential_api(&state)
+    credential_api(state)
         .create(&PostParams::default(), &credential)
         .await?;
 
-    let access = consumer_access(&state, &consumer).await?;
+    let access = consumer_access(state, consumer).await?;
     let warnings = if access.is_empty() {
         json!(["this consumer is not allowed on any route yet; add it to a consumer_auth policy and publish"])
     } else {
@@ -842,7 +962,7 @@ async fn create_consumer_key(
     tracing::info!(
         target: "audit",
         action = "credential.create",
-        actor = %auth.0.name,
+        actor = %actor,
         consumer = %consumer,
         prefix = %prefix,
         "api key created"
@@ -871,9 +991,17 @@ async fn revoke_consumer_key(
 ) -> Result<StatusCode, ApiError> {
     ensure_namespace(&state, &ns)?;
     auth.require(Role::Publisher)?;
+    revoke_consumer_key_core(&state, &auth.0.name, &consumer, &key_id).await
+}
 
+async fn revoke_consumer_key_core(
+    state: &AppState,
+    actor: &str,
+    consumer: &str,
+    key_id: &str,
+) -> Result<StatusCode, ApiError> {
     let name = format!("pingoway-cred-{consumer}-{key_id}");
-    let credential = credential_api(&state)
+    let credential = credential_api(state)
         .get(&name)
         .await
         .map_err(|_| ApiError::not_found(format!("credential `{key_id}` not found")))?;
@@ -883,14 +1011,14 @@ async fn revoke_consumer_key(
         .labels
         .as_ref()
         .and_then(|labels| labels.get(CREDENTIAL_CONSUMER_LABEL))
-        .is_some_and(|value| value == &consumer);
+        .is_some_and(|value| value == consumer);
     if !belongs {
         return Err(ApiError::not_found(format!(
             "credential `{key_id}` does not belong to `{consumer}`"
         )));
     }
 
-    credential_api(&state)
+    credential_api(state)
         .delete(&name, &DeleteParams::default())
         .await?;
 
@@ -898,7 +1026,7 @@ async fn revoke_consumer_key(
     tracing::info!(
         target: "audit",
         action = "credential.revoke",
-        actor = %auth.0.name,
+        actor = %actor,
         consumer = %consumer,
         credential = %key_id,
         "api key revoked"
@@ -1113,6 +1241,96 @@ async fn validate_upstream(
             "error": "connection timed out after 2s",
         }),
     }))
+}
+
+// ---------------------------------------------------------------------------
+// Developer console (owner-scoped)
+// ---------------------------------------------------------------------------
+
+fn owns_consumer(auth: &Auth, consumer: &Consumer) -> bool {
+    match auth.0.subject.as_deref() {
+        Some(subject) => !subject.is_empty() && consumer.spec.owner_sub.trim() == subject,
+        // Static automation tokens have no subject; publishers may use /v1/me
+        // to inspect any consumer.
+        None => auth.0.has(Role::Publisher),
+    }
+}
+
+async fn require_owned_consumer(
+    state: &AppState,
+    auth: &Auth,
+    name: &str,
+) -> Result<Consumer, ApiError> {
+    auth.require(Role::Consumer)?;
+    let consumer = consumer_api(state).get(name).await?;
+    if !owns_consumer(auth, &consumer) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "not_owner",
+            format!("consumer `{name}` is not owned by this identity"),
+        ));
+    }
+    Ok(consumer)
+}
+
+async fn me_list_consumers(
+    State(state): State<AppState>,
+    auth: Auth,
+) -> Result<Json<Value>, ApiError> {
+    auth.require(Role::Consumer)?;
+    let list = consumer_api(&state).list(&ListParams::default()).await?;
+    let items: Vec<Value> = list
+        .items
+        .iter()
+        .filter(|consumer| owns_consumer(&auth, consumer))
+        .map(consumer_summary)
+        .collect();
+    Ok(Json(json!({ "items": items })))
+}
+
+async fn me_get_consumer(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(consumer): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    require_owned_consumer(&state, &auth, &consumer).await?;
+    Ok(Json(consumer_detail(&state, &consumer).await?))
+}
+
+async fn me_create_consumer_key(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(consumer): Path<String>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    require_owned_consumer(&state, &auth, &consumer).await?;
+    issue_consumer_key(&state, &auth.0.name, &consumer).await
+}
+
+async fn me_revoke_consumer_key(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((consumer, key_id)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    require_owned_consumer(&state, &auth, &consumer).await?;
+    revoke_consumer_key_core(&state, &auth.0.name, &consumer, &key_id).await
+}
+
+async fn me_create_oauth_client(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(consumer): Path<String>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    require_owned_consumer(&state, &auth, &consumer).await?;
+    provision_oauth_client(&state, &auth.0.name, &consumer).await
+}
+
+async fn me_delete_oauth_client(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(consumer): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    require_owned_consumer(&state, &auth, &consumer).await?;
+    delete_oauth_client_core(&state, &auth.0.name, &consumer).await
 }
 
 fn consumer_summary(consumer: &Consumer) -> Value {

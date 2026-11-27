@@ -53,6 +53,8 @@ pub struct AppState {
     pub authenticator: Arc<Authenticator>,
     /// Browser login, when configured.
     pub bff: Option<Arc<Bff>>,
+    /// Developer-console login, when configured.
+    pub consumer_bff: Option<Arc<Bff>>,
     /// Keycloak Admin API access for consumer OAuth2 clients.
     pub keycloak: Option<Arc<KeycloakAdmin>>,
     pub registry: Arc<SnapshotRegistry>,
@@ -115,9 +117,27 @@ impl AppState {
             ),
             None => None,
         };
+        let consumer_jwks = match settings.consumer_bff.as_ref() {
+            Some(options) => Some(
+                jwks_cache(
+                    &kube,
+                    &settings.namespace,
+                    &options.jwks,
+                    &settings.jwks,
+                    settings.jwks_cache,
+                    &mut caches,
+                )
+                .await,
+            ),
+            None => None,
+        };
 
         let authenticator = Arc::new(Authenticator::from_settings(&settings, oidc_jwks)?);
         let bff = match (settings.bff.as_ref(), bff_jwks) {
+            (Some(options), Some(jwks)) => Some(Arc::new(Bff::from_options(options.clone(), jwks))),
+            _ => None,
+        };
+        let consumer_bff = match (settings.consumer_bff.as_ref(), consumer_jwks) {
             (Some(options), Some(jwks)) => Some(Arc::new(Bff::from_options(options.clone(), jwks))),
             _ => None,
         };
@@ -131,6 +151,7 @@ impl AppState {
             settings: Arc::new(settings),
             authenticator,
             bff,
+            consumer_bff,
             keycloak,
             registry: Arc::new(SnapshotRegistry::default()),
             notify: Arc::new(Notify::new()),
