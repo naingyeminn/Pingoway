@@ -62,6 +62,7 @@ if [ -z "$client_secret" ] || [ -z "$token_endpoint" ]; then
   exit 1
 fi
 echo "    client: ${CLIENT_ID}"
+echo "    secret: ${client_secret}   # rotated by this script"
 
 echo "==> client-credentials token"
 access_token="$(curl -s "${curl_opts[@]}" -X POST "$token_endpoint" \
