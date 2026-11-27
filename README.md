@@ -641,11 +641,17 @@ Callback failures otherwise redirect to the portal with a `login_error` message.
 | `PINGOWAY_BFF_JWKS` | in-cluster JWKS URL |
 | `PINGOWAY_BFF_TOKEN_ENDPOINT` | in-cluster code-exchange endpoint |
 | `PINGOWAY_BFF_REDIRECT_URL` | external `.../auth/callback` |
+| `PINGOWAY_BFF_END_SESSION_ENDPOINT` | Keycloak logout endpoint; defaults to `{issuer}/protocol/openid-connect/logout` |
+| `PINGOWAY_BFF_LOGOUT_REDIRECT_URL` | where Keycloak returns after logout; defaults to the portal origin |
 | `PINGOWAY_BFF_SESSION_KEY` | ≥64 bytes hex; cookie encryption |
 | `PINGOWAY_BFF_TTL_SECS` / `_SECURE` | session lifetime / Secure cookie |
 
-Logout clears the session cookie locally; RP-initiated Keycloak logout is not
-wired yet.
+Sign-out clears the local encrypted session cookie and then redirects the
+browser to Keycloak's RP-initiated logout endpoint with the ID token as
+`id_token_hint`, so the Keycloak SSO session is terminated too. The ID token is
+kept inside the encrypted session cookie; it is never exposed to the portal.
+`scripts/bff-demo.sh` registers the portal root as a valid logout redirect and
+sets `post.logout.redirect.uris=+`.
 
 ## Bundle reference
 

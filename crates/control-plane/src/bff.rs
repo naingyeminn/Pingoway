@@ -39,6 +39,10 @@ pub struct Session {
     pub roles: Vec<Role>,
     pub csrf: String,
     pub exp: i64,
+    /// Kept encrypted in the cookie so RP-initiated logout can pass it back to
+    /// Keycloak as `id_token_hint`.
+    #[serde(default)]
+    pub id_token: String,
 }
 
 impl Session {
@@ -364,6 +368,7 @@ async fn callback_inner(
         roles: bff.roles_from_claims(&claims),
         csrf: random_token(32),
         exp: Utc::now().timestamp() + bff.opts.ttl_secs,
+        id_token,
     };
     let value = serde_json::to_string(&session)
         .map_err(|err| login_error(format!("could not store session: {err}")))?;
@@ -412,10 +417,31 @@ pub async fn session(
     })))
 }
 
-/// `POST /auth/logout` — clear the session cookie.
-pub async fn logout(State(state): State<AppState>) -> Result<Response, ApiError> {
+/// `POST /auth/logout` — clear the local cookie and return Keycloak's
+/// RP-initiated logout URL so the browser can terminate the SSO session too.
+pub async fn logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
     let bff = bff(&state)?;
-    let mut response = StatusCode::NO_CONTENT.into_response();
+    let session = bff
+        .session_from_headers(&headers)
+        .filter(|session| !session.expired());
+
+    let mut url = url::Url::parse(&bff.opts.end_session_endpoint)
+        .map_err(|err| login_error(format!("invalid logout endpoint: {err}")))?;
+    {
+        let mut query = url.query_pairs_mut();
+        query.append_pair("client_id", &bff.opts.client_id);
+        if let Some(session) = session.as_ref() {
+            if !session.id_token.is_empty() {
+                query.append_pair("id_token_hint", &session.id_token);
+            }
+        }
+        query.append_pair("post_logout_redirect_uri", &bff.opts.logout_redirect_url);
+    }
+
+    let mut response = Json(json!({ "logoutUrl": url.to_string() })).into_response();
     add_cookie(
         &mut response,
         bff.encrypted(bff.cookie(&bff.opts.cookie_name, String::new(), 0)),
@@ -483,6 +509,8 @@ mod tests {
                 jwks: "unused".into(),
                 token_endpoint: "https://issuer.test/token".into(),
                 redirect_url: "http://portal/auth/callback".into(),
+                end_session_endpoint: "https://issuer.test/logout".into(),
+                logout_redirect_url: "http://portal/".into(),
                 allowed_origins: vec!["http://portal".into()],
                 post_login: "/".into(),
                 session_key: vec![7u8; 64],
@@ -511,6 +539,7 @@ mod tests {
             roles: vec![Role::Publisher],
             csrf: "token".into(),
             exp: Utc::now().timestamp() + 60,
+            id_token: "id-token".into(),
         };
         let value = serde_json::to_string(&session).unwrap();
         let set_cookie = bff.encrypted(bff.cookie("pingoway_session", value, 60));
@@ -546,6 +575,7 @@ mod tests {
             roles: vec![],
             csrf: "expected".into(),
             exp: 0,
+            id_token: String::new(),
         };
         let mut headers = HeaderMap::new();
         headers.insert("x-csrf-token", HeaderValue::from_static("expected"));

@@ -53,9 +53,12 @@ export async function getSession(): Promise<SessionResult> {
   }
 }
 
-export async function logout(): Promise<void> {
-  await request<void>("/auth/logout", { method: "POST" });
+export async function logout(): Promise<{ logoutUrl?: string }> {
+  const result = await request<{ logoutUrl?: string }>("/auth/logout", {
+    method: "POST",
+  });
   csrfToken = "";
+  return result;
 }
 
 export class ApiError extends Error {

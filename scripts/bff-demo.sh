@@ -38,7 +38,7 @@ kc() { kubectl -n "$NS" exec deploy/keycloak -- "$KC" "$@"; }
 
 echo "==> BFF client ${CLIENT}"
 secret="$(openssl rand -hex 32)"
-redirects="[\"${PORTAL_URL}/auth/callback\",\"http://localhost:15173/auth/callback\",\"http://127.0.0.1:8080/auth/callback\",\"http://localhost:8080/auth/callback\",\"http://localhost:5173/auth/callback\",\"http://127.0.0.1:5173/auth/callback\"]"
+redirects="[\"${PORTAL_URL}/auth/callback\",\"${PORTAL_URL}/\",\"http://localhost:15173/auth/callback\",\"http://localhost:15173/\",\"http://127.0.0.1:8080/auth/callback\",\"http://127.0.0.1:8080/\",\"http://localhost:8080/auth/callback\",\"http://localhost:8080/\",\"http://localhost:5173/auth/callback\",\"http://localhost:5173/\",\"http://127.0.0.1:5173/auth/callback\",\"http://127.0.0.1:5173/\"]"
 client_id="$(kc get clients -r "$REALM" -q clientId="$CLIENT" --fields id --format csv --noquotes | tail -1 | tr -d '\r')"
 if [ -z "$client_id" ]; then
   kc create clients -r "$REALM" \
@@ -50,7 +50,8 @@ if [ -z "$client_id" ]; then
     -s "secret=${secret}" \
     -s "redirectUris=${redirects}" \
     -s 'webOrigins=["+"]' \
-    -s 'attributes."pkce.code.challenge.method"=S256' >/dev/null
+    -s 'attributes."pkce.code.challenge.method"=S256' \
+    -s 'attributes."post.logout.redirect.uris"=+' >/dev/null
 else
   kc update "clients/${client_id}" -r "$REALM" \
     -s enabled=true \
@@ -59,12 +60,14 @@ else
     -s directAccessGrantsEnabled=false \
     -s "secret=${secret}" \
     -s "redirectUris=${redirects}" \
-    -s 'attributes."pkce.code.challenge.method"=S256' >/dev/null
+    -s 'attributes."pkce.code.challenge.method"=S256' \
+    -s 'attributes."post.logout.redirect.uris"=+' >/dev/null
 fi
 client_id="$(kc get clients -r "$REALM" -q clientId="$CLIENT" --fields id --format csv --noquotes | tail -1 | tr -d '\r')"
 
-if ! kc get "clients/${client_id}/protocol-mappers/models" -r "$REALM" 2>/dev/null \
-    | grep -q '"name" : "realm-roles-idtoken"'; then
+mappers="$(kc get "clients/${client_id}/protocol-mappers/models" -r "$REALM" \
+  --fields name --format csv --noquotes 2>/dev/null || true)"
+if ! echo "$mappers" | grep -qx 'realm-roles-idtoken'; then
   kc create "clients/${client_id}/protocol-mappers/models" -r "$REALM" \
     -s name=realm-roles-idtoken \
     -s protocol=openid-connect \

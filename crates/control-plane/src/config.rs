@@ -70,6 +70,10 @@ pub struct BffOptions {
     /// Absolute URL Keycloak redirects back to when the request origin is not
     /// in `allowed_origins`, e.g. `http://127.0.0.1:15173/auth/callback`.
     pub redirect_url: String,
+    /// Keycloak RP-initiated logout endpoint.
+    pub end_session_endpoint: String,
+    /// Where Keycloak sends the browser after terminating SSO.
+    pub logout_redirect_url: String,
     /// Origins that may be used to build the redirect URI from the request
     /// (so login works on `localhost` and `127.0.0.1`, or another port).
     pub allowed_origins: Vec<String>,
@@ -221,6 +225,20 @@ fn bff_from_env() -> anyhow::Result<Option<BffOptions>> {
             issuer.trim_end_matches('/')
         )
     });
+    let end_session_endpoint =
+        non_empty_var("PINGOWAY_BFF_END_SESSION_ENDPOINT").unwrap_or_else(|| {
+            format!(
+                "{}/protocol/openid-connect/logout",
+                issuer.trim_end_matches('/')
+            )
+        });
+    let logout_redirect_url =
+        non_empty_var("PINGOWAY_BFF_LOGOUT_REDIRECT_URL").unwrap_or_else(|| {
+            let portal = redirect_url
+                .strip_suffix("/auth/callback")
+                .unwrap_or(&redirect_url);
+            format!("{}/", portal.trim_end_matches('/'))
+        });
 
     let allowed_origins = non_empty_var("PINGOWAY_BFF_ALLOWED_ORIGINS")
         .map(|value| {
@@ -239,6 +257,8 @@ fn bff_from_env() -> anyhow::Result<Option<BffOptions>> {
         jwks,
         token_endpoint,
         redirect_url,
+        end_session_endpoint,
+        logout_redirect_url,
         allowed_origins,
         post_login: env_or("PINGOWAY_BFF_POST_LOGIN", "/"),
         session_key,

@@ -331,10 +331,15 @@ export default function App() {
                 className="link"
                 onClick={async () => {
                   try {
-                    await logout();
-                  } finally {
-                    window.location.reload();
+                    const { logoutUrl } = await logout();
+                    if (logoutUrl) {
+                      window.location.assign(logoutUrl);
+                      return;
+                    }
+                  } catch {
+                    // Fall through to a local reload if logout cannot be reached.
                   }
+                  window.location.reload();
                 }}
               >
                 Sign out
