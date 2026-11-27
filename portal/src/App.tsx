@@ -65,6 +65,20 @@ function PublisherApp() {
 
   function report(err: unknown) {
     const unauthorized = err instanceof ApiError && err.status === 401;
+    if (unauthorized && authState === "bff" && forceToken) {
+      // A saved token can outlive a Keycloak session. Do not let it hide the
+      // login screen: clear it and fall back to SSO.
+      setToken("");
+      setTokenValue("");
+      setForceToken(false);
+      setUnauthorized(false);
+      setSession(null);
+      setNotice({
+        kind: "error",
+        text: "Your saved token was rejected. Sign in with Keycloak, or use a token instead.",
+      });
+      return;
+    }
     setUnauthorized(unauthorized);
     if (unauthorized && session) {
       setSession(null);
@@ -304,6 +318,9 @@ function PublisherApp() {
             Sign in with your identity provider to manage gateways and publish.
           </p>
           {loginError && <div className="notice error">{loginError}</div>}
+          {notice.text && (
+            <div className={`notice ${notice.kind}`}>{notice.text}</div>
+          )}
           <a className="button primary" href={loginUrl()}>
             Sign in with Keycloak
           </a>
@@ -387,8 +404,16 @@ function PublisherApp() {
 
       {unauthorized && (
         <div className="auth-banner">
-          <strong>Not authorized.</strong> Sign in again, or paste a control-plane
-          token into the <em>token</em> field (top right).
+          <strong>Not authorized.</strong>
+          {authState === "bff" ? (
+            <>
+              {" "}
+              <a href={loginUrl()}>Sign in with Keycloak</a>, or paste a
+              control-plane token into the <em>token</em> field (top right).
+            </>
+          ) : (
+            <> Paste a valid control-plane token into the token field (top right).</>
+          )}
         </div>
       )}
 
