@@ -7,6 +7,7 @@ mod crd;
 mod distributor;
 mod error;
 mod jwks;
+mod oauth;
 mod state;
 
 use tracing_subscriber::EnvFilter;

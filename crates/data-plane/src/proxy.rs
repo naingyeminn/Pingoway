@@ -11,6 +11,7 @@ use pingora_proxy::{ProxyHttp, Session};
 use crate::credentials;
 use crate::limits::RateLimiter;
 use crate::metrics::GatewayMetrics;
+use crate::oauth::OAuthCaches;
 use crate::routing;
 use crate::store::SnapshotStore;
 
@@ -18,6 +19,7 @@ pub struct GatewayProxy {
     store: Arc<SnapshotStore>,
     metrics: Arc<GatewayMetrics>,
     limiter: Arc<RateLimiter>,
+    oauth: OAuthCaches,
     /// Global round-robin cursor. Per-upstream cursors are a later refinement.
     cursor: AtomicU64,
 }
@@ -27,11 +29,13 @@ impl GatewayProxy {
         store: Arc<SnapshotStore>,
         metrics: Arc<GatewayMetrics>,
         limiter: Arc<RateLimiter>,
+        oauth: OAuthCaches,
     ) -> Self {
         Self {
             store,
             metrics,
             limiter,
+            oauth,
             cursor: AtomicU64::new(0),
         }
     }
@@ -121,24 +125,20 @@ impl ProxyHttp for GatewayProxy {
                     }
                 }
                 PolicyKind::ConsumerAuth => {
-                    let accepts_api_key = policy
+                    let methods = policy
                         .config
                         .get("methods")
-                        .and_then(|value| value.as_array())
-                        .is_none_or(|methods| {
-                            methods.iter().any(|method| method.as_str() == Some("api_key"))
-                        });
-                    if !accepts_api_key {
-                        session.respond_error(401).await?;
-                        return Ok(true);
-                    }
-
-                    let header = policy
-                        .config
-                        .get("header")
-                        .and_then(|value| value.as_str())
-                        .unwrap_or("x-api-key");
-                    let provided = header_value(session, header).unwrap_or_default();
+                        .and_then(|value| value.as_array());
+                    let accepts_api_key = methods.is_none_or(|methods| {
+                        methods
+                            .iter()
+                            .any(|method| method.as_str() == Some("api_key"))
+                    });
+                    let accepts_oauth = methods.is_some_and(|methods| {
+                        methods
+                            .iter()
+                            .any(|method| method.as_str() == Some("oauth2"))
+                    });
                     let consumers: Vec<String> = policy
                         .config
                         .get("consumers")
@@ -150,6 +150,68 @@ impl ProxyHttp for GatewayProxy {
                                 .collect()
                         })
                         .unwrap_or_default();
+                    let scopes: Vec<String> = policy
+                        .config
+                        .get("scopes")
+                        .and_then(|value| value.as_array())
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(|item| item.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+
+                    let bearer = header_value(session, "authorization").and_then(|value| {
+                        value
+                            .strip_prefix("Bearer ")
+                            .map(str::trim)
+                            .map(str::to_string)
+                    });
+
+                    if accepts_oauth {
+                        if let Some(token) = bearer.as_deref() {
+                            match crate::oauth::verify(
+                                &snapshot,
+                                &self.oauth,
+                                token,
+                                &consumers,
+                                &scopes,
+                            )
+                            .await
+                            {
+                                Ok(identity) => {
+                                    ctx.consumer = Some(identity.consumer);
+                                }
+                                Err(reason) => {
+                                    let body = format!(
+                                        "{{\"error\":\"oauth2\",\"reason\":\"{}\"}}",
+                                        reason.as_str()
+                                    );
+                                    session
+                                        .respond_error_with_body(
+                                            reason.status(),
+                                            bytes::Bytes::from(body),
+                                        )
+                                        .await?;
+                                    return Ok(true);
+                                }
+                            }
+                            continue;
+                        }
+                    }
+
+                    if !accepts_api_key {
+                        session.respond_error(401).await?;
+                        return Ok(true);
+                    }
+
+                    let header = policy
+                        .config
+                        .get("header")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("x-api-key");
+                    let provided = header_value(session, header).unwrap_or_default();
 
                     match credentials::verify(&snapshot, &consumers, &provided) {
                         Ok(credential) => {
@@ -235,7 +297,9 @@ impl ProxyHttp for GatewayProxy {
     ) -> Result<()> {
         if let Some(route) = ctx.route.as_ref() {
             let query = upstream_request.uri.query().map(str::to_owned);
-            if let Some(rewritten) = routing::rewrite_path(route, upstream_request.uri.path(), query.as_deref()) {
+            if let Some(rewritten) =
+                routing::rewrite_path(route, upstream_request.uri.path(), query.as_deref())
+            {
                 if let Ok(uri) = rewritten.parse::<http::Uri>() {
                     let _ = upstream_request.set_uri(uri);
                 }
@@ -246,7 +310,10 @@ impl ProxyHttp for GatewayProxy {
             if policy.kind != PolicyKind::HeaderTransform {
                 continue;
             }
-            let Some(set) = policy.config.get("requestSet").and_then(|value| value.as_object())
+            let Some(set) = policy
+                .config
+                .get("requestSet")
+                .and_then(|value| value.as_object())
             else {
                 continue;
             };
@@ -323,16 +390,14 @@ impl ProxyHttp for GatewayProxy {
         Ok(())
     }
 
-    async fn logging(
-        &self,
-        session: &mut Session,
-        _error: Option<&Error>,
-        ctx: &mut Self::CTX,
-    ) {
+    async fn logging(&self, session: &mut Session, _error: Option<&Error>, ctx: &mut Self::CTX) {
         let code = session
             .response_written()
             .map_or(0, |response| response.status.as_u16());
-        let route = ctx.route.as_ref().map_or("unmatched", |route| route.id.as_str());
+        let route = ctx
+            .route
+            .as_ref()
+            .map_or("unmatched", |route| route.id.as_str());
         self.metrics.observe(route, code);
 
         log::info!(
@@ -353,10 +418,9 @@ fn pick<'a>(endpoints: &'a [Endpoint], counter: u64) -> Option<&'a Endpoint> {
 }
 
 pub fn run(proxy: GatewayProxy, addr: &str) {
-    let mut server = pingora_core::server::Server::new(
-        None::<pingora_core::server::configuration::Opt>,
-    )
-    .expect("pingora server");
+    let mut server =
+        pingora_core::server::Server::new(None::<pingora_core::server::configuration::Opt>)
+            .expect("pingora server");
 
     // panic=abort style: if the data plane cannot bootstrap, crash loudly so the
     // supervisor restarts it instead of serving an empty config.

@@ -1,6 +1,6 @@
 use anyhow::Context;
 use chrono::Utc;
-use gateway_config::{compile_with_credentials, CompiledCredential};
+use gateway_config::{compile_with_auth, CompiledCredential};
 use k8s_openapi::api::core::v1::Secret;
 use kube::api::{ListParams, Patch, PatchParams};
 use kube::Api;
@@ -39,6 +39,7 @@ async fn reconcile(state: &AppState) -> anyhow::Result<()> {
             Vec::new()
         }
     };
+    let oauth = state.oauth_provider().await;
 
     for gateway in gateways.list(&ListParams::default()).await?.items {
         let Some(name) = gateway.metadata.name.clone() else {
@@ -83,12 +84,13 @@ async fn reconcile(state: &AppState) -> anyhow::Result<()> {
         // Compilation is deterministic for the spec; the snapshot also carries
         // current credentials, so its hash can legitimately differ from the
         // revision hash when keys are added or revoked.
-        let compiled = match compile_with_credentials(
+        let compiled = match compile_with_auth(
             &revision.spec.bundle,
             &name,
             revision.spec.sequence,
             &revision.spec.created_at,
             &credentials,
+            oauth.clone(),
         ) {
             Ok(compiled) => compiled,
             Err(errors) => {
@@ -184,8 +186,7 @@ async fn set_status(
     // Merge patches cannot remove fields by omission, so explicitly null the
     // ones this status no longer carries (otherwise "no revision published yet"
     // sticks after the gateway becomes Ready).
-    let mut status = serde_json::to_value(&desired)
-        .context("serializing gateway status")?;
+    let mut status = serde_json::to_value(&desired).context("serializing gateway status")?;
     if let Some(map) = status.as_object_mut() {
         for key in ["observedRevision", "sequence", "snapshotHash", "message"] {
             if !map.contains_key(key) {

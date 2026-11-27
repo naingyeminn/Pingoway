@@ -2,6 +2,7 @@ mod config;
 mod credentials;
 mod limits;
 mod metrics;
+mod oauth;
 mod proxy;
 mod routing;
 mod store;
@@ -33,6 +34,7 @@ fn main() -> anyhow::Result<()> {
         store.clone(),
         metrics.clone(),
         Arc::new(limits::RateLimiter::default()),
+        oauth::OAuthCaches::new(config.state_dir.clone()),
     );
 
     // Pingora owns its own runtime, so it gets a dedicated thread and the

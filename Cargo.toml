@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/gateway-config",
     "crates/gateway-proto",
+    "crates/gateway-jwks",
     "crates/control-plane",
     "crates/data-plane",
 ]
@@ -15,6 +16,7 @@ license = "Apache-2.0"
 [workspace.dependencies]
 gateway-config = { path = "crates/gateway-config" }
 gateway-proto = { path = "crates/gateway-proto" }
+gateway-jwks = { path = "crates/gateway-jwks" }
 
 # Shared
 serde = { version = "1.0", features = ["derive"] }

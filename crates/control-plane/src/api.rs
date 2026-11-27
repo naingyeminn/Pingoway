@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use chrono::Utc;
-use gateway_config::{compile, SpecBundle};
+use gateway_config::{compile_with_auth, CompiledSnapshot, SpecBundle};
 use k8s_openapi::api::core::v1::Secret;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::ByteString;
@@ -67,6 +67,10 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
         .route(
             "/v1/namespaces/{ns}/consumers/{consumer}/keys",
             post(create_consumer_key),
+        )
+        .route(
+            "/v1/namespaces/{ns}/consumers/{consumer}/oauth-client",
+            post(create_oauth_client).delete(delete_oauth_client),
         )
         .route(
             "/v1/namespaces/{ns}/consumers/{consumer}/keys/{key_id}",
@@ -162,13 +166,18 @@ async fn status(State(state): State<AppState>, auth: Auth) -> Result<Json<Value>
             "refreshSecs": state.settings.jwks.refresh.as_secs(),
             "retryMaxSecs": state.settings.jwks.retry_max.as_secs(),
             "timeoutSecs": state.settings.jwks.timeout.as_secs(),
-            "cache": match state.settings.jwks.cache {
+            "cache": match state.settings.jwks_cache {
                 crate::config::JwksCacheMode::ConfigMap => "configmap",
                 crate::config::JwksCacheMode::None => "none",
             },
         },
         "oidc": state.authenticator.jwks_status(),
         "bff": state.bff.as_ref().map(|bff| bff.jwks_status()),
+        "oauth": state.settings.oauth.as_ref().map(|oauth| json!({
+            "issuer": oauth.issuer,
+            "audience": oauth.audience,
+            "provisioning": state.keycloak.is_some(),
+        })),
     })))
 }
 
@@ -206,6 +215,18 @@ struct CreateGatewayRequest {
     bundle: SpecBundle,
 }
 
+async fn compile_for_validation(
+    state: &AppState,
+    bundle: &SpecBundle,
+    gateway: &str,
+    sequence: u64,
+    generated_at: &str,
+) -> Result<CompiledSnapshot, ApiError> {
+    let oauth = state.oauth_provider().await;
+    compile_with_auth(bundle, gateway, sequence, generated_at, &[], oauth)
+        .map_err(ApiError::validation)
+}
+
 async fn create_gateway(
     State(state): State<AppState>,
     auth: Auth,
@@ -220,7 +241,14 @@ async fn create_gateway(
     }
 
     // Fail early instead of creating a CR that can never be published.
-    compile(&body.bundle, &body.name, 0, &Utc::now().to_rfc3339()).map_err(ApiError::validation)?;
+    compile_for_validation(
+        &state,
+        &body.bundle,
+        &body.name,
+        0,
+        &Utc::now().to_rfc3339(),
+    )
+    .await?;
 
     let gateway = Gateway {
         metadata: ObjectMeta {
@@ -281,8 +309,7 @@ async fn put_draft(
     auth.require(Role::Editor)?;
     // Compile first: a draft that cannot compile is not worth persisting, and
     // the publisher gets the full error list in one round trip.
-    let preview =
-        compile(&bundle, &gw, 0, &Utc::now().to_rfc3339()).map_err(ApiError::validation)?;
+    let preview = compile_for_validation(&state, &bundle, &gw, 0, &Utc::now().to_rfc3339()).await?;
 
     let patch = json!({ "spec": { "bundle": bundle } });
     let updated = state
@@ -317,7 +344,7 @@ async fn validate_bundle(
     ensure_namespace(&state, &ns)?;
     auth.require(Role::Editor)?;
     let compiled =
-        compile(&bundle, &gw, 0, &Utc::now().to_rfc3339()).map_err(ApiError::validation)?;
+        compile_for_validation(&state, &bundle, &gw, 0, &Utc::now().to_rfc3339()).await?;
 
     Ok(Json(json!({
         "valid": true,
@@ -355,7 +382,7 @@ async fn publish(
 
     let now = Utc::now().to_rfc3339();
     let compiled =
-        compile(&gateway.spec.bundle, &gw, sequence, &now).map_err(ApiError::validation)?;
+        compile_for_validation(&state, &gateway.spec.bundle, &gw, sequence, &now).await?;
 
     let revision_name = format!("{gw}-{sequence:06}");
 
@@ -484,13 +511,14 @@ async fn snapshot(
     };
 
     let revision = state.revision_api().get(&active).await?;
-    let compiled = compile(
+    let compiled = compile_for_validation(
+        &state,
         &revision.spec.bundle,
         &gw,
         revision.spec.sequence,
         &revision.spec.created_at,
     )
-    .map_err(ApiError::validation)?;
+    .await?;
 
     Ok(Json(
         serde_json::to_value(compiled).expect("compiled snapshot serializes"),
@@ -567,6 +595,7 @@ async fn create_consumer(
             owner_sub: body.owner_sub.unwrap_or_default(),
             owner_email: body.owner_email.unwrap_or_default(),
             description: body.description.unwrap_or_default(),
+            oauth_client_id: String::new(),
         },
     };
 
@@ -599,11 +628,156 @@ async fn get_consumer(
     let credentials = credentials_for(&state, &name).await?;
     let access = consumer_access(&state, &name).await?;
 
+    let oauth = state.settings.oauth.as_ref().map(|options| {
+        json!({
+            "issuer": options.issuer,
+            "audience": options.audience,
+            "tokenEndpoint": options.token_endpoint,
+            "clientId": consumer.spec.oauth_client_id,
+            "provisioning": state.keycloak.is_some(),
+        })
+    });
+
     Ok(Json(json!({
         "consumer": consumer_summary(&consumer),
         "credentials": credentials,
         "access": access,
+        "oauth": oauth,
     })))
+}
+
+async fn create_oauth_client(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, consumer)): Path<(String, String)>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Publisher)?;
+
+    let item = consumer_api(&state).get(&consumer).await?;
+    if !item.spec.oauth_client_id.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "oauth_client_exists",
+            format!(
+                "consumer `{consumer}` already has OAuth2 client `{}`",
+                item.spec.oauth_client_id
+            ),
+        ));
+    }
+
+    let Some(admin) = state.keycloak.as_ref() else {
+        return Err(ApiError::new(
+            StatusCode::NOT_IMPLEMENTED,
+            "oauth_not_configured",
+            "OAuth2 provisioning is not configured on this control plane",
+        ));
+    };
+
+    let provisioned = admin
+        .create_client(&consumer, &item.spec.display_name)
+        .await
+        .map_err(oauth_api_error)?;
+
+    let patch = json!({ "spec": { "oauthClientId": provisioned.client_id } });
+    if let Err(err) = consumer_api(&state)
+        .patch(&consumer, &PatchParams::default(), &Patch::Merge(&patch))
+        .await
+    {
+        // Do not leave an orphaned Keycloak client if the mapping failed.
+        let _ = admin.delete_client(&provisioned.client_id).await;
+        return Err(err.into());
+    }
+
+    state.trigger_reconcile();
+    tracing::info!(
+        target: "audit",
+        action = "oauth_client.create",
+        actor = %auth.0.name,
+        consumer = %consumer,
+        client_id = %provisioned.client_id,
+        "OAuth2 client created"
+    );
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "clientId": provisioned.client_id,
+            "clientSecret": provisioned.client_secret,
+            "issuer": provisioned.issuer,
+            "audience": provisioned.audience,
+            "tokenEndpoint": provisioned.token_endpoint,
+            "note": "this is the only time the client secret is shown",
+        })),
+    ))
+}
+
+async fn delete_oauth_client(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, consumer)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Publisher)?;
+
+    let item = consumer_api(&state).get(&consumer).await?;
+    revoke_oauth_client(&state, &consumer, &item).await;
+
+    tracing::info!(
+        target: "audit",
+        action = "oauth_client.delete",
+        actor = %auth.0.name,
+        consumer = %consumer,
+        "OAuth2 client deleted"
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Remove the Keycloak client and clear the mapping. Clearing the mapping is
+/// what actually revokes access at the gateway, so it happens even when
+/// Keycloak is unreachable.
+async fn revoke_oauth_client(state: &AppState, consumer: &str, item: &Consumer) {
+    let client_id = item.spec.oauth_client_id.trim();
+    if client_id.is_empty() {
+        return;
+    }
+
+    if let Some(admin) = state.keycloak.as_ref() {
+        if let Err(err) = admin.delete_client(client_id).await {
+            tracing::warn!(
+                error = %format!("{err:#}"),
+                consumer = %consumer,
+                client_id = %client_id,
+                "could not delete Keycloak client; clearing the mapping anyway"
+            );
+        }
+    }
+
+    let patch = json!({ "spec": { "oauthClientId": "" } });
+    if let Err(err) = consumer_api(state)
+        .patch(consumer, &PatchParams::default(), &Patch::Merge(&patch))
+        .await
+    {
+        tracing::warn!(
+            error = %format!("{err:#}"),
+            consumer = %consumer,
+            "could not clear oauthClientId"
+        );
+    }
+    state.trigger_reconcile();
+}
+
+fn oauth_api_error(err: crate::oauth::OAuthError) -> ApiError {
+    match err {
+        crate::oauth::OAuthError::Exists(client_id) => ApiError::new(
+            StatusCode::CONFLICT,
+            "oauth_client_exists",
+            format!("Keycloak client `{client_id}` already exists"),
+        ),
+        crate::oauth::OAuthError::Keycloak(message) => {
+            ApiError::new(StatusCode::BAD_GATEWAY, "keycloak", message)
+        }
+    }
 }
 
 async fn create_consumer_key(
@@ -775,6 +949,9 @@ async fn delete_consumer(
         }
     }
 
+    let item = consumer_api(&state).get(&consumer).await?;
+    revoke_oauth_client(&state, &consumer, &item).await;
+
     consumer_api(&state)
         .delete(&consumer, &DeleteParams::default())
         .await?;
@@ -945,6 +1122,7 @@ fn consumer_summary(consumer: &Consumer) -> Value {
         "ownerSub": consumer.spec.owner_sub,
         "ownerEmail": consumer.spec.owner_email,
         "description": consumer.spec.description,
+        "oauthClientId": consumer.spec.oauth_client_id,
         "createdAt": consumer
             .metadata
             .creation_timestamp
@@ -1066,6 +1244,7 @@ fn snapshot_summary(snapshot: &gateway_config::CompiledSnapshot) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gateway_config::compile;
     use gateway_config::{EndpointSpec, LbAlgorithm, RouteSpec, UpstreamSpec};
 
     #[test]

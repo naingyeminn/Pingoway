@@ -1,0 +1,20 @@
+[package]
+name = "gateway-jwks"
+description = "Refreshable JWKS cache shared by the control plane and data plane"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+jsonwebtoken.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+rand.workspace = true
+async-trait.workspace = true

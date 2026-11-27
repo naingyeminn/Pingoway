@@ -2,6 +2,8 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use gateway_jwks::JwksOptions;
+
 /// OIDC ID-token validation. Issuer, audience and a JWKS source are required
 /// together. The JWKS source is either a file (mounted) or an http(s) URL
 /// fetched at startup.
@@ -25,24 +27,30 @@ pub enum JwksCacheMode {
     None,
 }
 
-/// Background JWKS refresh behaviour.
+/// Keycloak Admin API access used to provision consumer OAuth2 clients.
 #[derive(Debug, Clone)]
-pub struct JwksOptions {
-    pub refresh: Duration,
-    pub retry_max: Duration,
-    pub timeout: Duration,
-    pub cache: JwksCacheMode,
+pub struct KeycloakAdminOptions {
+    /// In-cluster base URL, e.g. `http://keycloak.pingoway.svc.cluster.local:8080`.
+    pub url: String,
+    pub realm: String,
+    pub client_id: String,
+    pub client_secret: String,
 }
 
-impl Default for JwksOptions {
-    fn default() -> Self {
-        Self {
-            refresh: Duration::from_secs(300),
-            retry_max: Duration::from_secs(60),
-            timeout: Duration::from_secs(5),
-            cache: JwksCacheMode::ConfigMap,
-        }
-    }
+/// OAuth2 machine-to-machine support for consumers.
+#[derive(Debug, Clone)]
+pub struct OAuthOptions {
+    /// Public issuer that appears in access tokens.
+    pub issuer: String,
+    /// JWKS location reachable by data planes.
+    pub jwks: String,
+    /// Audience consumers request for this gateway.
+    pub audience: String,
+    /// Keycloak client scope that adds the audience to access tokens.
+    pub client_scope: String,
+    /// Public token endpoint shown to consumers.
+    pub token_endpoint: String,
+    pub admin: Option<KeycloakAdminOptions>,
 }
 
 /// Browser (BFF) login for publishers. Enabled only when all required values
@@ -97,6 +105,9 @@ pub struct Settings {
     pub bff: Option<BffOptions>,
     /// Background JWKS refresh and cache settings.
     pub jwks: JwksOptions,
+    pub jwks_cache: JwksCacheMode,
+    /// Consumer OAuth2 support, when configured.
+    pub oauth: Option<OAuthOptions>,
     /// Make `/readyz` return 503 while a configured JWKS has no keys.
     pub require_jwks: bool,
     /// Full reconcile period. Watch events trigger immediate reconciles too.
@@ -105,6 +116,7 @@ pub struct Settings {
 
 impl Settings {
     pub fn from_env() -> anyhow::Result<Self> {
+        let (jwks, jwks_cache) = jwks_from_env()?;
         Ok(Self {
             namespace: env_or("PINGOWAY_NAMESPACE", "default"),
             http_addr: env_parse("PINGOWAY_HTTP_ADDR", "0.0.0.0:8080")?,
@@ -118,7 +130,9 @@ impl Settings {
                 .filter(|token| !token.is_empty()),
             oidc: oidc_from_env()?,
             bff: bff_from_env()?,
-            jwks: jwks_from_env()?,
+            jwks,
+            jwks_cache,
+            oauth: oauth_from_env()?,
             require_jwks: env_or("PINGOWAY_REQUIRE_JWKS", "false") == "true",
             reconcile_interval: Duration::from_secs(
                 std::env::var("PINGOWAY_RECONCILE_SECS")
@@ -240,7 +254,7 @@ fn bff_from_env() -> anyhow::Result<Option<BffOptions>> {
     }))
 }
 
-fn jwks_from_env() -> anyhow::Result<JwksOptions> {
+fn jwks_from_env() -> anyhow::Result<(JwksOptions, JwksCacheMode)> {
     let refresh: u64 = env_parse("PINGOWAY_JWKS_REFRESH_SECS", "300")?;
     let retry: u64 = env_parse("PINGOWAY_JWKS_RETRY_MAX_SECS", "60")?;
     let timeout: u64 = env_parse("PINGOWAY_JWKS_TIMEOUT_SECS", "5")?;
@@ -260,12 +274,72 @@ fn jwks_from_env() -> anyhow::Result<JwksOptions> {
         other => anyhow::bail!("PINGOWAY_JWKS_CACHE must be `configmap` or `none`, got {other:?}"),
     };
 
-    Ok(JwksOptions {
+    let options = JwksOptions {
         refresh: Duration::from_secs(refresh),
         retry_max: Duration::from_secs(retry),
         timeout: Duration::from_secs(timeout),
-        cache,
-    })
+    };
+    Ok((options, cache))
+}
+
+fn oauth_from_env() -> anyhow::Result<Option<OAuthOptions>> {
+    let oauth_issuer = non_empty_var("PINGOWAY_OAUTH_ISSUER");
+    let oauth_jwks =
+        non_empty_var("PINGOWAY_OAUTH_JWKS").or_else(|| non_empty_var("PINGOWAY_OAUTH_JWKS_FILE"));
+    let audience = non_empty_var("PINGOWAY_OAUTH_AUDIENCE");
+    let admin_url = non_empty_var("PINGOWAY_KEYCLOAK_URL");
+    let admin_client = non_empty_var("PINGOWAY_KEYCLOAK_CLIENT_ID");
+    let admin_secret = non_empty_var("PINGOWAY_KEYCLOAK_CLIENT_SECRET");
+
+    let configured = oauth_issuer.is_some()
+        || oauth_jwks.is_some()
+        || audience.is_some()
+        || admin_url.is_some()
+        || admin_client.is_some()
+        || admin_secret.is_some();
+    if !configured {
+        return Ok(None);
+    }
+
+    let issuer = oauth_issuer
+        .or_else(|| non_empty_var("PINGOWAY_OIDC_ISSUER"))
+        .ok_or_else(|| {
+            anyhow::anyhow!("OAuth2 requires PINGOWAY_OAUTH_ISSUER or PINGOWAY_OIDC_ISSUER")
+        })?;
+    let jwks = oauth_jwks
+        .or_else(|| non_empty_var("PINGOWAY_OIDC_JWKS"))
+        .or_else(|| non_empty_var("PINGOWAY_OIDC_JWKS_FILE"))
+        .ok_or_else(|| {
+            anyhow::anyhow!("OAuth2 requires PINGOWAY_OAUTH_JWKS or PINGOWAY_OIDC_JWKS")
+        })?;
+    let audience = audience.unwrap_or_else(|| "pingoway-api".to_string());
+    let client_scope = env_or("PINGOWAY_OAUTH_CLIENT_SCOPE", &audience);
+    let token_endpoint = format!(
+        "{}/protocol/openid-connect/token",
+        issuer.trim_end_matches('/')
+    );
+
+    let admin = match (admin_url, admin_client, admin_secret) {
+        (None, None, None) => None,
+        (Some(url), Some(client_id), Some(client_secret)) => Some(KeycloakAdminOptions {
+            url: url.trim_end_matches('/').to_string(),
+            realm: env_or("PINGOWAY_KEYCLOAK_REALM", "pingoway"),
+            client_id,
+            client_secret,
+        }),
+        _ => anyhow::bail!(
+            "Keycloak provisioning requires PINGOWAY_KEYCLOAK_URL, PINGOWAY_KEYCLOAK_CLIENT_ID and PINGOWAY_KEYCLOAK_CLIENT_SECRET together"
+        ),
+    };
+
+    Ok(Some(OAuthOptions {
+        issuer,
+        jwks,
+        audience,
+        client_scope,
+        token_endpoint,
+        admin,
+    }))
 }
 
 fn env_or(key: &str, default: &str) -> String {

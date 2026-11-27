@@ -16,6 +16,7 @@ import {
   type ConsumerDetail,
   type ConsumerSummary,
   type CreatedKey,
+  type CreatedOAuthClient,
   type GatewayDetail,
   type GatewaySummary,
   type Identity,
@@ -961,6 +962,7 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
   const [ownerSub, setOwnerSub] = useState("");
   const [description, setDescription] = useState("");
   const [created, setCreated] = useState<CreatedKey | null>(null);
+  const [oauthCreated, setOauthCreated] = useState<CreatedOAuthClient | null>(null);
   const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
   const [busy, setBusy] = useState(false);
 
@@ -992,6 +994,7 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
   }, []);
 
   useEffect(() => {
+    setOauthCreated(null);
     void loadDetail(selected);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected]);
@@ -1103,6 +1106,46 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
       await api.revokeConsumerKey(NAMESPACE, selected, id);
       setCreated(null);
       setNotice({ kind: "ok", text: `Key ${id} revoked.` });
+      await loadDetail(selected);
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createOAuth() {
+    if (!selected) return;
+    setBusy(true);
+    try {
+      const client = await api.createOAuthClient(NAMESPACE, selected);
+      setOauthCreated(client);
+      setNotice({
+        kind: "ok",
+        text: "OAuth2 client created. Copy the secret now — it is shown once.",
+      });
+      await loadDetail(selected);
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeOAuth() {
+    if (!selected) return;
+    if (
+      !window.confirm(
+        `Delete the OAuth2 client for ${selected}? Tokens issued to it stop working after the next snapshot.`,
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.deleteOAuthClient(NAMESPACE, selected);
+      setOauthCreated(null);
+      setNotice({ kind: "ok", text: "OAuth2 client deleted." });
       await loadDetail(selected);
     } catch (err) {
       setNotice({ kind: "error", text: describeError(err) });
@@ -1231,6 +1274,88 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
                   </li>
                 ))}
               </ul>
+            )}
+
+            <h3>OAuth2 client</h3>
+            {!detail.oauth ? (
+              <p className="muted small">
+                OAuth2 is not configured on this control plane.
+              </p>
+            ) : detail.oauth.clientId ? (
+              <>
+                <ul className="access-list">
+                  <li>
+                    client id: <code>{detail.oauth.clientId}</code>
+                  </li>
+                  <li>
+                    audience: <code>{detail.oauth.audience}</code>
+                  </li>
+                  <li>
+                    token endpoint: <code>{detail.oauth.tokenEndpoint}</code>
+                  </li>
+                </ul>
+                <code className="key-value">
+                  {`curl -s -X POST ${detail.oauth.tokenEndpoint} \
+  -d grant_type=client_credentials \
+  -d client_id=${detail.oauth.clientId} \
+  -d client_secret=$CLIENT_SECRET \
+  -d audience=${detail.oauth.audience}`}
+                </code>
+                <div className="actions">
+                  <button
+                    className="danger"
+                    onClick={removeOAuth}
+                    disabled={busy || !canPublish}
+                  >
+                    Delete OAuth2 client
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="muted small">
+                  Issue a Keycloak client for machine-to-machine access.
+                  {!detail.oauth.provisioning &&
+                    " Keycloak provisioning is not configured on this control plane."}
+                </p>
+                <div className="actions">
+                  <button
+                    onClick={createOAuth}
+                    disabled={
+                      busy || !canPublish || !detail.oauth.provisioning
+                    }
+                  >
+                    Create OAuth2 client
+                  </button>
+                </div>
+              </>
+            )}
+
+            {oauthCreated && (
+              <div className="notice ok">
+                <div>
+                  <strong>
+                    Copy the client secret now — it is not shown again.
+                  </strong>
+                </div>
+                <code className="key-value">
+                  {`client_id=${oauthCreated.clientId}\nclient_secret=${oauthCreated.clientSecret}`}
+                </code>
+                <div className="actions">
+                  <button
+                    onClick={() =>
+                      void navigator.clipboard.writeText(
+                        `client_id=${oauthCreated.clientId}\nclient_secret=${oauthCreated.clientSecret}`,
+                      )
+                    }
+                  >
+                    Copy
+                  </button>
+                  <button className="link" onClick={() => setOauthCreated(null)}>
+                    Dismiss
+                  </button>
+                </div>
+              </div>
             )}
 
             <h3>Credentials</h3>

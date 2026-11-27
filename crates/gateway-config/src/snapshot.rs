@@ -6,7 +6,7 @@ use crate::spec::LbAlgorithm;
 
 /// Bumped whenever the compiled contract changes shape. A data plane refuses
 /// snapshots it does not understand instead of guessing.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// The immutable artifact distributed to data planes.
 ///
@@ -29,6 +29,9 @@ pub struct CompiledSnapshot {
     /// Hashed consumer API keys. Plaintext never enters a snapshot.
     #[serde(default)]
     pub credentials: Vec<CompiledCredential>,
+    /// OAuth2 provider and client-to-consumer mapping, when configured.
+    #[serde(default)]
+    pub oauth: Option<CompiledOAuth>,
 }
 
 impl CompiledSnapshot {
@@ -44,6 +47,7 @@ impl CompiledSnapshot {
             upstreams: BTreeMap::new(),
             policies: BTreeMap::new(),
             credentials: Vec::new(),
+            oauth: None,
         }
     }
 
@@ -133,4 +137,25 @@ impl CompiledSnapshot {
             .iter()
             .find(|credential| credential.prefix == prefix)
     }
+}
+
+/// OAuth2 machine-to-machine settings for this gateway.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompiledOAuth {
+    /// Expected `iss` claim.
+    pub issuer: String,
+    /// JWKS URL reachable from data planes.
+    pub jwks: String,
+    /// Accepted `aud` values.
+    pub audiences: Vec<String>,
+    /// Keycloak clients mapped to consumers, sorted by client id.
+    pub clients: Vec<CompiledOAuthClient>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompiledOAuthClient {
+    pub client_id: String,
+    pub consumer: String,
 }

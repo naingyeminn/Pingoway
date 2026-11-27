@@ -6,8 +6,12 @@ use tokio::sync::{watch, Notify};
 
 use crate::auth::Authenticator;
 use crate::bff::Bff;
-use crate::config::{JwksCacheMode, JwksOptions, Settings};
-use crate::jwks::{CacheBackend, JwksCache};
+use gateway_config::{CompiledOAuth, CompiledOAuthClient};
+use gateway_jwks::{JwksCache, JwksOptions, JwksStore};
+
+use crate::config::{JwksCacheMode, Settings};
+use crate::jwks::ConfigMapStore;
+use crate::oauth::KeycloakAdmin;
 
 /// In-memory view of the last snapshot published per gateway.
 ///
@@ -49,6 +53,8 @@ pub struct AppState {
     pub authenticator: Arc<Authenticator>,
     /// Browser login, when configured.
     pub bff: Option<Arc<Bff>>,
+    /// Keycloak Admin API access for consumer OAuth2 clients.
+    pub keycloak: Option<Arc<KeycloakAdmin>>,
     pub registry: Arc<SnapshotRegistry>,
     /// Wakes the reconcile loop immediately after a publish or rollback.
     pub notify: Arc<Notify>,
@@ -59,17 +65,20 @@ async fn jwks_cache(
     namespace: &str,
     location: &str,
     options: &JwksOptions,
+    mode: JwksCacheMode,
     caches: &mut HashMap<String, Arc<JwksCache>>,
 ) -> Arc<JwksCache> {
     if let Some(cache) = caches.get(location) {
         return cache.clone();
     }
 
-    let backend = match options.cache {
-        JwksCacheMode::ConfigMap => CacheBackend::config_map(kube.clone(), namespace, location),
-        JwksCacheMode::None => CacheBackend::None,
+    let store: Arc<dyn JwksStore> = match mode {
+        JwksCacheMode::ConfigMap => {
+            Arc::new(ConfigMapStore::new(kube.clone(), namespace, location))
+        }
+        JwksCacheMode::None => Arc::new(gateway_jwks::NoStore),
     };
-    let cache = JwksCache::start(location.to_string(), options.clone(), backend).await;
+    let cache = JwksCache::start(location.to_string(), options.clone(), store).await;
     caches.insert(location.to_string(), cache.clone());
     cache
 }
@@ -85,6 +94,7 @@ impl AppState {
                     &settings.namespace,
                     &options.jwks,
                     &settings.jwks,
+                    settings.jwks_cache,
                     &mut caches,
                 )
                 .await,
@@ -98,6 +108,7 @@ impl AppState {
                     &settings.namespace,
                     &options.jwks,
                     &settings.jwks,
+                    settings.jwks_cache,
                     &mut caches,
                 )
                 .await,
@@ -110,12 +121,17 @@ impl AppState {
             (Some(options), Some(jwks)) => Some(Arc::new(Bff::from_options(options.clone(), jwks))),
             _ => None,
         };
+        let keycloak = match settings.oauth.as_ref() {
+            Some(options) => KeycloakAdmin::new(options.clone())?.map(Arc::new),
+            None => None,
+        };
 
         Ok(Self {
             kube,
             settings: Arc::new(settings),
             authenticator,
             bff,
+            keycloak,
             registry: Arc::new(SnapshotRegistry::default()),
             notify: Arc::new(Notify::new()),
         })
@@ -127,6 +143,49 @@ impl AppState {
 
     pub fn revision_api(&self) -> kube::Api<crate::crd::ConfigRevision> {
         kube::Api::namespaced(self.kube.clone(), &self.settings.namespace)
+    }
+
+    pub fn consumer_api(&self) -> kube::Api<crate::crd::Consumer> {
+        kube::Api::namespaced(self.kube.clone(), &self.settings.namespace)
+    }
+
+    /// OAuth2 provider settings plus the consumers that have a Keycloak client.
+    pub async fn oauth_provider(&self) -> Option<CompiledOAuth> {
+        let options = self.settings.oauth.as_ref()?;
+
+        let clients = match self
+            .consumer_api()
+            .list(&kube::api::ListParams::default())
+            .await
+        {
+            Ok(consumers) => consumers
+                .items
+                .iter()
+                .filter_map(|consumer| {
+                    let client_id = consumer.spec.oauth_client_id.trim();
+                    let name = consumer.metadata.name.clone()?;
+                    if client_id.is_empty() {
+                        None
+                    } else {
+                        Some(CompiledOAuthClient {
+                            client_id: client_id.to_string(),
+                            consumer: name,
+                        })
+                    }
+                })
+                .collect(),
+            Err(err) => {
+                tracing::warn!(error = %err, "could not list consumers for OAuth mapping");
+                Vec::new()
+            }
+        };
+
+        Some(CompiledOAuth {
+            issuer: options.issuer.clone(),
+            jwks: options.jwks.clone(),
+            audiences: vec![options.audience.clone()],
+            clients,
+        })
     }
 
     pub fn trigger_reconcile(&self) {

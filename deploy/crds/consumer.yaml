@@ -45,3 +45,6 @@ spec:
                 description:
                   type: string
                   maxLength: 1024
+                oauthClientId:
+                  type: string
+                  maxLength: 128

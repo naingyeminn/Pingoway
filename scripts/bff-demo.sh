@@ -12,6 +12,9 @@ CLUSTER="${CLUSTER:-pingoway}"
 NS="${NS:-pingoway}"
 REALM="${REALM:-pingoway}"
 CLIENT="${CLIENT:-pingoway-publishers}"
+ADMIN_CLIENT="${ADMIN_CLIENT:-pingoway-control-plane}"
+OAUTH_AUDIENCE="${OAUTH_AUDIENCE:-pingoway-api}"
+OAUTH_CLIENT_SCOPE="${OAUTH_CLIENT_SCOPE:-$OAUTH_AUDIENCE}"
 PORTAL_URL="${PORTAL_URL:-http://127.0.0.1:15173}"
 KEYCLOAK_PUBLIC="${KEYCLOAK_PUBLIC:-http://keycloak.127.0.0.1.nip.io:18081}"
 KEYCLOAK_INTERNAL="${KEYCLOAK_INTERNAL:-http://keycloak.pingoway.svc.cluster.local:8080}"
@@ -73,6 +76,75 @@ if ! kc get "clients/${client_id}/protocol-mappers/models" -r "$REALM" 2>/dev/nu
     -s 'config."userinfo.token.claim"=true' >/dev/null
 fi
 
+echo "==> OAuth admin client ${ADMIN_CLIENT}"
+admin_secret="$(openssl rand -hex 32)"
+admin_id="$(kc get clients -r "$REALM" -q clientId="$ADMIN_CLIENT" --fields id --format csv --noquotes | tail -1 | tr -d '\r')"
+if [ -z "$admin_id" ]; then
+  kc create clients -r "$REALM" \
+    -s clientId="$ADMIN_CLIENT" \
+    -s enabled=true \
+    -s publicClient=false \
+    -s serviceAccountsEnabled=true \
+    -s standardFlowEnabled=false \
+    -s directAccessGrantsEnabled=false \
+    -s "secret=${admin_secret}" >/dev/null
+else
+  kc update "clients/${admin_id}" -r "$REALM" \
+    -s enabled=true \
+    -s publicClient=false \
+    -s serviceAccountsEnabled=true \
+    -s standardFlowEnabled=false \
+    -s directAccessGrantsEnabled=false \
+    -s "secret=${admin_secret}" >/dev/null
+fi
+admin_id="$(kc get clients -r "$REALM" -q clientId="$ADMIN_CLIENT" --fields id --format csv --noquotes | tail -1 | tr -d '\r')"
+admin_user="service-account-${ADMIN_CLIENT}"
+for role in manage-clients view-clients; do
+  kc add-roles -r "$REALM" --uusername "$admin_user" --cclientid realm-management --rolename "$role" >/dev/null 2>&1 || true
+done
+# Keycloak 26.8+ requires the kc-admin-api scope for Admin API calls. Older
+# releases do not have it, so only assign it when present.
+admin_scope_id="$(kc get client-scopes -r "$REALM" --fields id,name --format csv --noquotes 2>/dev/null \
+  | awk -F, '$2 == "kc-admin-api" {print $1}' | tr -d '\r' | head -1)"
+if [ -n "$admin_scope_id" ]; then
+  kc update "clients/${admin_id}/default-client-scopes/${admin_scope_id}" -r "$REALM" >/dev/null 2>&1 || true
+fi
+
+echo "==> audience client scope ${OAUTH_CLIENT_SCOPE}"
+scope_id="$(kc get client-scopes -r "$REALM" --fields id,name --format csv --noquotes 2>/dev/null \
+  | awk -F, -v name="$OAUTH_CLIENT_SCOPE" '$2 == name {print $1}' | tr -d '\r' | head -1)"
+if [ -z "$scope_id" ]; then
+  kc create client-scopes -r "$REALM" \
+    -s name="$OAUTH_CLIENT_SCOPE" \
+    -s description="Audience for Pingoway consumer access tokens" \
+    -s protocol=openid-connect \
+    -s 'attributes."include.in.token.scope"=true' \
+    -s 'attributes."display.on.consent.screen"=false' >/dev/null
+  scope_id="$(kc get client-scopes -r "$REALM" --fields id,name --format csv --noquotes 2>/dev/null \
+    | awk -F, -v name="$OAUTH_CLIENT_SCOPE" '$2 == name {print $1}' | tr -d '\r' | head -1)"
+fi
+mapper_id="$(kc get "client-scopes/${scope_id}/protocol-mappers/models" -r "$REALM" \
+  --fields id,name --format csv --noquotes 2>/dev/null \
+  | awk -F, '$2 == "pingoway-audience" {print $1}' | tr -d '\r' | head -1)"
+if [ -n "$mapper_id" ]; then
+  kc delete "client-scopes/${scope_id}/protocol-mappers/models/${mapper_id}" -r "$REALM" >/dev/null 2>&1 || true
+fi
+kubectl -n "$NS" exec -i deploy/keycloak -- "$KC" \
+  create "client-scopes/${scope_id}/protocol-mappers/models" -r "$REALM" -f - >/dev/null <<JSON
+{
+  "name": "pingoway-audience",
+  "protocol": "openid-connect",
+  "protocolMapper": "oidc-audience-mapper",
+  "consentRequired": false,
+  "config": {
+    "included.custom.audience": "${OAUTH_AUDIENCE}",
+    "access.token.claim": "true",
+    "id.token.claim": "false",
+    "introspection.token.claim": "true"
+  }
+}
+JSON
+
 echo "==> session secret and control-plane configuration"
 session_key="$(openssl rand -hex 64)"
 secure_cookie=false
@@ -81,6 +153,9 @@ allowed_origins="${PORTAL_URL},http://127.0.0.1:15173,http://localhost:15173,htt
 kubectl -n "$NS" create secret generic control-plane-bff \
   --from-literal=client-secret="$secret" \
   --from-literal=session-key="$session_key" \
+  --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+kubectl -n "$NS" create secret generic control-plane-oauth \
+  --from-literal=client-secret="$admin_secret" \
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 
 kubectl -n "$NS" patch deployment control-plane --type=strategic -p "$(cat <<JSON
@@ -97,6 +172,14 @@ kubectl -n "$NS" patch deployment control-plane --type=strategic -p "$(cat <<JSO
   {"name":"PINGOWAY_BFF_COOKIE_NAME","value":"pingoway_session"},
   {"name":"PINGOWAY_BFF_TTL_SECS","value":"28800"},
   {"name":"PINGOWAY_BFF_SECURE","value":"${secure_cookie}"},
+  {"name":"PINGOWAY_KEYCLOAK_URL","value":"${KEYCLOAK_INTERNAL}"},
+  {"name":"PINGOWAY_KEYCLOAK_REALM","value":"${REALM}"},
+  {"name":"PINGOWAY_KEYCLOAK_CLIENT_ID","value":"${ADMIN_CLIENT}"},
+  {"name":"PINGOWAY_KEYCLOAK_CLIENT_SECRET","valueFrom":{"secretKeyRef":{"name":"control-plane-oauth","key":"client-secret"}}},
+  {"name":"PINGOWAY_OAUTH_ISSUER","value":"${KEYCLOAK_PUBLIC}/realms/${REALM}"},
+  {"name":"PINGOWAY_OAUTH_JWKS","value":"${KEYCLOAK_INTERNAL}/realms/${REALM}/protocol/openid-connect/certs"},
+  {"name":"PINGOWAY_OAUTH_AUDIENCE","value":"${OAUTH_AUDIENCE}"},
+  {"name":"PINGOWAY_OAUTH_CLIENT_SCOPE","value":"${OAUTH_CLIENT_SCOPE}"},
   {"name":"PINGOWAY_OIDC_ROLES_CLAIM","value":"realm_access.roles"},
   {"name":"PINGOWAY_OIDC_NAME_CLAIM","value":"preferred_username"},
   {"name":"PINGOWAY_OIDC_ROLE_PREFIX","value":"pingoway-"}
@@ -137,6 +220,8 @@ Browser login configured.
   Sign in with Keycloak as alice / alice.
 
 The browser reaches Keycloak at ${KEYCLOAK_PUBLIC}; the control plane talks to
-${KEYCLOAK_INTERNAL} for JWKS and the code exchange.
+${KEYCLOAK_INTERNAL} for JWKS, the code exchange, and OAuth2 client provisioning.
+
+Consumer OAuth2 clients request audience ${OAUTH_AUDIENCE}.
 
 EOF

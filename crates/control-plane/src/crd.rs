@@ -110,6 +110,9 @@ pub struct ConsumerSpec {
     pub owner_email: String,
     #[serde(default)]
     pub description: String,
+    /// Keycloak client id provisioned for OAuth2 client credentials.
+    #[serde(default)]
+    pub oauth_client_id: String,
 }
 
 /// Label keys for credentials stored in Secrets.

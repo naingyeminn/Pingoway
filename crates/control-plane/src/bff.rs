@@ -27,8 +27,8 @@ use sha2::{Digest, Sha256};
 use crate::auth::{claim_path, constant_time_eq, parse_role, Role, Via};
 use crate::config::BffOptions;
 use crate::error::ApiError;
-use crate::jwks::{JwksCache, JwksStatus};
 use crate::state::AppState;
+use gateway_jwks::{JwksCache, JwksStatus};
 
 const STATE_COOKIE: &str = "pingoway_oauth";
 

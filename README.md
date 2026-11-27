@@ -344,6 +344,8 @@ token is configured.
 | DELETE | `/v1/namespaces/{ns}/consumers/{consumer}` | delete a consumer and its keys (`?force=true` skips the reference check) |
 | POST | `/v1/namespaces/{ns}/consumers/{consumer}/keys` | issue a key (shown once) |
 | DELETE | `/v1/namespaces/{ns}/consumers/{consumer}/keys/{id}` | revoke a key |
+| POST | `/v1/namespaces/{ns}/consumers/{consumer}/oauth-client` | provision a Keycloak client (secret shown once) |
+| DELETE | `/v1/namespaces/{ns}/consumers/{consumer}/oauth-client` | delete the Keycloak client and revoke its tokens |
 
 Validation failures return `422` with every problem at once:
 
@@ -451,6 +453,68 @@ stays visible in config history, and that consumer simply stops authenticating.
 
 Reasons: `missing_key`, `malformed_key`, `unknown_key`,
 `consumer_not_allowed`, `invalid_key`.
+
+### OAuth2 client credentials
+
+Consumers can also authenticate machine-to-machine with Keycloak tokens.
+Provisioning is done from the control plane:
+
+```bash
+curl -sS -X POST \
+  -H "authorization: Bearer $TOKEN" \
+  https://portal.pingoway.test/v1/namespaces/pingoway/consumers/acme/oauth-client
+```
+
+The response contains `clientId` and `clientSecret` once. Keycloak creates a
+confidential client with service accounts enabled and an audience mapper for
+`PINGOWAY_OAUTH_AUDIENCE` (default `pingoway-api`). The client id is stored on
+the `Consumer`; the secret stays in Keycloak.
+
+```bash
+./scripts/oauth-demo.sh   # enables oauth2 for demo, provisions a client, calls the API
+
+TOKEN=$(curl -s -X POST \
+  https://keycloak.pingoway.test/realms/pingoway/protocol/openid-connect/token \
+  -d grant_type=client_credentials \
+  -d client_id=pingoway-consumer-acme \
+  -d client_secret="$CLIENT_SECRET" \
+  -d audience=pingoway-api | jq -r .access_token)
+
+curl -H "authorization: Bearer $TOKEN" https://api.pingoway.test/
+```
+
+A route opts in per consumer:
+
+```json
+{
+  "id": "partner-auth",
+  "kind": "consumer_auth",
+  "config": {
+    "methods": ["api_key", "oauth2"],
+    "consumers": ["acme"],
+    "scopes": ["read"]
+  }
+}
+```
+
+The data plane validates the JWT against a shared JWKS cache (same refresh and
+offline behaviour as publisher OIDC), maps `azp` to the consumer, and enforces
+`scopes`. `api_key` and `oauth2` may be enabled together or separately.
+
+Provisioning requires a Keycloak admin client. `scripts/bff-demo.sh` creates
+`pingoway-control-plane` with `manage-clients` on the `realm-management` client,
+assigns the `kc-admin-api` client scope (required by Keycloak 26.8+), and creates
+the `pingoway-api` audience scope. It then sets:
+
+| Variable | Meaning |
+| --- | --- |
+| `PINGOWAY_KEYCLOAK_URL` | in-cluster Keycloak base URL |
+| `PINGOWAY_KEYCLOAK_REALM` | realm, default `pingoway` |
+| `PINGOWAY_KEYCLOAK_CLIENT_ID` / `_SECRET` | admin service account |
+| `PINGOWAY_OAUTH_ISSUER` | public issuer for consumer tokens |
+| `PINGOWAY_OAUTH_JWKS` | JWKS URL reachable from data planes |
+| `PINGOWAY_OAUTH_AUDIENCE` | accepted audience, default `pingoway-api` |
+| `PINGOWAY_OAUTH_CLIENT_SCOPE` | Keycloak client scope that adds the audience, default same as audience |
 
 The legacy `api_key` policy (inline plaintext keys) remains for
 compatibility and is deprecated.
@@ -634,8 +698,9 @@ Prometheus's job.
 
 ```bash
 cargo test -p gateway-config   # compiler: validation, ordering, hashing
-cargo test -p data-plane       # routing, path rewrite, limiter, disk restore
-cargo test -p control-plane    # settings, token compare, summaries
+cargo test -p gateway-jwks     # cache refresh, persistence, backoff
+cargo test -p data-plane       # routing, path rewrite, limiter, disk restore, OAuth2
+cargo test -p control-plane    # settings, token compare, summaries, Keycloak client
 ```
 
 The compiler tests are the important ones: they pin down ordering and hash
@@ -685,7 +750,7 @@ This is a working vertical slice, not a hardened deployment.
 ## Roadmap
 
 1. Consumer self-service login and console (publisher-managed consumers, hashed
-   API keys, rotation/revocation are done), plus OAuth2 client credentials.
+   API keys, OAuth2 client credentials and rotation/revocation are done).
 2. mTLS on the distribution stream and per-pod identity.
 3. Path trie, wildcard hosts, header/query matchers, path parameters.
 4. OpenAPI import that generates routes and policies.

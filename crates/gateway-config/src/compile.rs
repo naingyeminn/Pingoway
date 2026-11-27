@@ -2,12 +2,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::error::ValidationError;
 use crate::snapshot::{
-    CompiledCredential, CompiledPolicy, CompiledRoute, CompiledSnapshot, CompiledUpstream,
-    Endpoint, SCHEMA_VERSION,
+    CompiledCredential, CompiledOAuth, CompiledPolicy, CompiledRoute, CompiledSnapshot,
+    CompiledUpstream, Endpoint, SCHEMA_VERSION,
 };
-use crate::spec::{
-    EndpointSpec, LbAlgorithm, PolicyKind, PolicySpec, RouteSpec, SpecBundle,
-};
+use crate::spec::{EndpointSpec, LbAlgorithm, PolicyKind, PolicySpec, RouteSpec, SpecBundle};
 
 const ALLOWED_METHODS: &[&str] = &[
     "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT",
@@ -38,11 +36,59 @@ pub fn compile_with_credentials(
     generated_at: &str,
     credentials: &[CompiledCredential],
 ) -> Result<CompiledSnapshot, Vec<ValidationError>> {
+    compile_with_auth(bundle, gateway, sequence, generated_at, credentials, None)
+}
+
+/// Like [`compile_with_credentials`], but also embeds the OAuth2 provider and
+/// client mapping. `oauth2` policies are rejected when no provider is supplied,
+/// so a published route can never be unable to authenticate.
+pub fn compile_with_auth(
+    bundle: &SpecBundle,
+    gateway: &str,
+    sequence: u64,
+    generated_at: &str,
+    credentials: &[CompiledCredential],
+    oauth: Option<CompiledOAuth>,
+) -> Result<CompiledSnapshot, Vec<ValidationError>> {
     let mut errors = Vec::new();
 
     let upstreams = compile_upstreams(bundle, &mut errors);
-    let policies = compile_policies(bundle, &mut errors);
+    let policies = compile_policies(bundle, oauth.is_some(), &mut errors);
     let routes = compile_routes(bundle, &upstreams, &policies, &mut errors);
+
+    if let Some(oauth) = oauth.as_ref() {
+        if oauth.issuer.trim().is_empty() {
+            errors.push(ValidationError::new("oauth.issuer", "issuer is required"));
+        }
+        if oauth.jwks.trim().is_empty() {
+            errors.push(ValidationError::new(
+                "oauth.jwks",
+                "JWKS location is required",
+            ));
+        }
+        if oauth.audiences.is_empty() {
+            errors.push(ValidationError::new(
+                "oauth.audiences",
+                "at least one audience is required",
+            ));
+        }
+        for (i, client) in oauth.clients.iter().enumerate() {
+            if client.client_id.trim().is_empty() || client.consumer.trim().is_empty() {
+                errors.push(ValidationError::new(
+                    format!("oauth.clients[{i}]"),
+                    "client id and consumer are required",
+                ));
+            }
+        }
+    }
+
+    let oauth = oauth.map(|mut oauth| {
+        oauth.clients.sort_by(|a, b| a.client_id.cmp(&b.client_id));
+        oauth.clients.dedup_by(|a, b| a.client_id == b.client_id);
+        oauth.audiences.sort();
+        oauth.audiences.dedup();
+        oauth
+    });
 
     if !errors.is_empty() {
         return Err(errors);
@@ -66,6 +112,7 @@ pub fn compile_with_credentials(
         upstreams,
         policies,
         credentials,
+        oauth,
     }
     .seal())
 }
@@ -98,7 +145,9 @@ fn compile_upstreams(
             .endpoints
             .iter()
             .enumerate()
-            .map(|(j, endpoint)| validate_endpoint(&format!("{path}.endpoints[{j}]"), endpoint, errors))
+            .map(|(j, endpoint)| {
+                validate_endpoint(&format!("{path}.endpoints[{j}]"), endpoint, errors)
+            })
             .collect();
 
         out.insert(
@@ -154,6 +203,7 @@ fn validate_endpoint(
 
 fn compile_policies(
     bundle: &SpecBundle,
+    oauth_configured: bool,
     errors: &mut Vec<ValidationError>,
 ) -> BTreeMap<String, CompiledPolicy> {
     let mut out = BTreeMap::new();
@@ -169,7 +219,7 @@ fn compile_policies(
             ));
         }
 
-        validate_policy_config(&path, policy, errors);
+        validate_policy_config(&path, policy, oauth_configured, errors);
 
         out.insert(
             policy.id.clone(),
@@ -184,7 +234,12 @@ fn compile_policies(
     out
 }
 
-fn validate_policy_config(path: &str, policy: &PolicySpec, errors: &mut Vec<ValidationError>) {
+fn validate_policy_config(
+    path: &str,
+    policy: &PolicySpec,
+    oauth_configured: bool,
+    errors: &mut Vec<ValidationError>,
+) {
     let config_path = format!("{path}.config");
     match policy.kind {
         PolicyKind::ApiKey => {
@@ -214,16 +269,39 @@ fn validate_policy_config(path: &str, policy: &PolicySpec, errors: &mut Vec<Vali
                     ));
                 }
             }
+            let mut uses_oauth2 = false;
             if let Some(methods) = policy.config.get("methods") {
                 let valid = methods.as_array().is_some_and(|items| {
-                    items.iter().filter_map(|item| item.as_str()).all(|method| {
-                        matches!(method, "api_key" | "oauth2")
-                    })
+                    !items.is_empty()
+                        && items
+                            .iter()
+                            .filter_map(|item| item.as_str())
+                            .all(|method| matches!(method, "api_key" | "oauth2"))
                 });
                 if !valid {
                     errors.push(ValidationError::new(
                         format!("{config_path}.methods"),
-                        "`methods` may contain `api_key` and/or `oauth2`",
+                        "`methods` must contain `api_key` and/or `oauth2`",
+                    ));
+                }
+                uses_oauth2 = methods
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|item| item.as_str() == Some("oauth2")));
+            }
+            if uses_oauth2 && !oauth_configured {
+                errors.push(ValidationError::new(
+                    format!("{config_path}.methods"),
+                    "`oauth2` requires OAuth provider configuration on the control plane",
+                ));
+            }
+            if let Some(scopes) = policy.config.get("scopes") {
+                let valid = scopes
+                    .as_array()
+                    .is_some_and(|items| items.iter().all(|item| item.is_string()));
+                if !valid {
+                    errors.push(ValidationError::new(
+                        format!("{config_path}.scopes"),
+                        "`scopes` must be an array of strings",
                     ));
                 }
             }
@@ -383,10 +461,7 @@ fn compile_routes(
 
 fn check_id(path: &str, id: &str, errors: &mut Vec<ValidationError>) {
     if id.trim().is_empty() {
-        errors.push(ValidationError::new(
-            format!("{path}.id"),
-            "id is required",
-        ));
+        errors.push(ValidationError::new(format!("{path}.id"), "id is required"));
     } else if !id
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
@@ -506,6 +581,7 @@ pub fn describe_algorithm(algorithm: LbAlgorithm) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::snapshot::CompiledOAuthClient;
     use crate::spec::UpstreamSpec;
     use serde_json::json;
 
@@ -546,8 +622,13 @@ mod tests {
 
     #[test]
     fn compiles_a_minimal_bundle() {
-        let snapshot = compile(&bundle(vec![route("r1", Some("api.example.com"), "/v1")]), "edge", 1, "now")
-            .expect("valid bundle");
+        let snapshot = compile(
+            &bundle(vec![route("r1", Some("api.example.com"), "/v1")]),
+            "edge",
+            1,
+            "now",
+        )
+        .expect("valid bundle");
 
         assert_eq!(snapshot.schema_version, SCHEMA_VERSION);
         assert_eq!(snapshot.routes.len(), 1);
@@ -576,7 +657,10 @@ mod tests {
 
     #[test]
     fn rejects_colliding_routes_but_allows_disjoint_methods() {
-        let mut colliding = bundle(vec![route("a", Some("x.test"), "/v1"), route("b", Some("x.test"), "/v1/")]);
+        let mut colliding = bundle(vec![
+            route("a", Some("x.test"), "/v1"),
+            route("b", Some("x.test"), "/v1/"),
+        ]);
         let errors = compile(&colliding, "edge", 1, "now").unwrap_err();
         assert!(errors.iter().any(|e| e.path.starts_with("routes[1]")));
 
@@ -669,12 +753,92 @@ mod tests {
     #[test]
     fn weighted_pick_covers_every_endpoint() {
         let endpoints = vec![
-            Endpoint { host: "a".into(), port: 80, weight: 1 },
-            Endpoint { host: "b".into(), port: 80, weight: 2 },
+            Endpoint {
+                host: "a".into(),
+                port: 80,
+                weight: 1,
+            },
+            Endpoint {
+                host: "b".into(),
+                port: 80,
+                weight: 2,
+            },
         ];
         let picks: Vec<_> = (0..3)
             .map(|i| pick_endpoint(&endpoints, i).unwrap().host.as_str())
             .collect();
         assert_eq!(picks, ["a", "b", "b"]);
+    }
+    #[test]
+    fn oauth2_policies_require_a_provider() {
+        let mut b = bundle(vec![route("r1", None, "/")]);
+        b.policies.push(PolicySpec {
+            id: "auth".into(),
+            kind: PolicyKind::ConsumerAuth,
+            config: json!({ "methods": ["oauth2"], "consumers": ["acme"] }),
+        });
+        b.routes[0].policies = vec!["auth".into()];
+
+        let errors = compile(&b, "edge", 1, "now").unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.path == "policies[0].config.methods"));
+    }
+
+    #[test]
+    fn embeds_and_normalizes_oauth_provider() {
+        let mut b = bundle(vec![route("r1", None, "/")]);
+        b.policies.push(PolicySpec {
+            id: "auth".into(),
+            kind: PolicyKind::ConsumerAuth,
+            config: json!({
+                "methods": ["oauth2"],
+                "consumers": ["acme"],
+                "scopes": ["read"]
+            }),
+        });
+        b.routes[0].policies = vec!["auth".into()];
+
+        let oauth = CompiledOAuth {
+            issuer: "https://issuer.test".into(),
+            jwks: "https://issuer.test/certs".into(),
+            audiences: vec!["b".into(), "a".into(), "a".into()],
+            clients: vec![
+                CompiledOAuthClient {
+                    client_id: "z-client".into(),
+                    consumer: "zeta".into(),
+                },
+                CompiledOAuthClient {
+                    client_id: "a-client".into(),
+                    consumer: "acme".into(),
+                },
+            ],
+        };
+
+        let snapshot = compile_with_auth(&b, "edge", 1, "now", &[], Some(oauth)).unwrap();
+        let embedded = snapshot.oauth.clone().expect("oauth provider");
+        assert_eq!(embedded.audiences, ["a", "b"]);
+        assert_eq!(embedded.clients[0].client_id, "a-client");
+        assert_eq!(embedded.clients[1].client_id, "z-client");
+        assert!(snapshot.verify());
+    }
+
+    #[test]
+    fn validates_oauth_scopes() {
+        let mut b = bundle(vec![route("r1", None, "/")]);
+        b.policies.push(PolicySpec {
+            id: "auth".into(),
+            kind: PolicyKind::ConsumerAuth,
+            config: json!({ "methods": ["oauth2"], "scopes": "read" }),
+        });
+        b.routes[0].policies = vec!["auth".into()];
+        let oauth = CompiledOAuth {
+            issuer: "https://issuer.test".into(),
+            jwks: "https://issuer.test/certs".into(),
+            audiences: vec!["api".into()],
+            clients: vec![],
+        };
+        let errors = compile_with_auth(&b, "edge", 1, "now", &[], Some(oauth)).unwrap_err();
+        assert!(errors.iter().any(|e| e.path == "policies[0].config.scopes"));
     }
 }

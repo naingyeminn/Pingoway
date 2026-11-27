@@ -21,6 +21,7 @@ export interface ConsumerSummary {
   ownerSub?: string;
   ownerEmail?: string;
   description?: string;
+  oauthClientId?: string;
   createdAt?: string;
 }
 
@@ -32,10 +33,28 @@ export interface CredentialInfo {
   createdAt?: string;
 }
 
+export interface OAuthInfo {
+  issuer: string;
+  audience: string;
+  tokenEndpoint: string;
+  clientId: string;
+  provisioning: boolean;
+}
+
+export interface CreatedOAuthClient {
+  clientId: string;
+  clientSecret: string;
+  issuer: string;
+  audience: string;
+  tokenEndpoint: string;
+  note?: string;
+}
+
 export interface ConsumerDetail {
   consumer: ConsumerSummary;
   credentials: CredentialInfo[];
   access: ConsumerAccess[];
+  oauth?: OAuthInfo | null;
 }
 
 export interface ConsumerAccess {

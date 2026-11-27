@@ -13,8 +13,8 @@ use serde_json::Value;
 
 use crate::config::{OidcOptions, Settings};
 use crate::error::ApiError;
-use crate::jwks::{JwksCache, JwksStatus};
 use crate::state::AppState;
+use gateway_jwks::{JwksCache, JwksStatus};
 
 /// Ordered capabilities. A principal may hold several; the highest one wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

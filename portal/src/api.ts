@@ -2,6 +2,7 @@ import type {
   ConsumerDetail,
   ConsumerSummary,
   CreatedKey,
+  CreatedOAuthClient,
   GatewayDetail,
   GatewaySummary,
   Identity,
@@ -216,6 +217,20 @@ export const api = {
     return request<CreatedKey>(
       `/v1/namespaces/${enc(namespace)}/consumers/${enc(name)}/keys`,
       { method: "POST" },
+    );
+  },
+
+  createOAuthClient(namespace: string, name: string) {
+    return request<CreatedOAuthClient>(
+      `/v1/namespaces/${enc(namespace)}/consumers/${enc(name)}/oauth-client`,
+      { method: "POST" },
+    );
+  },
+
+  deleteOAuthClient(namespace: string, name: string) {
+    return request<void>(
+      `/v1/namespaces/${enc(namespace)}/consumers/${enc(name)}/oauth-client`,
+      { method: "DELETE" },
     );
   },
 
