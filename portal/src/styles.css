@@ -108,6 +108,13 @@ textarea:focus {
   background: var(--panel);
 }
 
+.brand-group {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
 .brand {
   font-weight: 700;
   letter-spacing: 0.02em;
@@ -690,6 +697,22 @@ a.link:hover {
 .developer-content h3:not(:first-child) {
   border-top: 1px solid var(--border);
   padding-top: 18px;
+}
+
+@media (max-width: 700px) {
+  .topbar {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
+  .brand-group,
+  .meta {
+    width: 100%;
+  }
+
+  .brand-group {
+    justify-content: space-between;
+  }
 }
 
 @media (max-width: 900px) {

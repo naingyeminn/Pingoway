@@ -327,6 +327,9 @@ function PublisherApp() {
           <button className="link" onClick={() => setForceToken(true)}>
             Use a token instead
           </button>
+          <a className="link" href="/developer">
+            Developer console
+          </a>
         </div>
       </div>
     );
@@ -335,14 +338,16 @@ function PublisherApp() {
   return (
     <div className="app">
       <header className="topbar">
-        <div className="brand">
-          Pingoway <span>publisher</span>
-        </div>
-        <div className="meta">
-          <span className="pill">namespace: {NAMESPACE}</span>
+        <div className="brand-group">
+          <div className="brand">
+            Pingoway <span>publisher</span>
+          </div>
           <a className="link" href="/developer">
             Developer console
           </a>
+        </div>
+        <div className="meta">
+          <span className="pill">namespace: {NAMESPACE}</span>
           {session ? (
             <>
               <span className="pill">

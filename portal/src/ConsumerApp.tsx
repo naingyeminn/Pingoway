@@ -260,18 +260,18 @@ export default function ConsumerApp() {
   return (
     <div className="app">
       <header className="topbar">
-        <div className="brand">
-          Pingoway <span>developer</span>
+        <div className="brand-group">
+          <div className="brand">
+            Pingoway <span>developer</span>
+          </div>
+          <a className="link" href="/">
+            Publisher console
+          </a>
         </div>
         <div className="meta">
           <span className="pill">
             {identity.name} · {identity.roles.join(", ") || "no roles"}
           </span>
-          {identity.roles.includes("publisher") && (
-            <a className="link" href="/">
-              Publisher console
-            </a>
-          )}
           <button className="link" onClick={signOut}>
             Sign out
           </button>
