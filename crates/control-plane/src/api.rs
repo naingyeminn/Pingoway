@@ -100,7 +100,7 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
         )
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            crate::auth::require_token,
+            crate::auth::require_consumer_token,
         ));
 
     let public = Router::new()

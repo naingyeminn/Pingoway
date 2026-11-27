@@ -340,14 +340,14 @@ function PublisherApp() {
         </div>
         <div className="meta">
           <span className="pill">namespace: {NAMESPACE}</span>
+          <a className="link" href="/developer">
+            Developer console
+          </a>
           {session ? (
             <>
               <span className="pill">
                 {session.name} · {session.roles.join(", ") || "no roles"}
               </span>
-              <a className="link" href="/developer">
-                Developer console
-              </a>
               <button
                 className="link"
                 onClick={async () => {

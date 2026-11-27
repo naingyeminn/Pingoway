@@ -355,8 +355,27 @@ fn load_tokens(path: &Path) -> anyhow::Result<Vec<TokenEntry>> {
 /// require `X-CSRF-Token`.
 pub async fn require_token(
     State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    authenticate(state, request, next, false).await
+}
+
+/// Like `require_token`, but prefers the consumer BFF session. Used by
+/// `/v1/me` so a browser signed into both consoles acts as the developer.
+pub async fn require_consumer_token(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    authenticate(state, request, next, true).await
+}
+
+async fn authenticate(
+    state: AppState,
     mut request: Request,
     next: Next,
+    prefer_consumer: bool,
 ) -> Result<Response, ApiError> {
     let provided = request
         .headers()
@@ -375,10 +394,12 @@ pub async fn require_token(
         };
     }
 
-    for bff in [state.bff.as_ref(), state.consumer_bff.as_ref()]
-        .into_iter()
-        .flatten()
-    {
+    let sessions = if prefer_consumer {
+        [state.consumer_bff.as_ref(), state.bff.as_ref()]
+    } else {
+        [state.bff.as_ref(), state.consumer_bff.as_ref()]
+    };
+    for bff in sessions.into_iter().flatten() {
         if let Some(session) = bff.session_from_headers(request.headers()) {
             if session.expired() {
                 return reject(request.uri().path());

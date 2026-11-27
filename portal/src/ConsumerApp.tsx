@@ -203,20 +203,22 @@ export default function ConsumerApp() {
     return (
       <div className="login-screen">
         <div className="login-card">
-          <h1>Pingoway Developer</h1>
+          <div className="brand">
+            Pingoway <span>developer</span>
+          </div>
           <p className="muted">
             Sign in to manage your consumer credentials and API access.
           </p>
           {loginError && <div className="notice error">{loginError}</div>}
           {authState === "bff" ? (
-            <div className="actions">
-              <a className="button" href={loginUrl("consumer")}>
+            <>
+              <a className="button primary" href={loginUrl("consumer")}>
                 Sign in with Keycloak
               </a>
               <button className="link" onClick={() => setAuthState("token")}>
                 Use a token instead
               </button>
-            </div>
+            </>
           ) : (
             <div className="stack">
               <input
@@ -247,6 +249,9 @@ export default function ConsumerApp() {
           {notice.text && (
             <div className={`notice ${notice.kind}`}>{notice.text}</div>
           )}
+          <a className="link" href="/">
+            Publisher console
+          </a>
         </div>
       </div>
     );
@@ -255,21 +260,25 @@ export default function ConsumerApp() {
   return (
     <div className="app">
       <header className="topbar">
-        <div>
-          <strong>Pingoway Developer</strong>
-          <span className="muted small"> consumer console</span>
+        <div className="brand">
+          Pingoway <span>developer</span>
         </div>
-        <div className="actions">
+        <div className="meta">
           <span className="pill">
             {identity.name} · {identity.roles.join(", ") || "no roles"}
           </span>
+          {identity.roles.includes("publisher") && (
+            <a className="link" href="/">
+              Publisher console
+            </a>
+          )}
           <button className="link" onClick={signOut}>
             Sign out
           </button>
         </div>
       </header>
 
-      <main className="layout">
+      <main className="developer-layout">
         <aside className="sidebar">
           <h2>My consumers</h2>
           <ul className="gateway-list">
@@ -300,7 +309,8 @@ export default function ConsumerApp() {
           )}
         </aside>
 
-        <section className="consumer-detail">
+        <section className="developer-detail">
+          <div className="developer-content">
           {!detail ? (
             <p className="muted">Select a consumer.</p>
           ) : (
@@ -466,6 +476,7 @@ export default function ConsumerApp() {
               )}
             </>
           )}
+          </div>
         </section>
       </main>
     </div>

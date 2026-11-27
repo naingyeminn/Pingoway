@@ -651,3 +651,58 @@ h3 {
     border-top: 1px solid var(--border);
   }
 }
+
+a.link {
+  color: var(--accent);
+  text-decoration: none;
+  padding: 4px 0;
+}
+
+a.link:hover {
+  text-decoration: underline;
+}
+
+.developer-layout {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  min-height: 0;
+}
+
+.developer-detail {
+  min-width: 0;
+  padding: 24px;
+  overflow-y: auto;
+}
+
+.developer-content {
+  max-width: 880px;
+}
+
+.developer-content h3 {
+  margin: 28px 0 10px;
+}
+
+.developer-content h3:first-child {
+  margin-top: 0;
+}
+
+.developer-content h3:not(:first-child) {
+  border-top: 1px solid var(--border);
+  padding-top: 18px;
+}
+
+@media (max-width: 900px) {
+  .developer-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .developer-layout .sidebar {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .developer-detail {
+    padding: 18px;
+  }
+}
