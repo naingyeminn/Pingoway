@@ -201,6 +201,7 @@ async fn status(State(state): State<AppState>, auth: Auth) -> Result<Json<Value>
         "requireJwks": state.settings.require_jwks,
         "snapshotSchema": gateway_config::SCHEMA_VERSION,
         "reconcileSecs": state.settings.reconcile_interval.as_secs(),
+        "reconcile": state.reconcile_status(),
         "jwks": {
             "refreshSecs": state.settings.jwks.refresh.as_secs(),
             "retryMaxSecs": state.settings.jwks.retry_max.as_secs(),

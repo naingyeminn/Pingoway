@@ -49,7 +49,7 @@ memory atomically.
 | **Immutable `ConfigRevision` + `activeRevision` pointer** | etcd keeps only the latest object, so publish history is modelled explicitly. Publish and rollback are one atomic pointer move, not a re-apply of many objects. |
 | **Compiled snapshots**, not raw specs, reach the data plane | Routing decisions are pre-flattened and pre-sorted; the hot path does no referencing, validation, or database lookups. |
 | **blake3 hash identity** | Health, acks, dedupe and rollback all key off one value. A data plane refuses a payload whose hash does not match. |
-| **gRPC watch + periodic full reconcile** | Sub-second propagation, idempotent reconnects via `last_hash`, and a safety net if a change event is ever missed. |
+| **gRPC watch + Kubernetes watches** | Sub-second propagation, idempotent reconnects via `last_hash`, and a periodic full resync (default 300s) as a safety net for missed events. |
 | **No Kubernetes credentials in the data plane** | It opens one outbound gRPC stream. Compromising a data plane pod does not give cluster access. |
 | **Last-known-good snapshot on disk** | Control plane outage does not become an outage. Cold-started pods still serve the last config they saw. |
 | **Analytics stay out of etcd** | Prometheus scrapes `/metrics`; request logs are stdout. etcd is config storage, not a time-series store. |
@@ -788,6 +788,13 @@ This is a working vertical slice, not a hardened deployment.
   a demo, but production needs a service-discovery integration or a DNS cache.
 - One control-plane replica. The design is stateless (state is in CRDs) but
   leadership for the compiler loop is not implemented.
+- `ConfigRevision` history has no retention policy; long-lived gateways will
+  accumulate revisions and eventually need pagination/pruning.
+- Keycloak uses embedded H2 with one replica and `strategy: Recreate`. That is
+  demo-only; production needs PostgreSQL and multiple Keycloak replicas.
+- The control-plane watches Gateway, ConfigRevision, Consumer and credential
+  Secrets. `PINGOWAY_RECONCILE_SECS` (default 300) is only the safety resync;
+  `/v1/status` reports last reconcile duration, trigger and error.
 
 ## Roadmap
 

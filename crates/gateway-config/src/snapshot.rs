@@ -133,9 +133,12 @@ pub struct CompiledCredential {
 
 impl CompiledSnapshot {
     pub fn find_credential(&self, prefix: &str) -> Option<&CompiledCredential> {
+        // Credentials are sorted by prefix in the compiler, so the hot path is
+        // a binary search instead of a linear scan.
         self.credentials
-            .iter()
-            .find(|credential| credential.prefix == prefix)
+            .binary_search_by(|credential| credential.prefix.as_str().cmp(prefix))
+            .ok()
+            .map(|index| &self.credentials[index])
     }
 }
 

@@ -1,30 +1,105 @@
+use std::fmt::Debug;
+use std::time::{Duration, Instant};
+
 use anyhow::Context;
 use chrono::Utc;
 use gateway_config::{compile_with_auth, CompiledCredential};
 use k8s_openapi::api::core::v1::Secret;
 use kube::api::{ListParams, Patch, PatchParams};
-use kube::Api;
+use kube::runtime::watcher;
+use kube::{Api, Resource};
+use serde::de::DeserializeOwned;
+use tokio_stream::StreamExt;
 use tracing::{info, warn};
 
 use crate::crd::{Gateway, GatewayStatus, CREDENTIAL_LABEL};
 use crate::state::AppState;
 
-/// Spawn the reconcile loop: full resync every interval, plus an immediate
-/// resync whenever the publisher API says something changed.
+/// Spawn the reconcile loop.
+///
+/// Kubernetes watches drive reconciliation. A periodic full resync remains as
+/// a safety net for missed events and for state that is expensive to watch.
 pub fn spawn(state: AppState) {
+    spawn_watchers(&state);
+
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(state.settings.reconcile_interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         loop {
-            tokio::select! {
-                _ = ticker.tick() => {}
-                _ = state.notify.notified() => {}
+            let trigger = tokio::select! {
+                _ = ticker.tick() => "resync",
+                _ = state.notify.notified() => "event",
+            };
+
+            // Coalesce startup/churn bursts (watchers emit one event per object).
+            if trigger == "event" {
+                tokio::time::sleep(Duration::from_millis(250)).await;
             }
 
-            if let Err(err) = reconcile(&state).await {
-                tracing::error!(error = %format!("{err:#}"), "reconcile failed");
+            state.reconcile_started(trigger);
+            let started = Instant::now();
+            let result = reconcile(&state).await;
+            let duration_ms = started.elapsed().as_millis() as u64;
+
+            match result {
+                Ok(()) => {
+                    state.reconcile_finished(duration_ms, None);
+                    if duration_ms >= 1000 {
+                        warn!(duration_ms, "slow reconcile");
+                    }
+                }
+                Err(err) => {
+                    let message = format!("{err:#}");
+                    state.reconcile_finished(duration_ms, Some(message.clone()));
+                    tracing::error!(error = %message, duration_ms, "reconcile failed");
+                }
             }
+        }
+    });
+}
+
+fn spawn_watchers(state: &AppState) {
+    watch(state.clone(), state.gateway_api(), None);
+    watch(state.clone(), state.revision_api(), None);
+    watch(state.clone(), state.consumer_api(), None);
+
+    let secrets: Api<Secret> =
+        Api::namespaced(state.kube.clone(), &state.settings.namespace);
+    watch(
+        state.clone(),
+        secrets,
+        Some(format!("{CREDENTIAL_LABEL}=true")),
+    );
+}
+
+fn watch<K>(state: AppState, api: Api<K>, label: Option<String>)
+where
+    K: Resource<DynamicType = ()> + Clone + DeserializeOwned + Debug + Send + 'static,
+{
+    tokio::spawn(async move {
+        loop {
+            let mut config = watcher::Config::default();
+            if let Some(label) = label.as_deref() {
+                config = config.labels(label);
+            }
+
+            let stream = watcher(api.clone(), config);
+            tokio::pin!(stream);
+            while let Some(event) = stream.next().await {
+                match event {
+                    Ok(_) => state.trigger_reconcile(),
+                    Err(err) => {
+                        // Do not reconcile on every error: a bad watch would
+                        // otherwise turn into a retry loop. The periodic resync
+                        // remains the safety net.
+                        warn!(error = %format!("{err:#}"), "resource watch failed");
+                    }
+                }
+            }
+
+            warn!("resource watch ended; reconnecting");
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     });
 }

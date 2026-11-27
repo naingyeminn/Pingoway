@@ -748,6 +748,8 @@ mod tests {
         assert_eq!(with.credentials[1].prefix, "zzzzzzzz");
         assert_ne!(with.hash, without.hash);
         assert!(with.find_credential("aaaaaaaa").is_some());
+        assert!(with.find_credential("zzzzzzzz").is_some());
+        assert!(with.find_credential("mmmmmmmm").is_none());
     }
 
     #[test]

@@ -32,7 +32,7 @@ rules:
   # Credential hashes live in Secrets; the control plane never needs other secrets.
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["get", "list", "create", "delete"]
+    verbs: ["get", "list", "watch", "create", "delete"]
   # The last good JWKS is cached here so restarts survive a Keycloak outage.
   - apiGroups: [""]
     resources: ["configmaps"]

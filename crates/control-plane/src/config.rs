@@ -161,7 +161,7 @@ impl Settings {
                 std::env::var("PINGOWAY_RECONCILE_SECS")
                     .ok()
                     .and_then(|value| value.parse().ok())
-                    .unwrap_or(2),
+                    .unwrap_or(300),
             ),
         })
     }

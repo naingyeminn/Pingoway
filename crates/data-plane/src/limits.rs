@@ -1,4 +1,6 @@
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -7,9 +9,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Local by design: it is exact for a single data plane and approximate for the
 /// fleet. Fleet-global quotas need a shared counter (Redis) and are a separate
 /// milestone; this keeps the hot path allocation-light and dependency-free.
-#[derive(Default)]
 pub struct RateLimiter {
-    windows: Mutex<HashMap<String, Window>>,
+    shards: Vec<Mutex<HashMap<String, Window>>>,
+}
+
+impl Default for RateLimiter {
+    fn default() -> Self {
+        Self {
+            shards: (0..16)
+                .map(|_| Mutex::new(HashMap::new()))
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -29,10 +40,15 @@ impl RateLimiter {
             .map(|elapsed| elapsed.as_secs())
             .unwrap_or_default();
 
-        let mut windows = self.windows.lock().unwrap_or_else(|err| err.into_inner());
+        let mut hasher = DefaultHasher::new();
+        key.hash(&mut hasher);
+        let shard = (hasher.finish() as usize) % self.shards.len();
+        let mut windows = self.shards[shard]
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
 
-        // Bound memory: drop stale windows when the map gets large.
-        if windows.len() > 10_000 {
+        // Bound memory: drop stale windows when a shard gets large.
+        if windows.len() > 1024 {
             windows.retain(|_, window| window.second == second);
         }
 

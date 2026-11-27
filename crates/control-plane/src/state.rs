@@ -1,5 +1,8 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
+
+use chrono::Utc;
+use serde::Serialize;
 
 use gateway_proto::SnapshotMessage;
 use tokio::sync::{watch, Notify};
@@ -46,6 +49,17 @@ impl SnapshotRegistry {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReconcileStatus {
+    pub last_started: Option<String>,
+    pub last_finished: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub last_error: Option<String>,
+    pub last_trigger: Option<String>,
+    pub reconciles: u64,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub kube: kube::Client,
@@ -60,6 +74,7 @@ pub struct AppState {
     pub registry: Arc<SnapshotRegistry>,
     /// Wakes the reconcile loop immediately after a publish or rollback.
     pub notify: Arc<Notify>,
+    pub reconcile: Arc<RwLock<ReconcileStatus>>,
 }
 
 async fn jwks_cache(
@@ -155,6 +170,7 @@ impl AppState {
             keycloak,
             registry: Arc::new(SnapshotRegistry::default()),
             notify: Arc::new(Notify::new()),
+            reconcile: Arc::new(RwLock::new(ReconcileStatus::default())),
         })
     }
 
@@ -211,5 +227,26 @@ impl AppState {
 
     pub fn trigger_reconcile(&self) {
         self.notify.notify_one();
+    }
+
+    pub fn reconcile_started(&self, trigger: &str) {
+        let mut status = self.reconcile.write().expect("reconcile status poisoned");
+        status.last_started = Some(Utc::now().to_rfc3339());
+        status.last_trigger = Some(trigger.to_string());
+    }
+
+    pub fn reconcile_finished(&self, duration_ms: u64, error: Option<String>) {
+        let mut status = self.reconcile.write().expect("reconcile status poisoned");
+        status.last_finished = Some(Utc::now().to_rfc3339());
+        status.duration_ms = Some(duration_ms);
+        status.last_error = error;
+        status.reconciles = status.reconciles.saturating_add(1);
+    }
+
+    pub fn reconcile_status(&self) -> ReconcileStatus {
+        self.reconcile
+            .read()
+            .expect("reconcile status poisoned")
+            .clone()
     }
 }
