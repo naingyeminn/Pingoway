@@ -105,6 +105,12 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
 
     let public = Router::new()
         .route("/auth/publisher/login", get(crate::bff::login))
+        .route("/auth/publisher/callback", get(crate::bff::callback))
+        .route(
+            "/auth/publisher/logout",
+            get(crate::bff::logout).post(crate::bff::logout),
+        )
+        .route("/auth/publisher/session", get(crate::bff::session))
         .route("/auth/consumer/login", get(crate::bff::consumer_login))
         .route(
             "/auth/consumer/callback",
