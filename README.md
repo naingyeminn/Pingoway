@@ -473,15 +473,19 @@ the `Consumer`; the secret stays in Keycloak.
 ```bash
 ./scripts/oauth-demo.sh   # enables oauth2 for demo, provisions a client, calls the API
 
-TOKEN=$(curl -s -X POST \
-  https://keycloak.pingoway.test/realms/pingoway/protocol/openid-connect/token \
+TOKEN=$(curl -s -X POST https://api.pingoway.test/token \
   -d grant_type=client_credentials \
   -d client_id=pingoway-consumer-acme \
-  -d client_secret="$CLIENT_SECRET" \
-  -d audience=pingoway-api | jq -r .access_token)
+  -d client_secret="$CLIENT_SECRET" | jq -r .access_token)
 
 curl -H "authorization: Bearer $TOKEN" https://api.pingoway.test/
 ```
+
+`api.pingoway.test/token` is an ingress alias for Keycloak's token endpoint
+(`deploy/optional/gateway.yaml`, HTTPRoute `api-token`). It rewrites the path and
+Host, so the token issuer stays `https://keycloak.pingoway.test/realms/pingoway`.
+The full Keycloak URL keeps working, and OIDC discovery still points at Keycloak.
+`/token` is reserved on the API host.
 
 A route opts in per consumer:
 
@@ -515,6 +519,7 @@ the `pingoway-api` audience scope. It then sets:
 | `PINGOWAY_OAUTH_JWKS` | JWKS URL reachable from data planes |
 | `PINGOWAY_OAUTH_AUDIENCE` | accepted audience, default `pingoway-api` |
 | `PINGOWAY_OAUTH_CLIENT_SCOPE` | Keycloak client scope that adds the audience, default same as audience |
+| `PINGOWAY_OAUTH_TOKEN_ENDPOINT` | endpoint returned to consumers, default `{issuer}/protocol/openid-connect/token`; the demo sets `https://api.pingoway.test/token` |
 
 The legacy `api_key` policy (inline plaintext keys) remains for
 compatibility and is deprecated.

@@ -80,8 +80,9 @@ kc update "users/${user_id}" -r "$REALM" -s firstName=Alice -s lastName=Doe >/de
 kc set-password -r "$REALM" --username "$USER_NAME" --new-password "$USER_PASSWORD" >/dev/null
 kc add-roles -r "$REALM" --uusername "$USER_NAME" --rolename "$ROLE" >/dev/null 2>&1 || true
 
-if ! kc get "clients/${client_id}/protocol-mappers/models" -r "$REALM" 2>/dev/null \
-    | grep -q '"name" : "pingoway-audience"'; then
+mappers="$(kc get "clients/${client_id}/protocol-mappers/models" -r "$REALM" \
+  --fields name --format csv --noquotes 2>/dev/null || true)"
+if ! echo "$mappers" | grep -qx 'pingoway-audience'; then
   kc create "clients/${client_id}/protocol-mappers/models" -r "$REALM" \
     -s name=pingoway-audience -s protocol=openid-connect \
     -s protocolMapper=oidc-audience-mapper \

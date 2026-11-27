@@ -314,10 +314,12 @@ fn oauth_from_env() -> anyhow::Result<Option<OAuthOptions>> {
         })?;
     let audience = audience.unwrap_or_else(|| "pingoway-api".to_string());
     let client_scope = env_or("PINGOWAY_OAUTH_CLIENT_SCOPE", &audience);
-    let token_endpoint = format!(
-        "{}/protocol/openid-connect/token",
-        issuer.trim_end_matches('/')
-    );
+    let token_endpoint = non_empty_var("PINGOWAY_OAUTH_TOKEN_ENDPOINT").unwrap_or_else(|| {
+        format!(
+            "{}/protocol/openid-connect/token",
+            issuer.trim_end_matches('/')
+        )
+    });
 
     let admin = match (admin_url, admin_client, admin_secret) {
         (None, None, None) => None,

@@ -15,6 +15,7 @@ CLIENT="${CLIENT:-pingoway-publishers}"
 ADMIN_CLIENT="${ADMIN_CLIENT:-pingoway-control-plane}"
 OAUTH_AUDIENCE="${OAUTH_AUDIENCE:-pingoway-api}"
 OAUTH_CLIENT_SCOPE="${OAUTH_CLIENT_SCOPE:-$OAUTH_AUDIENCE}"
+API_PUBLIC="${API_PUBLIC:-https://api.pingoway.test}"
 PORTAL_URL="${PORTAL_URL:-http://127.0.0.1:15173}"
 KEYCLOAK_PUBLIC="${KEYCLOAK_PUBLIC:-http://keycloak.127.0.0.1.nip.io:18081}"
 KEYCLOAK_INTERNAL="${KEYCLOAK_INTERNAL:-http://keycloak.pingoway.svc.cluster.local:8080}"
@@ -180,6 +181,7 @@ kubectl -n "$NS" patch deployment control-plane --type=strategic -p "$(cat <<JSO
   {"name":"PINGOWAY_OAUTH_JWKS","value":"${KEYCLOAK_INTERNAL}/realms/${REALM}/protocol/openid-connect/certs"},
   {"name":"PINGOWAY_OAUTH_AUDIENCE","value":"${OAUTH_AUDIENCE}"},
   {"name":"PINGOWAY_OAUTH_CLIENT_SCOPE","value":"${OAUTH_CLIENT_SCOPE}"},
+  {"name":"PINGOWAY_OAUTH_TOKEN_ENDPOINT","value":"${API_PUBLIC}/token"},
   {"name":"PINGOWAY_OIDC_ROLES_CLAIM","value":"realm_access.roles"},
   {"name":"PINGOWAY_OIDC_NAME_CLAIM","value":"preferred_username"},
   {"name":"PINGOWAY_OIDC_ROLE_PREFIX","value":"pingoway-"}
