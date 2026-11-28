@@ -7,6 +7,7 @@
 //! optimistically so the caller sees its own change immediately.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::RwLock;
 
 use gateway_config::CompiledGrant;
@@ -252,27 +253,29 @@ impl CatalogStore {
         cursor: Option<&str>,
     ) -> Page<ApiProduct> {
         let inner = self.inner.read().expect("catalog store poisoned");
-        let names: Vec<&String> = match gateway {
-            Some(gateway) => inner
-                .products_by_gateway
-                .get(gateway)
-                .map(|names| names.iter().collect())
-                .unwrap_or_default(),
-            None => inner.products.keys().collect(),
+        let bound = cursor.map_or(Unbounded, Excluded);
+
+        let iter: Box<dyn Iterator<Item = &ApiProduct> + '_> = match gateway {
+            Some(gateway) => match inner.products_by_gateway.get(gateway) {
+                Some(names) => Box::new(
+                    names
+                        .range::<str, _>((bound, Unbounded))
+                        .filter_map(|name| inner.products.get(name)),
+                ),
+                None => Box::new(std::iter::empty()),
+            },
+            None => Box::new(
+                inner
+                    .products
+                    .range::<str, _>((bound, Unbounded))
+                    .map(|(_, product)| product),
+            ),
         };
 
-        let items: Vec<ApiProduct> = names
-            .into_iter()
-            .filter(|name| cursor.is_none_or(|cursor| name.as_str() > cursor))
-            .filter_map(|name| inner.products.get(name))
-            .filter(|product| {
-                !visible_only
-                    || (product.spec.state == ProductState::Published && product.spec.listed)
-            })
-            .cloned()
-            .collect();
-
-        paginate(items, limit, |product| {
+        let iter = iter.filter(|product| {
+            !visible_only || (product.spec.state == ProductState::Published && product.spec.listed)
+        });
+        take_page(iter, limit, |product| {
             product.metadata.name.clone().unwrap_or_default()
         })
     }
@@ -284,55 +287,61 @@ impl CatalogStore {
         cursor: Option<&str>,
     ) -> Page<Subscription> {
         let inner = self.inner.read().expect("catalog store poisoned");
+        let bound = cursor.map_or(Unbounded, Excluded);
 
-        let names: Vec<&String> = match filter.consumer.as_deref() {
-            Some(consumer) => inner
-                .subscriptions_by_consumer
-                .get(consumer)
-                .map(|names| names.iter().collect())
-                .unwrap_or_default(),
+        let iter: Box<dyn Iterator<Item = &Subscription> + '_> = match filter.consumer.as_deref() {
+            Some(consumer) => match inner.subscriptions_by_consumer.get(consumer) {
+                Some(names) => Box::new(
+                    names
+                        .range::<str, _>((bound, Unbounded))
+                        .filter_map(|name| inner.subscriptions.get(name)),
+                ),
+                None => Box::new(std::iter::empty()),
+            },
             None => match filter.product.as_deref() {
-                Some(product) => inner
-                    .subscriptions_by_product
-                    .get(product)
-                    .map(|names| names.iter().collect())
-                    .unwrap_or_default(),
-                None => inner.subscriptions.keys().collect(),
+                Some(product) => match inner.subscriptions_by_product.get(product) {
+                    Some(names) => Box::new(
+                        names
+                            .range::<str, _>((bound, Unbounded))
+                            .filter_map(|name| inner.subscriptions.get(name)),
+                    ),
+                    None => Box::new(std::iter::empty()),
+                },
+                None => Box::new(
+                    inner
+                        .subscriptions
+                        .range::<str, _>((bound, Unbounded))
+                        .map(|(_, subscription)| subscription),
+                ),
             },
         };
 
-        let items: Vec<Subscription> = names
-            .into_iter()
-            .filter(|name| cursor.is_none_or(|cursor| name.as_str() > cursor))
-            .filter_map(|name| inner.subscriptions.get(name))
-            .filter(|subscription| {
-                let phase = subscription
-                    .status
-                    .as_ref()
-                    .map(|status| status.phase)
-                    .unwrap_or_default();
-                if filter.phase.is_some_and(|wanted| wanted != phase) {
+        let iter = iter.filter(|subscription| {
+            let phase = subscription
+                .status
+                .as_ref()
+                .map(|status| status.phase)
+                .unwrap_or_default();
+            if filter.phase.is_some_and(|wanted| wanted != phase) {
+                return false;
+            }
+            if let Some(product) = filter.product.as_deref() {
+                if subscription.spec.product != product {
                     return false;
                 }
-                if let Some(product) = filter.product.as_deref() {
-                    if subscription.spec.product != product {
-                        return false;
-                    }
+            }
+            if let Some(gateway) = filter.gateway.as_deref() {
+                let Some(product) = inner.products.get(&subscription.spec.product) else {
+                    return false;
+                };
+                if product.spec.gateway != gateway {
+                    return false;
                 }
-                if let Some(gateway) = filter.gateway.as_deref() {
-                    let Some(product) = inner.products.get(&subscription.spec.product) else {
-                        return false;
-                    };
-                    if product.spec.gateway != gateway {
-                        return false;
-                    }
-                }
-                true
-            })
-            .cloned()
-            .collect();
+            }
+            true
+        });
 
-        paginate(items, limit, |subscription| {
+        take_page(iter, limit, |subscription| {
             subscription.metadata.name.clone().unwrap_or_default()
         })
     }
@@ -378,13 +387,13 @@ impl CatalogStore {
             .collect();
         names.sort();
 
-        let items: Vec<Subscription> = names
-            .into_iter()
-            .filter_map(|name| inner.subscriptions.get(name).cloned())
-            .collect();
-        paginate(items, limit, |subscription| {
-            subscription.metadata.name.clone().unwrap_or_default()
-        })
+        take_page(
+            names
+                .into_iter()
+                .filter_map(|name| inner.subscriptions.get(name)),
+            limit,
+            |subscription| subscription.metadata.name.clone().unwrap_or_default(),
+        )
     }
 
     /// Build snapshot grants for one gateway, restricted to routes that exist
@@ -448,15 +457,24 @@ impl CatalogStore {
     }
 }
 
-fn paginate<T>(items: Vec<T>, limit: Option<usize>, key: impl Fn(&T) -> String) -> Page<T> {
+fn take_page<'a, T, I, F>(iter: I, limit: Option<usize>, key: F) -> Page<T>
+where
+    T: Clone + 'a,
+    I: Iterator<Item = &'a T>,
+    F: Fn(&T) -> String,
+{
     let limit = limit.unwrap_or(DEFAULT_PAGE_SIZE).clamp(1, MAX_PAGE_SIZE);
-    let total = items.len();
-    let items: Vec<T> = items.into_iter().take(limit).collect();
-    let next = if total > items.len() {
-        items.last().map(&key)
-    } else {
-        None
-    };
+    let mut items = Vec::with_capacity(limit);
+    let mut next = None;
+
+    for item in iter {
+        if items.len() == limit {
+            next = items.last().map(|item| key(item));
+            break;
+        }
+        items.push(item.clone());
+    }
+
     Page { items, next }
 }
 
