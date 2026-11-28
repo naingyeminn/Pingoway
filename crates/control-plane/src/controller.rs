@@ -1,9 +1,10 @@
+use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use chrono::Utc;
-use gateway_config::{compile_with_auth, CompiledCredential};
+use gateway_config::{compile_with_context, CompiledCredential};
 use k8s_openapi::api::core::v1::Secret;
 use kube::api::{ListParams, Patch, PatchParams};
 use kube::runtime::watcher;
@@ -12,6 +13,7 @@ use serde::de::DeserializeOwned;
 use tokio_stream::StreamExt;
 use tracing::{info, warn};
 
+use crate::catalog::parse_resource_version;
 use crate::crd::{Gateway, GatewayStatus, CREDENTIAL_LABEL};
 use crate::state::AppState;
 
@@ -63,6 +65,8 @@ fn spawn_watchers(state: &AppState) {
     watch(state.clone(), state.gateway_api(), None);
     watch(state.clone(), state.revision_api(), None);
     watch(state.clone(), state.consumer_api(), None);
+    watch(state.clone(), state.product_api(), None);
+    watch(state.clone(), state.subscription_api(), None);
 
     let secrets: Api<Secret> = Api::namespaced(state.kube.clone(), &state.settings.namespace);
     watch(
@@ -106,14 +110,24 @@ where
 async fn reconcile(state: &AppState) -> anyhow::Result<()> {
     let gateways = state.gateway_api();
     let revisions = state.revision_api();
-    let credentials = match load_credentials(state).await {
+    refresh_catalog(state).await;
+    let (credentials, credential_generation) = match load_credentials(state).await {
         Ok(credentials) => credentials,
         Err(err) => {
             warn!(error = %err, "could not load consumer credentials; distributing without them");
-            Vec::new()
+            (Vec::new(), 0)
         }
     };
     let oauth = state.oauth_provider().await;
+    let (oauth, oauth_generation) = match oauth {
+        Some((oauth, generation)) => (Some(oauth), generation),
+        None => (None, 0),
+    };
+    let auth_generation = state
+        .catalog
+        .auth_generation()
+        .max(credential_generation)
+        .max(oauth_generation);
 
     for gateway in gateways.list(&ListParams::default()).await?.items {
         let Some(name) = gateway.metadata.name.clone() else {
@@ -158,15 +172,24 @@ async fn reconcile(state: &AppState) -> anyhow::Result<()> {
         // Compilation is deterministic for the spec; the snapshot also carries
         // current credentials, so its hash can legitimately differ from the
         // revision hash when keys are added or revoked.
-        let compiled = match compile_with_auth(
+        let route_ids: BTreeSet<String> = revision
+            .spec
+            .bundle
+            .routes
+            .iter()
+            .map(|route| route.id.clone())
+            .collect();
+        let grants = state.catalog.grants_for(&name, &route_ids);
+        let compiled = match compile_with_context(
             &revision.spec.bundle,
             &name,
             revision.spec.sequence,
             &revision.spec.created_at,
             &credentials,
             oauth.clone(),
+            &grants,
         ) {
-            Ok(compiled) => compiled,
+            Ok(compiled) => compiled.with_auth_generation(auth_generation),
             Err(errors) => {
                 let message = errors
                     .iter()
@@ -220,6 +243,7 @@ async fn reconcile(state: &AppState) -> anyhow::Result<()> {
                 hash = %compiled.hash,
                 routes = compiled.routes.len(),
                 upstreams = compiled.upstreams.len(),
+                grants = compiled.grants.len(),
                 "snapshot published to data plane fleet"
             );
         }
@@ -240,6 +264,53 @@ async fn reconcile(state: &AppState) -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+/// Rebuild the in-memory catalog index from the CRs.
+///
+/// This is the only place catalog reads touch the API server. Watch events and
+/// the periodic resync call it; portal reads are served by [`AppState::catalog`].
+async fn refresh_catalog(state: &AppState) {
+    let (products, product_generation) = match state
+        .product_api()
+        .list(&ListParams::default())
+        .await
+    {
+        Ok(list) => (
+            list.items,
+            parse_resource_version(list.metadata.resource_version.as_deref()),
+        ),
+        Err(err) => {
+            warn!(error = %err, "could not list API products; keeping the current catalog index");
+            return;
+        }
+    };
+    let (subscriptions, subscription_generation) =
+        match state.subscription_api().list(&ListParams::default()).await {
+            Ok(list) => (
+                list.items,
+                parse_resource_version(list.metadata.resource_version.as_deref()),
+            ),
+            Err(err) => {
+                warn!(
+                    error = %err,
+                    "could not list subscriptions; keeping the current catalog index"
+                );
+                return;
+            }
+        };
+
+    let generation = product_generation.max(subscription_generation);
+    let previous = state.catalog.generation();
+    state
+        .catalog
+        .replace_with_generation(products, subscriptions, generation);
+    tracing::debug!(
+        generation = state.catalog.generation(),
+        auth_generation = state.catalog.auth_generation(),
+        previous,
+        "catalog index refreshed"
+    );
 }
 
 /// Patch status only when the meaningful fields changed, so a 2s resync does
@@ -295,11 +366,12 @@ fn same_status(current: Option<&GatewayStatus>, desired: &GatewayStatus) -> bool
 
 /// Read hashed credentials from labelled Secrets. Plaintext keys never reach
 /// a CR or a snapshot.
-async fn load_credentials(state: &AppState) -> anyhow::Result<Vec<CompiledCredential>> {
+async fn load_credentials(state: &AppState) -> anyhow::Result<(Vec<CompiledCredential>, u64)> {
     let secrets: Api<Secret> = Api::namespaced(state.kube.clone(), &state.settings.namespace);
     let list = secrets
         .list(&ListParams::default().labels(&format!("{CREDENTIAL_LABEL}=true")))
         .await?;
+    let generation = parse_resource_version(list.metadata.resource_version.as_deref());
 
     let mut credentials = Vec::new();
     for secret in list.items {
@@ -336,5 +408,5 @@ async fn load_credentials(state: &AppState) -> anyhow::Result<Vec<CompiledCreden
     // Consistent ordering keeps snapshots stable across reconciles.
     credentials.sort_by(|a, b| a.prefix.cmp(&b.prefix));
     credentials.dedup_by(|a, b| a.prefix == b.prefix);
-    Ok(credentials)
+    Ok((credentials, generation))
 }

@@ -1,0 +1,73 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: apiproducts.gateway.pingoway.dev
+spec:
+  group: gateway.pingoway.dev
+  scope: Namespaced
+  names:
+    kind: ApiProduct
+    listKind: ApiProductList
+    plural: apiproducts
+    singular: apiproduct
+    shortNames: ["product"]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+        - name: Title
+          type: string
+          jsonPath: .spec.title
+        - name: Gateway
+          type: string
+          jsonPath: .spec.gateway
+        - name: State
+          type: string
+          jsonPath: .spec.state
+        - name: Listed
+          type: boolean
+          jsonPath: .spec.listed
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: ["spec"]
+          properties:
+            spec:
+              type: object
+              required: ["title", "gateway"]
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                description:
+                  type: string
+                  maxLength: 4096
+                version:
+                  type: string
+                  maxLength: 32
+                  default: v1
+                gateway:
+                  type: string
+                  minLength: 1
+                  maxLength: 63
+                routes:
+                  type: array
+                  maxItems: 64
+                  items:
+                    type: string
+                    maxLength: 128
+                docsUrl:
+                  type: string
+                  maxLength: 1024
+                state:
+                  type: string
+                  enum: ["draft", "published"]
+                  default: draft
+                listed:
+                  type: boolean
+                  default: false

@@ -88,11 +88,13 @@ impl OAuthCaches {
 }
 
 /// Validate a Keycloak access token and map it to a consumer.
+///
+/// `allowed_consumers`: `None` allows any known client; `Some([])` allows none.
 pub async fn verify(
     snapshot: &CompiledSnapshot,
     caches: &OAuthCaches,
     token: &str,
-    allowed_consumers: &[String],
+    allowed_consumers: Option<&[String]>,
     required_scopes: &[String],
 ) -> Result<Identity, VerifyError> {
     if token.is_empty() {
@@ -143,12 +145,10 @@ pub async fn verify(
         .find(|client| client.client_id == client_id)
         .ok_or(VerifyError::UnknownClient)?;
 
-    if !allowed_consumers.is_empty()
-        && !allowed_consumers
-            .iter()
-            .any(|consumer| consumer == &client.consumer)
-    {
-        return Err(VerifyError::ConsumerNotAllowed);
+    if let Some(allowed) = allowed_consumers {
+        if !allowed.iter().any(|consumer| consumer == &client.consumer) {
+            return Err(VerifyError::ConsumerNotAllowed);
+        }
     }
 
     if !required_scopes.is_empty() {
@@ -235,7 +235,7 @@ mod tests {
             &snapshot(),
             &caches(),
             &token(claims()),
-            &["acme".into()],
+            Some(&["acme".into()]),
             &["read".into()],
         )
         .await
@@ -248,7 +248,7 @@ mod tests {
         let mut wrong = claims();
         wrong["aud"] = serde_json::json!("other-api");
         assert_eq!(
-            verify(&snapshot(), &caches(), &token(wrong), &[], &[])
+            verify(&snapshot(), &caches(), &token(wrong), None, &[])
                 .await
                 .unwrap_err(),
             VerifyError::Invalid
@@ -257,7 +257,7 @@ mod tests {
         let mut expired = claims();
         expired["exp"] = serde_json::json!(jsonwebtoken::get_current_timestamp() - 60);
         assert_eq!(
-            verify(&snapshot(), &caches(), &token(expired), &[], &[])
+            verify(&snapshot(), &caches(), &token(expired), None, &[])
                 .await
                 .unwrap_err(),
             VerifyError::Invalid
@@ -269,7 +269,7 @@ mod tests {
         let mut unknown = claims();
         unknown["azp"] = serde_json::json!("someone-else");
         assert_eq!(
-            verify(&snapshot(), &caches(), &token(unknown), &[], &[])
+            verify(&snapshot(), &caches(), &token(unknown), None, &[])
                 .await
                 .unwrap_err(),
             VerifyError::UnknownClient
@@ -280,7 +280,7 @@ mod tests {
                 &snapshot(),
                 &caches(),
                 &token(claims()),
-                &["other".into()],
+                Some(&["other".into()]),
                 &[]
             )
             .await
@@ -296,7 +296,7 @@ mod tests {
                 &snapshot(),
                 &caches(),
                 &token(claims()),
-                &[],
+                None,
                 &["admin".into()]
             )
             .await

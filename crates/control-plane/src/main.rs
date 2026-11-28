@@ -1,6 +1,7 @@
 mod api;
 mod auth;
 mod bff;
+mod catalog;
 mod config;
 mod controller;
 mod crd;

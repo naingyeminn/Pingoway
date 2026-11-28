@@ -62,7 +62,7 @@ crates/gateway-proto/    # distribution.proto -> tonic client/server
 crates/control-plane/    # axum publisher API, CRD controller, gRPC distributor
 crates/data-plane/       # Pingora proxy, ArcSwap snapshot, watch client
 proto/distribution.proto
-deploy/crds/             # Gateway + ConfigRevision CRDs (CEL immutability)
+deploy/crds/             # Gateway, ConfigRevision, Consumer, ApiProduct, Subscription CRDs
 deploy/base/             # namespace, RBAC, control-plane, data-plane
 deploy/samples/          # an example published gateway
 deploy/optional/         # ServiceMonitor, Keycloak Operator + CNPG, Gateway API ingress
@@ -350,6 +350,14 @@ token is configured.
 | GET | `/v1/me/consumers/{consumer}` | owned consumer detail |
 | POST/DELETE | `/v1/me/consumers/{consumer}/keys[/{id}]` | issue / revoke an owned consumer's key |
 | POST/DELETE | `/v1/me/consumers/{consumer}/oauth-client` | manage an owned consumer's Keycloak client |
+| GET/POST | `/v1/namespaces/{ns}/catalog` | list / create API products |
+| GET/PATCH/DELETE | `/v1/namespaces/{ns}/catalog/{product}` | product detail, publish/unlist, delete (`?force=true` cascades subscriptions) |
+| GET | `/v1/namespaces/{ns}/subscriptions` | subscription queue (`phase`, `gateway`, `product`, `consumer`) |
+| POST | `/v1/namespaces/{ns}/subscriptions/{name}/approve\|reject\|revoke` | decide a request |
+| GET | `/v1/me/catalog` | published + listed products (`?consumer=` adds your status) |
+| GET | `/v1/me/catalog/{product}` | direct-link detail for any published product |
+| GET/POST | `/v1/me/subscriptions` | own subscriptions / request access |
+| DELETE | `/v1/me/subscriptions/{name}` | cancel a pending or approved subscription |
 
 Validation failures return `422` with every problem at once:
 
@@ -484,6 +492,95 @@ realm role, and a demo user `bob` / `bob`, and prints bob's subject for owner
 assignment. The consumer BFF is configured with `PINGOWAY_CONSUMER_BFF_*`
 variables (`ISSUER`, `CLIENT_ID`, `CLIENT_SECRET`, `JWKS`, `TOKEN_ENDPOINT`,
 `REDIRECT_URL`, `SESSION_KEY`, `COOKIE_NAME`, `TTL_SECS`, `SECURE`).
+
+### API catalog and subscriptions
+
+Publishers describe routes as **API products**. Developers browse the catalog,
+request access with an owned consumer, and a publisher approves the request.
+The gateway then enforces the approved grant on any `consumer_auth` policy that
+sets `"subscriptions": true`.
+
+```json
+{
+  "id": "catalog-auth",
+  "kind": "consumer_auth",
+  "config": { "methods": ["api_key", "oauth2"], "subscriptions": true }
+}
+```
+
+Access is the union of the policy's explicit `consumers` list and approved
+grants. A policy with `subscriptions: true` and no explicit consumers allows
+only approved subscribers. Credentials and OAuth2 tokens are still required:
+grants are authorization, not authentication.
+
+Products live in the `ApiProduct` CR and subscriptions in `Subscription` CRs.
+Two independent flags control a product:
+
+- `state: draft | published` — only published products can be subscribed to and
+  only published products produce grants.
+- `listed: true | false` — controls developer-portal discovery. Unlisted
+  products remain published and reachable by direct link
+  (`/developer/catalog/{product}`); existing subscribers keep access.
+
+Unlisted is a discoverability aid, **not** an authorization boundary. Product
+names are guessable; approval is still required.
+
+```bash
+./scripts/subscription-demo.sh
+```
+
+The demo adds a subscription-gated route, publishes `weather-api`, requests it
+as consumer `subscriber`, verifies `401` → approve → `200`, unlists/re-lists it,
+then revokes and rejects to show the full lifecycle.
+
+Publisher API:
+
+```bash
+# create a draft product for two routes on the edge gateway
+curl -sS -X POST -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"name":"weather-api","title":"Weather API","gateway":"edge",
+       "routes":["example-api"],"listed":true}' \
+  https://portal.pingoway.test/v1/namespaces/pingoway/catalog
+
+# publish it and opt into developer-portal listing
+curl -sS -X PATCH -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"state":"published","listed":true}' \
+  https://portal.pingoway.test/v1/namespaces/pingoway/catalog/weather-api
+
+# decide the queue
+curl -sS -X POST -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' -d '{"reason":"approved"}' \
+  https://portal.pingoway.test/v1/namespaces/pingoway/subscriptions/sub-acme-weather-api/approve
+```
+
+Developer API:
+
+```bash
+GET  /v1/me/catalog?consumer=acme
+GET  /v1/me/catalog/weather-api?consumer=acme
+GET  /v1/me/subscriptions?consumer=acme
+POST /v1/me/subscriptions  {"product":"weather-api","consumer":"acme","message":"…"}
+DELETE /v1/me/subscriptions/sub-acme-weather-api
+```
+
+Lifecycle: `pending → approved | rejected`, `approved → revoked`, and
+`pending|approved → cancelled` by the developer. A rejected, revoked, or
+cancelled request can be resubmitted, which moves it back to `pending`.
+
+**Reads are served from an in-memory catalog index**, not from an API-server
+LIST per portal request. The controller refreshes the index from the
+`ApiProduct` and `Subscription` watches (plus the periodic safety resync), and
+writes update it optimistically. Pending queues, browsing, and direct links are
+index queries with `limit`/`cursor` pagination.
+
+Approval does not create a gateway revision. The controller recompiles grants
+into the next snapshot; every data-plane replica rejects an older snapshot
+sequence **or an older catalog/credential generation at the same sequence**, so
+a revocation propagates without a publish step and cannot be rolled back by a
+lagging control-plane replica. Grants are filtered to routes that exist in the
+active revision.
 
 ### OAuth2 client credentials
 
@@ -712,6 +809,7 @@ then priority. The data plane returns the first match.
 
 ```json
 { "id": "keys",  "kind": "api_key",         "config": { "header": "x-api-key", "keys": ["k_live_abc"] } }
+{ "id": "auth",  "kind": "consumer_auth",   "config": { "methods": ["api_key", "oauth2"], "subscriptions": true } }
 { "id": "burst", "kind": "rate_limit",      "config": { "rps": 50 } }
 { "id": "cors",  "kind": "cors",            "config": { "allowOrigin": "https://app.example.com" } }
 { "id": "brand", "kind": "header_transform", "config": { "requestSet": {}, "responseSet": { "x-served-by": "pingoway" } } }
@@ -747,7 +845,7 @@ Prometheus's job.
 cargo test -p gateway-config   # compiler: validation, ordering, hashing
 cargo test -p gateway-jwks     # cache refresh, persistence, backoff
 cargo test -p data-plane       # routing, path rewrite, limiter, disk restore, OAuth2
-cargo test -p control-plane    # settings, token compare, summaries, Keycloak client
+cargo test -p control-plane    # settings, token compare, catalog index, summaries, Keycloak client
 ```
 
 The compiler tests are the important ones: they pin down ordering and hash
@@ -805,9 +903,16 @@ This is a working vertical slice, not a hardened deployment.
 - The demo kind cluster runs Keycloak and CNPG on one node, so it does not
   provide node-level HA even though both are replicated. Production needs
   multiple nodes, anti-affinity, and CNPG object-store backups.
-- The control-plane watches Gateway, ConfigRevision, Consumer and credential
-  Secrets. `PINGOWAY_RECONCILE_SECS` (default 300) is only the safety resync;
-  `/v1/status` reports last reconcile duration, trigger and error.
+- The control-plane watches Gateway, ConfigRevision, Consumer, ApiProduct,
+  Subscription and credential Secrets. `PINGOWAY_RECONCILE_SECS` (default 300)
+  is only the safety resync; `/v1/status` reports last reconcile duration,
+  trigger and error.
+- Catalog reads come from a per-replica in-memory index, so a change is visible
+  after the watch event rather than transactionally. Subscription counts and
+  browsing are eventually consistent; approval and revocation apply on the next
+  snapshot.
+- Catalog grants are authorization only. The consumer still needs a live API
+  key or OAuth2 client mapping; deleting a consumer removes both halves.
 
 ## Roadmap
 

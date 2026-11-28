@@ -26,9 +26,13 @@ impl VerifyError {
 ///
 /// Key format: `pk_<env>_<prefix>_<secret>`. The prefix is only a lookup aid;
 /// the full key is hashed and compared in constant time.
+///
+/// `allowed_consumers` is `None` when every credential is acceptable. An empty
+/// slice means no consumer is allowed, which is what a route gated only by
+/// catalog subscriptions uses when nobody has a grant.
 pub fn verify<'a>(
     snapshot: &'a CompiledSnapshot,
-    allowed_consumers: &[String],
+    allowed_consumers: Option<&[String]>,
     key: &str,
 ) -> Result<&'a CompiledCredential, VerifyError> {
     if key.is_empty() {
@@ -45,12 +49,13 @@ pub fn verify<'a>(
         return Err(VerifyError::BadHash);
     }
 
-    if !allowed_consumers.is_empty()
-        && !allowed_consumers
+    if let Some(allowed) = allowed_consumers {
+        if !allowed
             .iter()
             .any(|consumer| consumer == &credential.consumer)
-    {
-        return Err(VerifyError::ConsumerNotAllowed);
+        {
+            return Err(VerifyError::ConsumerNotAllowed);
+        }
     }
 
     Ok(credential)
@@ -85,7 +90,7 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gateway_config::{SpecBundle, compile_with_credentials};
+    use gateway_config::{compile_with_credentials, SpecBundle};
 
     fn snapshot(key: &str) -> CompiledSnapshot {
         let credential = CompiledCredential {
@@ -94,26 +99,23 @@ mod tests {
             hash: hex::encode(Sha256::digest(key.as_bytes())),
             scopes: vec![],
         };
-        compile_with_credentials(
-            &SpecBundle::default(),
-            "edge",
-            1,
-            "now",
-            &[credential],
-        )
-        .unwrap()
+        compile_with_credentials(&SpecBundle::default(), "edge", 1, "now", &[credential]).unwrap()
     }
 
     #[test]
     fn accepts_matching_keys_for_allowed_consumers() {
         let key = "pk_live_abcd1234_secretsecretsecretsecret";
         let snapshot = snapshot(key);
-        let credential = verify(&snapshot, &[], key).unwrap();
+        let credential = verify(&snapshot, None, key).unwrap();
         assert_eq!(credential.consumer, "acme");
 
-        assert!(verify(&snapshot, &["acme".to_string()], key).is_ok());
+        assert!(verify(&snapshot, Some(&["acme".to_string()]), key).is_ok());
         assert_eq!(
-            verify(&snapshot, &["other".to_string()], key).unwrap_err(),
+            verify(&snapshot, Some(&["other".to_string()]), key).unwrap_err(),
+            VerifyError::ConsumerNotAllowed
+        );
+        assert_eq!(
+            verify(&snapshot, Some(&[]), key).unwrap_err(),
             VerifyError::ConsumerNotAllowed
         );
     }
@@ -122,19 +124,19 @@ mod tests {
     fn rejects_wrong_and_malformed_keys() {
         let snapshot = snapshot("pk_live_abcd1234_secretsecretsecretsecret");
         assert_eq!(
-            verify(&snapshot, &[], "pk_live_abcd1234_wrong").unwrap_err(),
+            verify(&snapshot, None, "pk_live_abcd1234_wrong").unwrap_err(),
             VerifyError::BadHash
         );
         assert_eq!(
-            verify(&snapshot, &[], "not-a-key").unwrap_err(),
+            verify(&snapshot, None, "not-a-key").unwrap_err(),
             VerifyError::Malformed
         );
         assert_eq!(
-            verify(&snapshot, &[], "").unwrap_err(),
+            verify(&snapshot, None, "").unwrap_err(),
             VerifyError::Missing
         );
         assert_eq!(
-            verify(&snapshot, &[], "pk_live_ffffffff_secret").unwrap_err(),
+            verify(&snapshot, None, "pk_live_ffffffff_secret").unwrap_err(),
             VerifyError::UnknownKey
         );
     }

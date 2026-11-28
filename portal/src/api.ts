@@ -1,4 +1,5 @@
 import type {
+  ApiProductSummary,
   ConsumerDetail,
   ConsumerSummary,
   CreatedKey,
@@ -9,6 +10,7 @@ import type {
   Readiness,
   SessionInfo,
   SpecBundle,
+  SubscriptionSummary,
   UpstreamTest,
 } from "./types";
 
@@ -30,8 +32,12 @@ export function setToken(value: string): void {
 
 export type BffFlow = "publisher" | "consumer";
 
-export function loginUrl(flow: BffFlow = "publisher"): string {
-  return `${BASE}/auth/${flow}/login`;
+export function loginUrl(
+  flow: BffFlow = "publisher",
+  returnTo?: string,
+): string {
+  const base = `${BASE}/auth/${flow}/login`;
+  return returnTo ? `${base}?returnTo=${encodeURIComponent(returnTo)}` : base;
 }
 
 export type SessionResult =
@@ -296,6 +302,129 @@ export const api = {
 
   deleteMyOAuthClient(name: string) {
     return request<void>(`/v1/me/consumers/${enc(name)}/oauth-client`, {
+      method: "DELETE",
+    });
+  },
+
+  listCatalog(namespace: string, gateway?: string) {
+    const query = gateway ? `?gateway=${enc(gateway)}` : "";
+    return request<{ items: ApiProductSummary[]; next?: string | null }>(
+      `/v1/namespaces/${enc(namespace)}/catalog${query}`,
+    );
+  },
+
+  createProduct(
+    namespace: string,
+    input: {
+      name: string;
+      title: string;
+      description?: string;
+      version?: string;
+      gateway: string;
+      routes: string[];
+      docsUrl?: string;
+      state?: "draft" | "published";
+      listed?: boolean;
+    },
+  ) {
+    return request<ApiProductSummary>(
+      `/v1/namespaces/${enc(namespace)}/catalog`,
+      { method: "POST", body: JSON.stringify(input) },
+    );
+  },
+
+  updateProduct(
+    namespace: string,
+    name: string,
+    input: {
+      title?: string;
+      description?: string;
+      version?: string;
+      routes?: string[];
+      docsUrl?: string;
+      state?: "draft" | "published";
+      listed?: boolean;
+    },
+  ) {
+    return request<ApiProductSummary>(
+      `/v1/namespaces/${enc(namespace)}/catalog/${enc(name)}`,
+      { method: "PATCH", body: JSON.stringify(input) },
+    );
+  },
+
+  deleteProduct(namespace: string, name: string, force = false) {
+    const query = force ? "?force=true" : "";
+    return request<void>(
+      `/v1/namespaces/${enc(namespace)}/catalog/${enc(name)}${query}`,
+      { method: "DELETE" },
+    );
+  },
+
+  listSubscriptions(
+    namespace: string,
+    filter: {
+      gateway?: string;
+      product?: string;
+      consumer?: string;
+      phase?: string;
+    } = {},
+  ) {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(filter)) {
+      if (value) params.set(key, value);
+    }
+    const query = params.toString();
+    return request<{ items: SubscriptionSummary[]; next?: string | null }>(
+      `/v1/namespaces/${enc(namespace)}/subscriptions${query ? `?${query}` : ""}`,
+    );
+  },
+
+  decideSubscription(
+    namespace: string,
+    name: string,
+    action: "approve" | "reject" | "revoke",
+    reason = "",
+  ) {
+    return request<SubscriptionSummary>(
+      `/v1/namespaces/${enc(namespace)}/subscriptions/${enc(name)}/${action}`,
+      { method: "POST", body: JSON.stringify({ reason }) },
+    );
+  },
+
+  meCatalog(consumer?: string) {
+    const query = consumer ? `?consumer=${enc(consumer)}` : "";
+    return request<{ items: ApiProductSummary[]; next?: string | null }>(
+      `/v1/me/catalog${query}`,
+    );
+  },
+
+  meCatalogProduct(product: string, consumer?: string) {
+    const query = consumer ? `?consumer=${enc(consumer)}` : "";
+    return request<ApiProductSummary>(
+      `/v1/me/catalog/${enc(product)}${query}`,
+    );
+  },
+
+  meSubscriptions(consumer?: string) {
+    const query = consumer ? `?consumer=${enc(consumer)}` : "";
+    return request<{ items: SubscriptionSummary[]; next?: string | null }>(
+      `/v1/me/subscriptions${query}`,
+    );
+  },
+
+  createSubscription(input: {
+    product: string;
+    consumer: string;
+    message?: string;
+  }) {
+    return request<SubscriptionSummary>("/v1/me/subscriptions", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  cancelSubscription(name: string) {
+    return request<void>(`/v1/me/subscriptions/${enc(name)}`, {
       method: "DELETE",
     });
   },

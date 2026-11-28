@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
@@ -20,10 +20,12 @@ use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 
 use crate::auth::{Auth, Role};
+use crate::catalog::SubscriptionFilter;
 use crate::crd::{
-    gateway_label, ConfigRevision, ConfigRevisionSpec, Consumer, ConsumerSpec, Gateway,
-    GatewaySpec, GatewayStatus, CREDENTIAL_CONSUMER_LABEL, CREDENTIAL_ID_LABEL, CREDENTIAL_LABEL,
-    GATEWAY_LABEL,
+    gateway_label, ApiProduct, ApiProductSpec, ConfigRevision, ConfigRevisionSpec, Consumer,
+    ConsumerSpec, Gateway, GatewaySpec, GatewayStatus, ProductState, Subscription,
+    SubscriptionPhase, SubscriptionSpec, SubscriptionStatus, CREDENTIAL_CONSUMER_LABEL,
+    CREDENTIAL_ID_LABEL, CREDENTIAL_LABEL, GATEWAY_LABEL,
 };
 use crate::error::ApiError;
 use crate::state::AppState;
@@ -78,6 +80,29 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
             "/v1/namespaces/{ns}/consumers/{consumer}/keys/{key_id}",
             delete(revoke_consumer_key),
         )
+        .route(
+            "/v1/namespaces/{ns}/catalog",
+            get(list_catalog).post(create_product),
+        )
+        .route(
+            "/v1/namespaces/{ns}/catalog/{product}",
+            get(get_product)
+                .patch(update_product)
+                .delete(delete_product),
+        )
+        .route("/v1/namespaces/{ns}/subscriptions", get(list_subscriptions))
+        .route(
+            "/v1/namespaces/{ns}/subscriptions/{subscription}/approve",
+            post(approve_subscription),
+        )
+        .route(
+            "/v1/namespaces/{ns}/subscriptions/{subscription}/reject",
+            post(reject_subscription),
+        )
+        .route(
+            "/v1/namespaces/{ns}/subscriptions/{subscription}/revoke",
+            post(revoke_subscription),
+        )
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::auth::require_token,
@@ -97,6 +122,16 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
         .route(
             "/v1/me/consumers/{consumer}/oauth-client",
             post(me_create_oauth_client).delete(me_delete_oauth_client),
+        )
+        .route("/v1/me/catalog", get(me_catalog))
+        .route("/v1/me/catalog/{product}", get(me_catalog_product))
+        .route(
+            "/v1/me/subscriptions",
+            get(me_subscriptions).post(me_create_subscription),
+        )
+        .route(
+            "/v1/me/subscriptions/{subscription}",
+            delete(me_cancel_subscription),
         )
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -268,7 +303,7 @@ async fn compile_for_validation(
     sequence: u64,
     generated_at: &str,
 ) -> Result<CompiledSnapshot, ApiError> {
-    let oauth = state.oauth_provider().await;
+    let oauth = state.oauth_provider().await.map(|(oauth, _)| oauth);
     compile_with_auth(bundle, gateway, sequence, generated_at, &[], oauth)
         .map_err(ApiError::validation)
 }
@@ -1290,6 +1325,983 @@ async fn validate_upstream(
             "error": "connection timed out after 2s",
         }),
     }))
+}
+
+// ---------------------------------------------------------------------------
+// API catalog and subscriptions
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Default, Deserialize)]
+struct CatalogListQuery {
+    #[serde(default)]
+    gateway: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateProductRequest {
+    name: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    version: Option<String>,
+    gateway: String,
+    #[serde(default)]
+    routes: Vec<String>,
+    #[serde(default)]
+    docs_url: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    listed: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateProductRequest {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    routes: Option<Vec<String>>,
+    #[serde(default)]
+    docs_url: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    listed: Option<bool>,
+}
+
+fn parse_product_state(
+    value: Option<&str>,
+    default: ProductState,
+) -> Result<ProductState, ApiError> {
+    match value {
+        None => Ok(default),
+        Some(value) => ProductState::parse(value)
+            .ok_or_else(|| ApiError::bad_request("state must be `draft` or `published`")),
+    }
+}
+
+fn parse_subscription_phase(value: Option<&str>) -> Result<Option<SubscriptionPhase>, ApiError> {
+    match value {
+        None | Some("") | Some("all") => Ok(None),
+        Some(value) => SubscriptionPhase::parse(value).map(Some).ok_or_else(|| {
+            ApiError::bad_request(
+                "phase must be one of pending, approved, rejected, revoked, cancelled",
+            )
+        }),
+    }
+}
+
+fn normalize_route_ids(routes: &[String]) -> Vec<String> {
+    let mut routes: Vec<String> = routes
+        .iter()
+        .map(|route| route.trim().to_string())
+        .filter(|route| !route.is_empty())
+        .collect();
+    routes.sort();
+    routes.dedup();
+    routes
+}
+
+/// A product must point at real routes on a real gateway, otherwise publishers
+/// create catalog entries that can never grant access.
+async fn validate_product_routes(
+    state: &AppState,
+    gateway: &str,
+    routes: &[String],
+) -> Result<Vec<String>, ApiError> {
+    if gateway.trim().is_empty() {
+        return Err(ApiError::bad_request("gateway is required"));
+    }
+    if routes.is_empty() {
+        return Err(ApiError::bad_request(
+            "a product needs at least one route from its gateway",
+        ));
+    }
+
+    let gateway = state
+        .gateway_api()
+        .get(gateway)
+        .await
+        .map_err(|_| ApiError::not_found(format!("gateway `{gateway}` not found")))?;
+    let known: BTreeSet<&str> = gateway
+        .spec
+        .bundle
+        .routes
+        .iter()
+        .map(|route| route.id.as_str())
+        .collect();
+    let missing: Vec<&String> = routes
+        .iter()
+        .filter(|route| !known.contains(route.as_str()))
+        .collect();
+    if !missing.is_empty() {
+        return Err(ApiError::bad_request(format!(
+            "unknown route(s) on gateway `{}`: {}",
+            gateway.metadata.name.as_deref().unwrap_or_default(),
+            missing
+                .iter()
+                .map(|route| format!("`{route}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
+
+    Ok(routes.to_vec())
+}
+
+fn product_summary(product: &ApiProduct, state: &AppState) -> Value {
+    let name = product.metadata.name.clone().unwrap_or_default();
+    let subscriptions = state.catalog.subscriptions_for_product(&name);
+    let count = |phase: SubscriptionPhase| {
+        subscriptions
+            .iter()
+            .filter(|subscription| {
+                subscription
+                    .status
+                    .as_ref()
+                    .map(|status| status.phase)
+                    .unwrap_or_default()
+                    == phase
+            })
+            .count()
+    };
+
+    json!({
+        "name": name,
+        "title": product.spec.title,
+        "description": product.spec.description,
+        "version": product.spec.version,
+        "gateway": product.spec.gateway,
+        "routes": product.spec.routes,
+        "docsUrl": product.spec.docs_url,
+        "state": product.spec.state.as_str(),
+        "listed": product.spec.listed,
+        "subscriptionCount": subscriptions.len(),
+        "pendingSubscriptions": count(SubscriptionPhase::Pending),
+        "approvedSubscriptions": count(SubscriptionPhase::Approved),
+        "portalPath": format!("/developer/catalog/{name}"),
+        "createdAt": product
+            .metadata
+            .creation_timestamp
+            .as_ref()
+            .map(|time| time.0.to_string()),
+    })
+}
+
+fn subscription_summary(subscription: &Subscription, state: &AppState) -> Value {
+    let product = state.catalog.product(&subscription.spec.product);
+    let status = subscription.status.as_ref();
+    let phase = status.map(|status| status.phase).unwrap_or_default();
+
+    json!({
+        "name": subscription.metadata.name,
+        "consumer": subscription.spec.consumer,
+        "product": subscription.spec.product,
+        "message": subscription.spec.message,
+        "phase": phase.as_str(),
+        "reason": status.map(|status| status.reason.clone()).unwrap_or_default(),
+        "decidedBy": status.map(|status| status.decided_by.clone()).unwrap_or_default(),
+        "decidedAt": status.and_then(|status| status.decided_at.clone()),
+        "gateway": product.as_ref().map(|product| product.spec.gateway.clone()),
+        "productTitle": product.as_ref().map(|product| product.spec.title.clone()),
+        "version": product.as_ref().map(|product| product.spec.version.clone()),
+        "routes": product.as_ref().map(|product| product.spec.routes.clone()),
+        "docsUrl": product.as_ref().map(|product| product.spec.docs_url.clone()),
+        "createdAt": subscription
+            .metadata
+            .creation_timestamp
+            .as_ref()
+            .map(|time| time.0.to_string()),
+    })
+}
+
+fn my_subscription(subscription: Option<&Subscription>) -> Value {
+    match subscription {
+        None => Value::Null,
+        Some(subscription) => {
+            let status = subscription.status.as_ref();
+            json!({
+                "name": subscription.metadata.name,
+                "phase": status.map(|status| status.phase).unwrap_or_default().as_str(),
+                "reason": status.map(|status| status.reason.clone()).unwrap_or_default(),
+            })
+        }
+    }
+}
+
+async fn list_catalog(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(ns): Path<String>,
+    Query(query): Query<CatalogListQuery>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Viewer)?;
+
+    let page = state.catalog.products_page(
+        query.gateway.as_deref(),
+        false,
+        query.limit,
+        query.cursor.as_deref(),
+    );
+    Ok(Json(json!({
+        "items": page.items.iter().map(|product| product_summary(product, &state)).collect::<Vec<_>>(),
+        "next": page.next,
+        "generation": state.catalog.generation(),
+    })))
+}
+
+async fn get_product(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, product)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Viewer)?;
+    let product = state
+        .catalog
+        .product(&product)
+        .ok_or_else(|| ApiError::not_found(format!("product `{product}` not found")))?;
+    Ok(Json(product_summary(&product, &state)))
+}
+
+async fn create_product(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(ns): Path<String>,
+    Json(body): Json<CreateProductRequest>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Publisher)?;
+
+    let name = body.name.trim().to_string();
+    if !is_dns_label(&name) {
+        return Err(ApiError::bad_request(
+            "product name must be a lowercase DNS label (letters, digits, `-`, max 63)",
+        ));
+    }
+    let routes = normalize_route_ids(&body.routes);
+    let routes = validate_product_routes(&state, body.gateway.trim(), &routes).await?;
+    let product_state = parse_product_state(body.state.as_deref(), ProductState::Draft)?;
+
+    let title = body
+        .title
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or_else(|| name.clone());
+
+    let product = ApiProduct {
+        metadata: ObjectMeta {
+            name: Some(name.clone()),
+            ..ObjectMeta::default()
+        },
+        spec: ApiProductSpec {
+            title,
+            description: body.description.unwrap_or_default(),
+            version: body
+                .version
+                .filter(|version| !version.trim().is_empty())
+                .unwrap_or_else(|| "v1".to_string()),
+            gateway: body.gateway.trim().to_string(),
+            routes,
+            docs_url: body.docs_url.unwrap_or_default(),
+            state: product_state,
+            listed: body.listed.unwrap_or(false),
+        },
+    };
+
+    let created = state
+        .product_api()
+        .create(&PostParams::default(), &product)
+        .await?;
+    state.catalog.upsert_product(created.clone());
+    state.trigger_reconcile();
+
+    tracing::info!(
+        target: "audit",
+        action = "catalog.create",
+        actor = %auth.0.name,
+        product = %name,
+        gateway = %created.spec.gateway,
+        "API product created"
+    );
+    Ok((StatusCode::CREATED, Json(product_summary(&created, &state))))
+}
+
+async fn update_product(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, product)): Path<(String, String)>,
+    Json(body): Json<UpdateProductRequest>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Publisher)?;
+
+    let existing = state.product_api().get(&product).await?;
+    let mut spec = serde_json::Map::new();
+
+    if let Some(title) = body.title {
+        let title = title.trim().to_string();
+        if title.is_empty() {
+            return Err(ApiError::bad_request("title must not be empty"));
+        }
+        spec.insert("title".into(), json!(title));
+    }
+    if let Some(description) = body.description {
+        spec.insert("description".into(), json!(description));
+    }
+    if let Some(version) = body.version {
+        let version = version.trim().to_string();
+        if version.is_empty() {
+            return Err(ApiError::bad_request("version must not be empty"));
+        }
+        spec.insert("version".into(), json!(version));
+    }
+    if let Some(docs_url) = body.docs_url {
+        spec.insert("docsUrl".into(), json!(docs_url));
+    }
+
+    let next_gateway = existing.spec.gateway.clone();
+    let next_routes = match body.routes.as_ref() {
+        Some(routes) => {
+            let routes = normalize_route_ids(routes);
+            validate_product_routes(&state, &next_gateway, &routes).await?
+        }
+        None => existing.spec.routes.clone(),
+    };
+    let next_state = parse_product_state(body.state.as_deref(), existing.spec.state)?;
+    if next_state == ProductState::Published && next_routes.is_empty() {
+        return Err(ApiError::bad_request(
+            "a published product needs at least one route",
+        ));
+    }
+
+    let next_listed = body.listed.unwrap_or(existing.spec.listed);
+    if !spec.is_empty() || body.routes.is_some() || body.state.is_some() || body.listed.is_some() {
+        if body.routes.is_some() {
+            spec.insert("routes".into(), json!(next_routes));
+        }
+        if body.state.is_some() {
+            spec.insert("state".into(), json!(next_state.as_str()));
+        }
+        if body.listed.is_some() {
+            spec.insert("listed".into(), json!(next_listed));
+        }
+    }
+    if spec.is_empty() {
+        return Err(ApiError::bad_request("nothing to update"));
+    }
+
+    let updated = state
+        .product_api()
+        .patch(
+            &product,
+            &PatchParams::default(),
+            &Patch::Merge(&json!({ "spec": spec })),
+        )
+        .await?;
+    state.catalog.upsert_product(updated.clone());
+    state.trigger_reconcile();
+
+    let action = if existing.spec.state != ProductState::Published
+        && updated.spec.state == ProductState::Published
+    {
+        "catalog.publish"
+    } else if existing.spec.state == ProductState::Published
+        && updated.spec.state != ProductState::Published
+    {
+        "catalog.unpublish"
+    } else if existing.spec.listed != updated.spec.listed {
+        if updated.spec.listed {
+            "catalog.list"
+        } else {
+            "catalog.unlist"
+        }
+    } else {
+        "catalog.update"
+    };
+
+    tracing::info!(
+        target: "audit",
+        action = %action,
+        actor = %auth.0.name,
+        product = %product,
+        state = %updated.spec.state.as_str(),
+        listed = updated.spec.listed,
+        "API product updated"
+    );
+    Ok(Json(product_summary(&updated, &state)))
+}
+
+#[derive(Debug, Deserialize)]
+struct ForceCatalogDeleteQuery {
+    #[serde(default)]
+    force: bool,
+}
+
+async fn delete_product(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, product)): Path<(String, String)>,
+    Query(query): Query<ForceCatalogDeleteQuery>,
+) -> Result<StatusCode, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Publisher)?;
+
+    state.product_api().get(&product).await?;
+
+    // Write paths use the API server directly so a stale index cannot hide a
+    // subscription and silently cascade in the wrong direction.
+    let subscriptions = state
+        .subscription_api()
+        .list(&ListParams::default())
+        .await?
+        .items
+        .into_iter()
+        .filter(|subscription| subscription.spec.product == product)
+        .collect::<Vec<_>>();
+
+    if !subscriptions.is_empty() && !query.force {
+        let mut error = ApiError::new(
+            StatusCode::CONFLICT,
+            "product_in_use",
+            format!(
+                "product `{product}` has {} subscription(s); revoke them or retry with ?force=true",
+                subscriptions.len()
+            ),
+        );
+        error.details = Some(json!({
+            "subscriptions": subscriptions.iter().map(|subscription| json!({
+                "name": subscription.metadata.name,
+                "consumer": subscription.spec.consumer,
+                "phase": subscription.status.as_ref().map(|status| status.phase.as_str()).unwrap_or("pending"),
+            })).collect::<Vec<_>>()
+        }));
+        return Err(error);
+    }
+
+    for subscription in &subscriptions {
+        if let Some(name) = subscription.metadata.name.as_deref() {
+            state
+                .subscription_api()
+                .delete(name, &DeleteParams::default())
+                .await?;
+            state.catalog.remove_subscription(name);
+        }
+    }
+    state
+        .product_api()
+        .delete(&product, &DeleteParams::default())
+        .await?;
+    state.catalog.remove_product(&product);
+    state.trigger_reconcile();
+
+    tracing::info!(
+        target: "audit",
+        action = "catalog.delete",
+        actor = %auth.0.name,
+        product = %product,
+        subscriptions = subscriptions.len(),
+        forced = query.force,
+        "API product deleted"
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct SubscriptionListQuery {
+    #[serde(default)]
+    gateway: Option<String>,
+    #[serde(default)]
+    product: Option<String>,
+    #[serde(default)]
+    consumer: Option<String>,
+    #[serde(default)]
+    phase: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    cursor: Option<String>,
+}
+
+async fn list_subscriptions(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(ns): Path<String>,
+    Query(query): Query<SubscriptionListQuery>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Viewer)?;
+
+    let phase = parse_subscription_phase(query.phase.as_deref())?;
+    let page = state.catalog.subscriptions_page(
+        &SubscriptionFilter {
+            consumer: query.consumer,
+            product: query.product,
+            gateway: query.gateway,
+            phase,
+        },
+        query.limit,
+        query.cursor.as_deref(),
+    );
+
+    Ok(Json(json!({
+        "items": page.items.iter().map(|subscription| subscription_summary(subscription, &state)).collect::<Vec<_>>(),
+        "next": page.next,
+        "generation": state.catalog.generation(),
+    })))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubscriptionDecisionRequest {
+    #[serde(default)]
+    reason: String,
+}
+
+async fn approve_subscription(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, subscription)): Path<(String, String)>,
+    body: Option<Json<SubscriptionDecisionRequest>>,
+) -> Result<Json<Value>, ApiError> {
+    decide_subscription(
+        state,
+        auth,
+        ns,
+        subscription,
+        SubscriptionPhase::Approved,
+        body.map(|Json(body)| body.reason).unwrap_or_default(),
+    )
+    .await
+}
+
+async fn reject_subscription(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, subscription)): Path<(String, String)>,
+    body: Option<Json<SubscriptionDecisionRequest>>,
+) -> Result<Json<Value>, ApiError> {
+    decide_subscription(
+        state,
+        auth,
+        ns,
+        subscription,
+        SubscriptionPhase::Rejected,
+        body.map(|Json(body)| body.reason).unwrap_or_default(),
+    )
+    .await
+}
+
+async fn revoke_subscription(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, subscription)): Path<(String, String)>,
+    body: Option<Json<SubscriptionDecisionRequest>>,
+) -> Result<Json<Value>, ApiError> {
+    decide_subscription(
+        state,
+        auth,
+        ns,
+        subscription,
+        SubscriptionPhase::Revoked,
+        body.map(|Json(body)| body.reason).unwrap_or_default(),
+    )
+    .await
+}
+
+async fn decide_subscription(
+    state: AppState,
+    auth: Auth,
+    ns: String,
+    subscription: String,
+    decision: SubscriptionPhase,
+    reason: String,
+) -> Result<Json<Value>, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Publisher)?;
+
+    let current = state.subscription_api().get(&subscription).await?;
+    let phase = current
+        .status
+        .as_ref()
+        .map(|status| status.phase)
+        .unwrap_or_default();
+    let allowed = match decision {
+        SubscriptionPhase::Approved => phase == SubscriptionPhase::Pending,
+        SubscriptionPhase::Rejected => phase == SubscriptionPhase::Pending,
+        SubscriptionPhase::Revoked => phase == SubscriptionPhase::Approved,
+        _ => false,
+    };
+    if !allowed {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "invalid_transition",
+            format!(
+                "cannot move subscription `{subscription}` from `{}` to `{}`",
+                phase.as_str(),
+                decision.as_str()
+            ),
+        ));
+    }
+
+    let updated = state
+        .subscription_api()
+        .patch_status(
+            &subscription,
+            &PatchParams::default(),
+            &Patch::Merge(&json!({
+                "status": {
+                    "phase": decision.as_str(),
+                    "reason": reason.trim(),
+                    "decidedBy": auth.0.name,
+                    "decidedAt": Utc::now().to_rfc3339(),
+                }
+            })),
+        )
+        .await?;
+
+    state.catalog.upsert_subscription(updated.clone());
+    state.trigger_reconcile();
+
+    tracing::info!(
+        target: "audit",
+        action = "subscription.decide",
+        actor = %auth.0.name,
+        subscription = %subscription,
+        consumer = %current.spec.consumer,
+        product = %current.spec.product,
+        phase = %decision.as_str(),
+        reason = %reason,
+        "subscription decided"
+    );
+    Ok(Json(subscription_summary(&updated, &state)))
+}
+
+// ---------------------------------------------------------------------------
+// Developer catalog (owner-scoped)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Default, Deserialize)]
+struct DeveloperCatalogQuery {
+    #[serde(default)]
+    consumer: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateSubscriptionRequest {
+    product: String,
+    consumer: String,
+    #[serde(default)]
+    message: String,
+}
+
+async fn me_catalog(
+    State(state): State<AppState>,
+    auth: Auth,
+    Query(query): Query<DeveloperCatalogQuery>,
+) -> Result<Json<Value>, ApiError> {
+    auth.require(Role::Consumer)?;
+
+    let consumer = match query.consumer.as_deref() {
+        Some(consumer) if !consumer.is_empty() => {
+            Some(require_owned_consumer(&state, &auth, consumer).await?)
+        }
+        _ => None,
+    };
+
+    let page = state
+        .catalog
+        .products_page(None, true, query.limit, query.cursor.as_deref());
+    let items: Vec<Value> = page
+        .items
+        .iter()
+        .map(|product| {
+            let name = product.metadata.name.clone().unwrap_or_default();
+            let subscription = consumer.as_ref().and_then(|consumer| {
+                state
+                    .catalog
+                    .subscription_for(consumer.metadata.name.as_deref().unwrap_or_default(), &name)
+            });
+            let mut summary = product_summary(product, &state);
+            summary["subscription"] = my_subscription(subscription.as_ref());
+            summary
+        })
+        .collect();
+
+    Ok(Json(json!({
+        "items": items,
+        "next": page.next,
+    })))
+}
+
+async fn me_catalog_product(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(product): Path<String>,
+    Query(query): Query<DeveloperCatalogQuery>,
+) -> Result<Json<Value>, ApiError> {
+    auth.require(Role::Consumer)?;
+
+    let product = state
+        .catalog
+        .product(&product)
+        .filter(|product| product.spec.state == ProductState::Published)
+        .ok_or_else(|| ApiError::not_found(format!("product `{product}` not found")))?;
+
+    let consumer = match query.consumer.as_deref() {
+        Some(consumer) if !consumer.is_empty() => {
+            Some(require_owned_consumer(&state, &auth, consumer).await?)
+        }
+        _ => None,
+    };
+    let name = product.metadata.name.clone().unwrap_or_default();
+    let subscription = consumer.as_ref().and_then(|consumer| {
+        state
+            .catalog
+            .subscription_for(consumer.metadata.name.as_deref().unwrap_or_default(), &name)
+    });
+
+    let mut summary = product_summary(&product, &state);
+    summary["subscription"] = my_subscription(subscription.as_ref());
+    Ok(Json(summary))
+}
+
+async fn me_subscriptions(
+    State(state): State<AppState>,
+    auth: Auth,
+    Query(query): Query<DeveloperCatalogQuery>,
+) -> Result<Json<Value>, ApiError> {
+    auth.require(Role::Consumer)?;
+
+    let consumers: BTreeSet<String> = match query.consumer.as_deref() {
+        Some(consumer) if !consumer.is_empty() => {
+            let consumer = require_owned_consumer(&state, &auth, consumer).await?;
+            BTreeSet::from([consumer.metadata.name.unwrap_or_default()])
+        }
+        _ => {
+            let list = state.consumer_api().list(&ListParams::default()).await?;
+            list.items
+                .iter()
+                .filter(|consumer| owns_consumer(&auth, consumer))
+                .filter_map(|consumer| consumer.metadata.name.clone())
+                .collect()
+        }
+    };
+
+    let page =
+        state
+            .catalog
+            .subscriptions_for_consumers(&consumers, query.limit, query.cursor.as_deref());
+    Ok(Json(json!({
+        "items": page.items.iter().map(|subscription| subscription_summary(subscription, &state)).collect::<Vec<_>>(),
+        "next": page.next,
+    })))
+}
+
+async fn me_create_subscription(
+    State(state): State<AppState>,
+    auth: Auth,
+    Json(body): Json<CreateSubscriptionRequest>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let consumer = require_owned_consumer(&state, &auth, body.consumer.trim()).await?;
+    let consumer_name = consumer.metadata.name.clone().unwrap_or_default();
+    let product_name = body.product.trim().to_string();
+    state
+        .catalog
+        .product(&product_name)
+        .filter(|product| product.spec.state == ProductState::Published)
+        .ok_or_else(|| {
+            ApiError::not_found(format!("published product `{product_name}` not found"))
+        })?;
+
+    let name = format!("sub-{consumer_name}-{product_name}");
+    let message = body.message.trim().to_string();
+
+    let existing = state
+        .catalog
+        .subscription_for(&consumer_name, &product_name);
+    if let Some(existing) = existing {
+        let phase = existing
+            .status
+            .as_ref()
+            .map(|status| status.phase)
+            .unwrap_or_default();
+        if matches!(
+            phase,
+            SubscriptionPhase::Pending | SubscriptionPhase::Approved
+        ) {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "subscription_exists",
+                format!(
+                    "`{consumer_name}` already has a `{}` subscription to `{product_name}`",
+                    phase.as_str()
+                ),
+            ));
+        }
+
+        // A rejected, revoked, or cancelled request can be resubmitted.
+        state
+            .subscription_api()
+            .patch(
+                &name,
+                &PatchParams::default(),
+                &Patch::Merge(&json!({ "spec": { "message": message } })),
+            )
+            .await?;
+        let updated = state
+            .subscription_api()
+            .patch_status(
+                &name,
+                &PatchParams::default(),
+                &Patch::Merge(&json!({
+                    "status": {
+                        "phase": SubscriptionPhase::Pending.as_str(),
+                        "reason": "",
+                        "decidedBy": "",
+                        "decidedAt": null,
+                    }
+                })),
+            )
+            .await?;
+        state.catalog.upsert_subscription(updated.clone());
+        state.trigger_reconcile();
+
+        tracing::info!(
+            target: "audit",
+            action = "subscription.resubmit",
+            actor = %auth.0.name,
+            consumer = %consumer_name,
+            product = %product_name,
+            "subscription resubmitted"
+        );
+        return Ok((
+            StatusCode::CREATED,
+            Json(subscription_summary(&updated, &state)),
+        ));
+    }
+
+    let subscription = Subscription {
+        metadata: ObjectMeta {
+            name: Some(name.clone()),
+            ..ObjectMeta::default()
+        },
+        spec: SubscriptionSpec {
+            consumer: consumer_name.clone(),
+            product: product_name.clone(),
+            message,
+        },
+        status: Some(SubscriptionStatus {
+            phase: SubscriptionPhase::Pending,
+            ..SubscriptionStatus::default()
+        }),
+    };
+
+    match state
+        .subscription_api()
+        .create(&PostParams::default(), &subscription)
+        .await
+    {
+        Ok(created) => {
+            state.catalog.upsert_subscription(created.clone());
+            state.trigger_reconcile();
+            tracing::info!(
+                target: "audit",
+                action = "subscription.request",
+                actor = %auth.0.name,
+                consumer = %consumer_name,
+                product = %product_name,
+                "subscription requested"
+            );
+            Ok((
+                StatusCode::CREATED,
+                Json(subscription_summary(&created, &state)),
+            ))
+        }
+        Err(kube::Error::Api(response)) if response.code == 409 => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "subscription_exists",
+            format!("subscription `{name}` already exists"),
+        )),
+        Err(err) => Err(err.into()),
+    }
+}
+
+async fn me_cancel_subscription(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(subscription): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let current = state
+        .catalog
+        .subscription(&subscription)
+        .ok_or_else(|| ApiError::not_found(format!("subscription `{subscription}` not found")))?;
+    require_owned_consumer(&state, &auth, &current.spec.consumer).await?;
+
+    let phase = current
+        .status
+        .as_ref()
+        .map(|status| status.phase)
+        .unwrap_or_default();
+    if phase == SubscriptionPhase::Cancelled {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    if !matches!(
+        phase,
+        SubscriptionPhase::Pending | SubscriptionPhase::Approved
+    ) {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "invalid_transition",
+            format!("a `{}` subscription cannot be cancelled", phase.as_str()),
+        ));
+    }
+
+    let updated = state
+        .subscription_api()
+        .patch_status(
+            &subscription,
+            &PatchParams::default(),
+            &Patch::Merge(&json!({
+                "status": {
+                    "phase": SubscriptionPhase::Cancelled.as_str(),
+                    "reason": "cancelled by developer",
+                    "decidedBy": auth.0.name,
+                    "decidedAt": Utc::now().to_rfc3339(),
+                }
+            })),
+        )
+        .await?;
+    state.catalog.upsert_subscription(updated);
+    state.trigger_reconcile();
+
+    tracing::info!(
+        target: "audit",
+        action = "subscription.cancel",
+        actor = %auth.0.name,
+        subscription = %subscription,
+        consumer = %current.spec.consumer,
+        product = %current.spec.product,
+        "subscription cancelled"
+    );
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ---------------------------------------------------------------------------

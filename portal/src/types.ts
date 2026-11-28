@@ -1,6 +1,6 @@
-export type PolicyKind = "api_key" | "rate_limit" | "cors" | "header_transform";
+export type PolicyKind = "api_key" | "consumer_auth" | "rate_limit" | "cors" | "header_transform";
 export type LbAlgorithm = "round_robin" | "least_conn";
-export type Role = "viewer" | "editor" | "publisher";
+export type Role = "consumer" | "viewer" | "editor" | "publisher";
 
 export interface Identity {
   name: string;
@@ -176,6 +176,55 @@ export interface GatewayDetail {
 export interface ValidationIssue {
   path: string;
   message: string;
+}
+
+export type ProductState = "draft" | "published";
+export type SubscriptionPhase =
+  | "pending"
+  | "approved"
+  | "rejected"
+  | "revoked"
+  | "cancelled";
+
+export interface MySubscription {
+  name: string;
+  phase: SubscriptionPhase;
+  reason?: string;
+}
+
+export interface ApiProductSummary {
+  name: string;
+  title: string;
+  description: string;
+  version: string;
+  gateway: string;
+  routes: string[];
+  docsUrl: string;
+  state: ProductState;
+  listed: boolean;
+  subscriptionCount: number;
+  pendingSubscriptions: number;
+  approvedSubscriptions: number;
+  portalPath?: string;
+  createdAt?: string;
+  subscription?: MySubscription | null;
+}
+
+export interface SubscriptionSummary {
+  name: string;
+  consumer: string;
+  product: string;
+  message: string;
+  phase: SubscriptionPhase;
+  reason: string;
+  decidedBy: string;
+  decidedAt?: string;
+  gateway?: string;
+  productTitle?: string;
+  version?: string;
+  routes?: string[];
+  docsUrl?: string;
+  createdAt?: string;
 }
 
 export function emptyBundle(): SpecBundle {

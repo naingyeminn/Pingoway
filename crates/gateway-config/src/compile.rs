@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::error::ValidationError;
 use crate::snapshot::{
-    CompiledCredential, CompiledOAuth, CompiledPolicy, CompiledRoute, CompiledSnapshot,
-    CompiledUpstream, Endpoint, SCHEMA_VERSION,
+    CompiledCredential, CompiledGrant, CompiledOAuth, CompiledPolicy, CompiledRoute,
+    CompiledSnapshot, CompiledUpstream, Endpoint, SCHEMA_VERSION,
 };
 use crate::spec::{EndpointSpec, LbAlgorithm, PolicyKind, PolicySpec, RouteSpec, SpecBundle};
 
@@ -50,11 +50,36 @@ pub fn compile_with_auth(
     credentials: &[CompiledCredential],
     oauth: Option<CompiledOAuth>,
 ) -> Result<CompiledSnapshot, Vec<ValidationError>> {
+    compile_with_context(
+        bundle,
+        gateway,
+        sequence,
+        generated_at,
+        credentials,
+        oauth,
+        &[],
+    )
+}
+
+/// Full compile: credentials, OAuth2 provider, and catalog subscription grants.
+///
+/// Grants are filtered to routes that actually exist in this bundle, so a stale
+/// subscription can never grant a route that was removed from the gateway.
+pub fn compile_with_context(
+    bundle: &SpecBundle,
+    gateway: &str,
+    sequence: u64,
+    generated_at: &str,
+    credentials: &[CompiledCredential],
+    oauth: Option<CompiledOAuth>,
+    grants: &[CompiledGrant],
+) -> Result<CompiledSnapshot, Vec<ValidationError>> {
     let mut errors = Vec::new();
 
     let upstreams = compile_upstreams(bundle, &mut errors);
     let policies = compile_policies(bundle, oauth.is_some(), &mut errors);
     let routes = compile_routes(bundle, &upstreams, &policies, &mut errors);
+    let grants = compile_grants(grants, &routes, &mut errors);
 
     if let Some(oauth) = oauth.as_ref() {
         if oauth.issuer.trim().is_empty() {
@@ -106,6 +131,7 @@ pub fn compile_with_auth(
         schema_version: SCHEMA_VERSION,
         gateway: gateway.to_string(),
         sequence,
+        auth_generation: 0,
         hash: String::new(),
         generated_at: generated_at.to_string(),
         routes,
@@ -113,6 +139,7 @@ pub fn compile_with_auth(
         policies,
         credentials,
         oauth,
+        grants,
     }
     .seal())
 }
@@ -313,6 +340,14 @@ fn validate_policy_config(
                     ));
                 }
             }
+            if let Some(subscriptions) = policy.config.get("subscriptions") {
+                if !subscriptions.is_boolean() {
+                    errors.push(ValidationError::new(
+                        format!("{config_path}.subscriptions"),
+                        "`subscriptions` must be a boolean",
+                    ));
+                }
+            }
         }
         PolicyKind::RateLimit => {
             let rps = policy.config.get("rps").and_then(|value| value.as_u64());
@@ -347,6 +382,51 @@ fn validate_policy_config(
             }
         }
     }
+}
+
+fn compile_grants(
+    grants: &[CompiledGrant],
+    routes: &[CompiledRoute],
+    errors: &mut Vec<ValidationError>,
+) -> Vec<CompiledGrant> {
+    let route_ids: BTreeSet<&str> = routes.iter().map(|route| route.id.as_str()).collect();
+    let mut merged: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+
+    for (i, grant) in grants.iter().enumerate() {
+        let consumer = grant.consumer.trim();
+        if consumer.is_empty() {
+            errors.push(ValidationError::new(
+                format!("grants[{i}].consumer"),
+                "consumer is required",
+            ));
+            continue;
+        }
+        let entry = merged.entry(consumer).or_default();
+        for route in &grant.routes {
+            let route = route.trim();
+            if route.is_empty() {
+                errors.push(ValidationError::new(
+                    format!("grants[{i}].routes"),
+                    "route ids must not be empty",
+                ));
+                continue;
+            }
+            // Grants for routes that no longer exist are dropped rather than
+            // rejected: removing a route must not invalidate an old revision.
+            if route_ids.contains(route) {
+                entry.insert(route.to_string());
+            }
+        }
+    }
+
+    merged
+        .into_iter()
+        .filter(|(_, routes)| !routes.is_empty())
+        .map(|(consumer, routes)| CompiledGrant {
+            consumer: consumer.to_string(),
+            routes: routes.into_iter().collect(),
+        })
+        .collect()
 }
 
 fn compile_routes(
@@ -842,5 +922,66 @@ mod tests {
         };
         let errors = compile_with_auth(&b, "edge", 1, "now", &[], Some(oauth)).unwrap_err();
         assert!(errors.iter().any(|e| e.path == "policies[0].config.scopes"));
+    }
+
+    #[test]
+    fn auth_generation_reseals_the_hash() {
+        let snapshot = compile(&bundle(vec![route("r1", None, "/")]), "edge", 1, "now").unwrap();
+        let stamped = snapshot.clone().with_auth_generation(42);
+
+        assert_eq!(stamped.auth_generation, 42);
+        assert_ne!(stamped.hash, snapshot.hash);
+        assert!(stamped.verify());
+    }
+
+    #[test]
+    fn validates_subscription_flag() {
+        let mut b = bundle(vec![route("r1", None, "/")]);
+        b.policies.push(PolicySpec {
+            id: "auth".into(),
+            kind: PolicyKind::ConsumerAuth,
+            config: json!({ "subscriptions": "yes" }),
+        });
+        b.routes[0].policies = vec!["auth".into()];
+
+        let errors = compile(&b, "edge", 1, "now").unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.path == "policies[0].config.subscriptions"));
+    }
+
+    #[test]
+    fn compiles_grants_filtered_to_existing_routes() {
+        let grants = vec![
+            CompiledGrant {
+                consumer: "zeta".into(),
+                routes: vec!["r1".into(), "missing".into()],
+            },
+            CompiledGrant {
+                consumer: "acme".into(),
+                routes: vec!["r1".into(), "r1".into()],
+            },
+        ];
+
+        let snapshot = compile_with_context(
+            &bundle(vec![route("r1", None, "/")]),
+            "edge",
+            1,
+            "now",
+            &[],
+            None,
+            &grants,
+        )
+        .unwrap();
+
+        assert_eq!(snapshot.grants.len(), 2);
+        assert_eq!(snapshot.grants[0].consumer, "acme");
+        assert_eq!(snapshot.grants[0].routes, ["r1"]);
+        assert_eq!(snapshot.grants[1].consumer, "zeta");
+        assert_eq!(snapshot.grants[1].routes, ["r1"]);
+        assert!(snapshot.has_grant("acme", "r1"));
+        assert!(!snapshot.has_grant("acme", "missing"));
+        assert_eq!(snapshot.granted_consumers("r1"), ["acme", "zeta"]);
+        assert!(snapshot.verify());
     }
 }

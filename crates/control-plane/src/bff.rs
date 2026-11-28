@@ -55,6 +55,9 @@ struct PendingLogin {
     nonce: String,
     verifier: String,
     redirect_uri: String,
+    /// Local path to return to after login (direct catalog links).
+    #[serde(default)]
+    return_to: Option<String>,
 }
 
 pub struct Bff {
@@ -245,18 +248,48 @@ impl Bff {
 pub async fn login(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(params): Query<LoginParams>,
 ) -> Result<Response, ApiError> {
-    login_with(bff(&state)?, headers).await
+    login_with(bff(&state)?, headers, params).await
 }
 
 pub async fn consumer_login(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(params): Query<LoginParams>,
 ) -> Result<Response, ApiError> {
-    login_with(consumer_bff(&state)?, headers).await
+    login_with(consumer_bff(&state)?, headers, params).await
 }
 
-async fn login_with(bff: &Bff, headers: HeaderMap) -> Result<Response, ApiError> {
+#[derive(Debug, Default, Deserialize)]
+pub struct LoginParams {
+    #[serde(default, rename = "returnTo")]
+    return_to: Option<String>,
+}
+
+/// Only same-origin absolute paths are accepted; this prevents the login
+/// endpoint from becoming an open redirect.
+fn safe_return_to(value: Option<String>) -> Option<String> {
+    let path = value?;
+    let path = path.trim();
+    if path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.contains("://")
+        && !path.contains('\\')
+        && !path.contains('\n')
+        && !path.contains('\r')
+    {
+        Some(path.to_string())
+    } else {
+        None
+    }
+}
+
+async fn login_with(
+    bff: &Bff,
+    headers: HeaderMap,
+    params: LoginParams,
+) -> Result<Response, ApiError> {
     let redirect_uri = bff.redirect_uri(&headers);
 
     let state_param = random_token(32);
@@ -269,6 +302,7 @@ async fn login_with(bff: &Bff, headers: HeaderMap) -> Result<Response, ApiError>
         nonce: nonce.clone(),
         verifier,
         redirect_uri: redirect_uri.clone(),
+        return_to: safe_return_to(params.return_to),
     };
     let pending_value = serde_json::to_string(&pending)
         .map_err(|err| login_error(format!("could not store login state: {err}")))?;
@@ -410,7 +444,8 @@ async fn callback_inner(
         "publisher signed in"
     );
 
-    let mut response = Redirect::to(&bff.opts.post_login).into_response();
+    let mut response =
+        Redirect::to(pending.return_to.as_deref().unwrap_or(&bff.opts.post_login)).into_response();
     add_cookie(
         &mut response,
         bff.encrypted(bff.cookie(&bff.opts.cookie_name, value, bff.opts.ttl_secs)),
@@ -636,5 +671,18 @@ mod tests {
         assert!(bff.csrf_valid(&headers, &session));
         headers.insert("x-csrf-token", HeaderValue::from_static("wrong"));
         assert!(!bff.csrf_valid(&headers, &session));
+    }
+
+    #[test]
+    fn only_same_origin_return_paths_are_allowed() {
+        assert_eq!(
+            safe_return_to(Some("/developer/catalog/weather".into())).as_deref(),
+            Some("/developer/catalog/weather")
+        );
+        assert!(safe_return_to(Some("https://evil.test/".into())).is_none());
+        assert!(safe_return_to(Some("//evil.test/".into())).is_none());
+        assert!(safe_return_to(Some("/\\evil".into())).is_none());
+        assert!(safe_return_to(Some("relative".into())).is_none());
+        assert!(safe_return_to(None).is_none());
     }
 }

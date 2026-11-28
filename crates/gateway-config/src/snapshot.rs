@@ -6,7 +6,9 @@ use crate::spec::LbAlgorithm;
 
 /// Bumped whenever the compiled contract changes shape. A data plane refuses
 /// snapshots it does not understand instead of guessing.
-pub const SCHEMA_VERSION: u32 = 3;
+///
+/// v4 adds catalog subscription grants.
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// The immutable artifact distributed to data planes.
 ///
@@ -19,6 +21,11 @@ pub struct CompiledSnapshot {
     pub schema_version: u32,
     pub gateway: String,
     pub sequence: u64,
+    /// Monotonic catalog/credential generation. Lets a revocation reach data
+    /// planes without creating a gateway revision, while still rejecting an
+    /// older grant set from a lagging control-plane replica.
+    #[serde(default)]
+    pub auth_generation: u64,
     /// blake3 hex digest of this document with `hash` emptied.
     pub hash: String,
     pub generated_at: String,
@@ -32,6 +39,9 @@ pub struct CompiledSnapshot {
     /// OAuth2 provider and client-to-consumer mapping, when configured.
     #[serde(default)]
     pub oauth: Option<CompiledOAuth>,
+    /// Approved catalog subscriptions, compiled into route grants.
+    #[serde(default)]
+    pub grants: Vec<CompiledGrant>,
 }
 
 impl CompiledSnapshot {
@@ -41,6 +51,7 @@ impl CompiledSnapshot {
             schema_version: SCHEMA_VERSION,
             gateway: gateway.into(),
             sequence: 0,
+            auth_generation: 0,
             hash: String::new(),
             generated_at: String::new(),
             routes: Vec::new(),
@@ -48,6 +59,7 @@ impl CompiledSnapshot {
             policies: BTreeMap::new(),
             credentials: Vec::new(),
             oauth: None,
+            grants: Vec::new(),
         }
     }
 
@@ -62,6 +74,19 @@ impl CompiledSnapshot {
     pub fn seal(mut self) -> Self {
         self.hash = self.compute_hash();
         self
+    }
+
+    /// Stamp the catalog/credential generation and re-seal.
+    ///
+    /// The generation is not part of the publisher spec, so the controller
+    /// applies it after compiling credentials and grants.
+    pub fn with_auth_generation(mut self, generation: u64) -> Self {
+        if self.auth_generation != generation {
+            self.auth_generation = generation;
+            self.seal()
+        } else {
+            self
+        }
     }
 
     /// True when `hash` matches the contents.
@@ -161,4 +186,45 @@ pub struct CompiledOAuth {
 pub struct CompiledOAuthClient {
     pub client_id: String,
     pub consumer: String,
+}
+
+/// A consumer's approved access to a set of routes.
+///
+/// Grants are built from published catalog products and approved subscriptions.
+/// They are authorization only: the consumer still needs a valid API key or
+/// OAuth2 token to call the route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompiledGrant {
+    pub consumer: String,
+    /// Sorted route ids. Grants are filtered to the active revision's routes.
+    pub routes: Vec<String>,
+}
+
+impl CompiledSnapshot {
+    /// Consumers with an approved catalog grant for `route`.
+    ///
+    /// Grants are sorted by consumer, so this avoids a full scan per request.
+    pub fn granted_consumers(&self, route: &str) -> Vec<&str> {
+        self.grants
+            .iter()
+            .filter(|grant| {
+                grant
+                    .routes
+                    .binary_search_by(|id| id.as_str().cmp(route))
+                    .is_ok()
+            })
+            .map(|grant| grant.consumer.as_str())
+            .collect()
+    }
+
+    pub fn has_grant(&self, consumer: &str, route: &str) -> bool {
+        self.grants.iter().any(|grant| {
+            grant.consumer == consumer
+                && grant
+                    .routes
+                    .binary_search_by(|id| id.as_str().cmp(route))
+                    .is_ok()
+        })
+    }
 }

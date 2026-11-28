@@ -9,14 +9,22 @@ import {
   setToken,
 } from "./api";
 import type {
+  ApiProductSummary,
   ConsumerDetail,
   ConsumerSummary,
   CreatedKey,
   CreatedOAuthClient,
   Identity,
+  SubscriptionSummary,
 } from "./types";
 
 type Notice = { kind: "idle" | "ok" | "error"; text: string };
+type DeveloperView = "credentials" | "catalog" | "subscriptions";
+
+function directProductPath(): string | null {
+  const match = window.location.pathname.match(/^\/developer\/catalog\/([^/]+)\/?$/);
+  return match ? decodeURIComponent(match[1]) : null;
+}
 
 export default function ConsumerApp() {
   const [authState, setAuthState] = useState<"loading" | "bff" | "token">(
@@ -32,6 +40,15 @@ export default function ConsumerApp() {
     useState<CreatedOAuthClient | null>(null);
   const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
   const [busy, setBusy] = useState(false);
+  const [view, setView] = useState<DeveloperView>(() =>
+    directProductPath() ? "catalog" : "credentials",
+  );
+  const [products, setProducts] = useState<ApiProductSummary[]>([]);
+  const [productDetail, setProductDetail] =
+    useState<ApiProductSummary | null>(null);
+  const [subscriptions, setSubscriptions] = useState<SubscriptionSummary[]>(
+    [],
+  );
   const [loginError] = useState(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get("login_error") ?? "";
@@ -72,6 +89,51 @@ export default function ConsumerApp() {
     } catch (err) {
       setNotice({ kind: "error", text: describeError(err) });
     }
+  }
+
+  async function loadCatalog() {
+    try {
+      const { items } = await api.meCatalog(selected || undefined);
+      setProducts(items);
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    }
+  }
+
+  async function loadSubscriptions() {
+    try {
+      const { items } = await api.meSubscriptions(selected || undefined);
+      setSubscriptions(items);
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    }
+  }
+
+  async function loadProduct(name: string) {
+    try {
+      const product = await api.meCatalogProduct(name, selected || undefined);
+      setProductDetail(product);
+      setView("catalog");
+    } catch (err) {
+      setProductDetail(null);
+      setNotice({ kind: "error", text: describeError(err) });
+    }
+  }
+
+  function openProduct(product: ApiProductSummary) {
+    window.history.pushState(
+      {},
+      "",
+      `/developer/catalog/${encodeURIComponent(product.name)}`,
+    );
+    setProductDetail(product);
+    setView("catalog");
+    void loadProduct(product.name);
+  }
+
+  function closeProduct() {
+    window.history.pushState({}, "", "/developer");
+    setProductDetail(null);
   }
 
   useEffect(() => {
@@ -116,6 +178,79 @@ export default function ConsumerApp() {
     void loadDetail(selected);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected]);
+
+  useEffect(() => {
+    if (!identity) return;
+    void loadCatalog();
+    void loadSubscriptions();
+    const name = directProductPath();
+    if (name) void loadProduct(name);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [identity, selected]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const name = directProductPath();
+      if (name) {
+        void loadProduct(name);
+      } else {
+        setProductDetail(null);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [identity, selected]);
+
+  async function subscribe(product: ApiProductSummary) {
+    if (!selected) {
+      setNotice({
+        kind: "error",
+        text: "Select a consumer before requesting access.",
+      });
+      return;
+    }
+    const message = window.prompt(
+      `Message for the publisher (optional) — requesting ${product.title}`,
+      "",
+    );
+    if (message === null) return;
+
+    setBusy(true);
+    try {
+      await api.createSubscription({
+        product: product.name,
+        consumer: selected,
+        message,
+      });
+      setNotice({
+        kind: "ok",
+        text: `Requested access to ${product.title}. A publisher will review it.`,
+      });
+      await loadCatalog();
+      await loadSubscriptions();
+      if (productDetail) await loadProduct(productDetail.name);
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function cancelSubscription(subscription: SubscriptionSummary) {
+    if (!window.confirm(`Cancel access to ${subscription.product}?`)) return;
+    setBusy(true);
+    try {
+      await api.cancelSubscription(subscription.name);
+      setNotice({ kind: "ok", text: `Cancelled ${subscription.name}.` });
+      await loadCatalog();
+      await loadSubscriptions();
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function createKey() {
     if (!selected) return;
@@ -212,7 +347,13 @@ export default function ConsumerApp() {
           {loginError && <div className="notice error">{loginError}</div>}
           {authState === "bff" ? (
             <>
-              <a className="button primary" href={loginUrl("consumer")}>
+              <a
+                className="button primary"
+                href={loginUrl(
+                  "consumer",
+                  `${window.location.pathname}${window.location.search}`,
+                )}
+              >
                 Sign in with Keycloak
               </a>
               <button className="link" onClick={() => setAuthState("token")}>
@@ -310,6 +451,28 @@ export default function ConsumerApp() {
         </aside>
 
         <section className="developer-detail">
+          <nav className="tabs developer-tabs">
+            {(
+              [
+                ["credentials", "Credentials"],
+                ["catalog", "API catalog"],
+                ["subscriptions", "My subscriptions"],
+              ] as Array<[DeveloperView, string]>
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                className={view === value ? "active" : ""}
+                onClick={() => {
+                  setView(value);
+                  if (value !== "catalog") setProductDetail(null);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+
+          {view === "credentials" && (
           <div className="developer-content">
           {!detail ? (
             <p className="muted">Select a consumer.</p>
@@ -477,10 +640,269 @@ export default function ConsumerApp() {
             </>
           )}
           </div>
+          )}
+
+          {view === "catalog" && (
+            <div className="developer-content">
+              {productDetail ? (
+                <>
+                  <button className="link" onClick={closeProduct}>
+                    ← Back to catalog
+                  </button>
+                  <h3>
+                    {productDetail.title}{" "}
+                    <span className="muted small">{productDetail.version}</span>
+                  </h3>
+                  <p className="muted small">
+                    {productDetail.description || "No description"}
+                  </p>
+                  <ul className="access-list">
+                    <li>
+                      gateway: <code>{productDetail.gateway}</code>
+                    </li>
+                    <li>
+                      routes: <code>{productDetail.routes.join(", ")}</code>
+                    </li>
+                    {productDetail.docsUrl && (
+                      <li>
+                        docs:{" "}
+                        <a
+                          className="link"
+                          href={productDetail.docsUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          {productDetail.docsUrl}
+                        </a>
+                      </li>
+                    )}
+                    {productDetail.subscription && (
+                      <li>
+                        subscription:{" "}
+                        <span
+                          className={`phase phase-${subscriptionPhaseClass(productDetail.subscription.phase)}`}
+                        >
+                          {productDetail.subscription.phase}
+                        </span>
+                        {productDetail.subscription.reason && (
+                          <span className="muted small">
+                            {" "}
+                            — {productDetail.subscription.reason}
+                          </span>
+                        )}
+                      </li>
+                    )}
+                  </ul>
+                  {!productDetail.subscription ||
+                  productDetail.subscription.phase === "rejected" ||
+                  productDetail.subscription.phase === "revoked" ||
+                  productDetail.subscription.phase === "cancelled" ? (
+                    <div className="actions">
+                      <button
+                        className="primary"
+                        disabled={busy || !selected}
+                        onClick={() => subscribe(productDetail)}
+                      >
+                        {productDetail.subscription
+                          ? "Request again"
+                          : "Subscribe"}
+                      </button>
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <p className="muted small">
+                    Products published by API owners. Subscribe with the
+                    selected consumer; a publisher approves each request.
+                  </p>
+                  {!selected && (
+                    <div className="notice error">
+                      Select one of your consumers first.
+                    </div>
+                  )}
+                  <div className="product-grid">
+                    {products.map((product) => (
+                      <div className="card product-card" key={product.name}>
+                        <div className="product-head">
+                          <strong>{product.title}</strong>
+                          <span className="muted small">{product.version}</span>
+                          {product.subscription && (
+                            <span
+                              className={`phase phase-${subscriptionPhaseClass(product.subscription.phase)}`}
+                            >
+                              {product.subscription.phase}
+                            </span>
+                          )}
+                        </div>
+                        <p className="muted small">
+                          {product.description || "No description"}
+                        </p>
+                        <p className="small mono">
+                          {product.routes.join(", ")}
+                        </p>
+                        {product.docsUrl && (
+                          <a
+                            className="link small"
+                            href={product.docsUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Documentation
+                          </a>
+                        )}
+                        <div className="actions">
+                          <a
+                            className="button link"
+                            href={`/developer/catalog/${encodeURIComponent(product.name)}`}
+                            onClick={(event) => {
+                              event.preventDefault();
+                              openProduct(product);
+                            }}
+                          >
+                            Details
+                          </a>
+                          {!product.subscription ||
+                          product.subscription.phase === "rejected" ||
+                          product.subscription.phase === "revoked" ||
+                          product.subscription.phase === "cancelled" ? (
+                            <button
+                              className="primary small"
+                              disabled={busy || !selected}
+                              onClick={() => subscribe(product)}
+                            >
+                              {product.subscription
+                                ? "Request again"
+                                : "Subscribe"}
+                            </button>
+                          ) : null}
+                        </div>
+                        {product.subscription?.reason &&
+                          product.subscription.phase === "rejected" && (
+                            <div className="error-text small">
+                              {product.subscription.reason}
+                            </div>
+                          )}
+                      </div>
+                    ))}
+                  </div>
+                  {products.length === 0 && (
+                    <p className="muted">
+                      No API products are listed yet. Ask a publisher for a
+                      direct link if you were given one.
+                    </p>
+                  )}
+                </>
+              )}
+              {notice.text && (
+                <div className={`notice ${notice.kind}`}>{notice.text}</div>
+              )}
+            </div>
+          )}
+
+          {view === "subscriptions" && (
+            <div className="developer-content">
+              <p className="muted small">
+                Approved subscriptions add access to the product's routes.
+                Revocation and cancellation take effect on the next snapshot.
+              </p>
+              {subscriptions.length === 0 ? (
+                <p className="muted">No subscriptions yet.</p>
+              ) : (
+                <table className="cred-table">
+                  <thead>
+                    <tr>
+                      <th>Product</th>
+                      <th>Consumer</th>
+                      <th>Phase</th>
+                      <th>Updated</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {subscriptions.map((subscription) => (
+                      <tr key={subscription.name}>
+                        <td>
+                          <div>
+                            {subscription.productTitle ?? subscription.product}
+                          </div>
+                          <button
+                            className="link small"
+                            onClick={() => {
+                              const name = subscription.product;
+                              setView("catalog");
+                              void loadProduct(name);
+                              window.history.pushState(
+                                {},
+                                "",
+                                `/developer/catalog/${encodeURIComponent(name)}`,
+                              );
+                            }}
+                          >
+                            details
+                          </button>
+                        </td>
+                        <td className="mono">{subscription.consumer}</td>
+                        <td>
+                          <span
+                            className={`phase phase-${subscriptionPhaseClass(subscription.phase)}`}
+                          >
+                            {subscription.phase}
+                          </span>
+                          {subscription.reason && (
+                            <div className="muted small">
+                              {subscription.reason}
+                            </div>
+                          )}
+                        </td>
+                        <td className="muted small">
+                          {subscription.decidedAt
+                            ? new Date(
+                                subscription.decidedAt,
+                              ).toLocaleString()
+                            : subscription.createdAt
+                              ? new Date(
+                                  subscription.createdAt,
+                                ).toLocaleString()
+                              : "—"}
+                        </td>
+                        <td>
+                          {(subscription.phase === "pending" ||
+                            subscription.phase === "approved") && (
+                            <button
+                              className="danger small"
+                              disabled={busy}
+                              onClick={() => cancelSubscription(subscription)}
+                            >
+                              Cancel
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+              {notice.text && (
+                <div className={`notice ${notice.kind}`}>{notice.text}</div>
+              )}
+            </div>
+          )}
         </section>
       </main>
     </div>
   );
+}
+
+function subscriptionPhaseClass(phase: string): string {
+  switch (phase) {
+    case "approved":
+      return "ready";
+    case "pending":
+      return "pending";
+    default:
+      return "invalid";
+  }
 }
 
 function describeError(err: unknown): string {

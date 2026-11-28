@@ -14,6 +14,7 @@ import {
   newPolicy,
   newRoute,
   newUpstream,
+  type ApiProductSummary,
   type ConsumerDetail,
   type ConsumerSummary,
   type CreatedKey,
@@ -26,13 +27,20 @@ import {
   type RouteSpec,
   type SessionInfo,
   type SpecBundle,
+  type SubscriptionSummary,
   type UpstreamSpec,
   type UpstreamTest,
 } from "./types";
 
 const NAMESPACE = import.meta.env.VITE_NAMESPACE ?? "default";
 
-type Tab = "routes" | "upstreams" | "policies" | "consumers";
+type Tab =
+  | "routes"
+  | "upstreams"
+  | "policies"
+  | "consumers"
+  | "catalog"
+  | "subscriptions";
 type Notice = { kind: "idle" | "ok" | "error"; text: string };
 
 function PublisherApp() {
@@ -497,14 +505,25 @@ function PublisherApp() {
               )}
 
               <nav className="tabs">
-                {(["routes", "upstreams", "policies", "consumers"] as Tab[]).map((name) => (
+                {(
+                  [
+                    "routes",
+                    "upstreams",
+                    "policies",
+                    "consumers",
+                    "catalog",
+                    "subscriptions",
+                  ] as Tab[]
+                ).map((name) => (
                   <button
                     key={name}
                     className={tab === name ? "active" : ""}
                     onClick={() => setTab(name)}
                   >
                     {name}
-                    {name !== "consumers" && (
+                    {(name === "routes" ||
+                      name === "upstreams" ||
+                      name === "policies") && (
                       <span className="count">
                         {name === "routes"
                           ? bundle.routes.length
@@ -523,6 +542,16 @@ function PublisherApp() {
               )}
               {tab === "policies" && <PoliciesEditor bundle={bundle} onChange={edit} />}
               {tab === "consumers" && <ConsumersPanel canPublish={canPublish} />}
+              {tab === "catalog" && (
+                <CatalogPanel
+                  gateway={selected}
+                  routeIds={bundle.routes.map((route) => route.id)}
+                  canPublish={canPublish}
+                />
+              )}
+              {tab === "subscriptions" && (
+                <SubscriptionsPanel gateway={selected} canPublish={canPublish} />
+              )}
 
               <div className="actions">
                 <button onClick={validate} disabled={busy || !canEdit}>
@@ -990,6 +1019,483 @@ function PoliciesEditor({
 // ---------------------------------------------------------------------------
 // Bits
 // ---------------------------------------------------------------------------
+
+function CatalogPanel({
+  gateway,
+  routeIds,
+  canPublish,
+}: {
+  gateway: string;
+  routeIds: string[];
+  canPublish: boolean;
+}) {
+  const [products, setProducts] = useState<ApiProductSummary[]>([]);
+  const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
+  const [busy, setBusy] = useState(false);
+  const [name, setName] = useState("");
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [version, setVersion] = useState("v1");
+  const [routes, setRoutes] = useState<string[]>([]);
+  const [docsUrl, setDocsUrl] = useState("");
+
+  async function load() {
+    try {
+      const { items } = await api.listCatalog(NAMESPACE, gateway || undefined);
+      setProducts(items);
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    }
+  }
+
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gateway]);
+
+  function toggleRoute(route: string) {
+    setRoutes((current) =>
+      current.includes(route)
+        ? current.filter((item) => item !== route)
+        : [...current, route],
+    );
+  }
+
+  async function createProduct() {
+    if (!gateway) {
+      setNotice({ kind: "error", text: "Select a gateway first." });
+      return;
+    }
+    if (!name.trim() || routes.length === 0) {
+      setNotice({
+        kind: "error",
+        text: "A product needs a DNS-label name and at least one route.",
+      });
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const product = await api.createProduct(NAMESPACE, {
+        name: name.trim(),
+        title: title.trim() || name.trim(),
+        description: description.trim(),
+        version: version.trim() || "v1",
+        gateway,
+        routes,
+        docsUrl: docsUrl.trim(),
+        state: "draft",
+        listed: true,
+      });
+      setName("");
+      setTitle("");
+      setDescription("");
+      setVersion("v1");
+      setRoutes([]);
+      setDocsUrl("");
+      setNotice({
+        kind: "ok",
+        text: `Product ${product.name} created as a draft. Publish it when it is ready.`,
+      });
+      await load();
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function update(
+    product: ApiProductSummary,
+    patch: {
+      state?: "draft" | "published";
+      listed?: boolean;
+    },
+  ) {
+    setBusy(true);
+    try {
+      await api.updateProduct(NAMESPACE, product.name, patch);
+      setNotice({
+        kind: "ok",
+        text:
+          patch.state === "published"
+            ? `${product.name} published.`
+            : patch.state === "draft"
+              ? `${product.name} unpublished.`
+              : patch.listed
+                ? `${product.name} is now listed in the developer portal.`
+                : `${product.name} is no longer listed, but direct links still work.`,
+      });
+      await load();
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove(product: ApiProductSummary, force = false) {
+    if (!force && !window.confirm(`Delete product ${product.name}?`)) return;
+    setBusy(true);
+    try {
+      await api.deleteProduct(NAMESPACE, product.name, force);
+      setNotice({ kind: "ok", text: `Product ${product.name} deleted.` });
+      await load();
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "product_in_use") {
+        if (
+          window.confirm(
+            "This product still has subscriptions. Delete it and all of them?",
+          )
+        ) {
+          await remove(product, true);
+          return;
+        }
+      }
+      setNotice({ kind: "error", text: describeError(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyLink(product: ApiProductSummary) {
+    const link = `${window.location.origin}${product.portalPath ?? `/developer/catalog/${product.name}`}`;
+    try {
+      await navigator.clipboard.writeText(link);
+      setNotice({ kind: "ok", text: `Copied ${link}` });
+    } catch {
+      setNotice({ kind: "error", text: `Direct link: ${link}` });
+    }
+  }
+
+  return (
+    <div className="stack">
+      <p className="muted small">
+        Products group routes from this gateway. Publishing makes access
+        approvable; the listed toggle controls developer-portal discovery.
+        Unlisted products stay available by direct link.
+      </p>
+
+      <details className="examples" open={products.length === 0}>
+        <summary>New product</summary>
+        <div className="card">
+          <div className="card-grid">
+            <Field label="Name (DNS label)">
+              <input
+                value={name}
+                placeholder="weather-api"
+                onChange={(event) => setName(event.target.value)}
+              />
+            </Field>
+            <Field label="Title">
+              <input
+                value={title}
+                placeholder="Weather API"
+                onChange={(event) => setTitle(event.target.value)}
+              />
+            </Field>
+            <Field label="Version">
+              <input
+                value={version}
+                onChange={(event) => setVersion(event.target.value)}
+              />
+            </Field>
+            <Field label="Docs URL">
+              <input
+                value={docsUrl}
+                placeholder="https://docs.example.com/weather"
+                onChange={(event) => setDocsUrl(event.target.value)}
+              />
+            </Field>
+          </div>
+          <Field label="Description">
+            <textarea
+              rows={2}
+              value={description}
+              onChange={(event) => setDescription(event.target.value)}
+            />
+          </Field>
+          <div className="route-picker">
+            <span className="muted small">Routes in this product</span>
+            {routeIds.length === 0 ? (
+              <span className="muted small">
+                Add routes to the gateway draft first.
+              </span>
+            ) : (
+              routeIds.map((route) => (
+                <label className="check" key={route}>
+                  <input
+                    type="checkbox"
+                    checked={routes.includes(route)}
+                    onChange={() => toggleRoute(route)}
+                  />
+                  {route}
+                </label>
+              ))
+            )}
+          </div>
+          <div className="actions">
+            <button onClick={createProduct} disabled={busy || !canPublish}>
+              Create product
+            </button>
+          </div>
+        </div>
+      </details>
+
+      {products.length === 0 ? (
+        <p className="muted">No products on this gateway yet.</p>
+      ) : (
+        <table className="cred-table catalog-table">
+          <thead>
+            <tr>
+              <th>Product</th>
+              <th>Routes</th>
+              <th>State</th>
+              <th>Portal</th>
+              <th>Subscriptions</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {products.map((product) => (
+              <tr key={product.name}>
+                <td>
+                  <div>
+                    <strong>{product.title}</strong>{" "}
+                    <span className="muted small">{product.version}</span>
+                  </div>
+                  <div className="muted small mono">{product.name}</div>
+                </td>
+                <td className="small">{product.routes.join(", ")}</td>
+                <td>
+                  <span
+                    className={`phase phase-${product.state === "published" ? "ready" : "pending"}`}
+                  >
+                    {product.state}
+                  </span>
+                </td>
+                <td>
+                  {product.state === "published" ? (
+                    <button
+                      className="link"
+                      disabled={busy || !canPublish}
+                      onClick={() =>
+                        update(product, { listed: !product.listed })
+                      }
+                    >
+                      {product.listed ? "listed" : "unlisted"}
+                    </button>
+                  ) : (
+                    <span className="muted small">—</span>
+                  )}
+                </td>
+                <td className="small">
+                  {product.pendingSubscriptions} pending ·{" "}
+                  {product.approvedSubscriptions} approved
+                </td>
+                <td>
+                  <div className="actions">
+                    {product.state === "published" ? (
+                      <>
+                        <button
+                          className="link"
+                          disabled={busy || !canPublish}
+                          onClick={() => update(product, { state: "draft" })}
+                        >
+                          Unpublish
+                        </button>
+                        <button
+                          className="link"
+                          onClick={() => copyLink(product)}
+                        >
+                          Copy link
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        className="primary small"
+                        disabled={busy || !canPublish}
+                        onClick={() => update(product, { state: "published" })}
+                      >
+                        Publish
+                      </button>
+                    )}
+                    <button
+                      className="danger small"
+                      disabled={busy || !canPublish}
+                      onClick={() => remove(product)}
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
+      {notice.text && <div className={`notice ${notice.kind}`}>{notice.text}</div>}
+    </div>
+  );
+}
+
+function SubscriptionsPanel({
+  gateway,
+  canPublish,
+}: {
+  gateway: string;
+  canPublish: boolean;
+}) {
+  const [items, setItems] = useState<SubscriptionSummary[]>([]);
+  const [phase, setPhase] = useState<"pending" | "all">("pending");
+  const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
+  const [busy, setBusy] = useState(false);
+
+  async function load() {
+    try {
+      const { items: next } = await api.listSubscriptions(NAMESPACE, {
+        gateway: gateway || undefined,
+        phase: phase === "pending" ? "pending" : undefined,
+      });
+      setItems(next);
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    }
+  }
+
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gateway, phase]);
+
+  async function decide(
+    subscription: SubscriptionSummary,
+    action: "approve" | "reject" | "revoke",
+  ) {
+    let reason = "";
+    if (action !== "approve") {
+      const answer = window.prompt(
+        `${action === "reject" ? "Rejection" : "Revocation"} reason (optional)`,
+        "",
+      );
+      if (answer === null) return;
+      reason = answer;
+    }
+    setBusy(true);
+    try {
+      await api.decideSubscription(NAMESPACE, subscription.name, action, reason);
+      setNotice({
+        kind: "ok",
+        text: `${subscription.consumer} → ${subscription.product} ${action}d.`,
+      });
+      await load();
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="stack">
+      <div className="actions">
+        <label className="inline">
+          show
+          <select
+            value={phase}
+            onChange={(event) =>
+              setPhase(event.target.value as "pending" | "all")
+            }
+          >
+            <option value="pending">pending</option>
+            <option value="all">all</option>
+          </select>
+        </label>
+        <button className="link" onClick={load} disabled={busy}>
+          Refresh
+        </button>
+      </div>
+
+      {items.length === 0 ? (
+        <p className="muted">
+          {phase === "pending"
+            ? "No pending subscription requests."
+            : "No subscriptions yet."}
+        </p>
+      ) : (
+        <table className="cred-table">
+          <thead>
+            <tr>
+              <th>Consumer</th>
+              <th>Product</th>
+              <th>Phase</th>
+              <th>Request</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((subscription) => (
+              <tr key={subscription.name}>
+                <td className="mono">{subscription.consumer}</td>
+                <td>
+                  <div>
+                    {subscription.productTitle ?? subscription.product}
+                  </div>
+                  <div className="muted small mono">
+                    {subscription.product}
+                  </div>
+                </td>
+                <td>
+                  <span className={`phase phase-${subscription.phase === "approved" ? "ready" : subscription.phase === "pending" ? "pending" : "invalid"}`}>
+                    {subscription.phase}
+                  </span>
+                  {subscription.reason && (
+                    <div className="muted small">{subscription.reason}</div>
+                  )}
+                </td>
+                <td className="small">{subscription.message || "—"}</td>
+                <td>
+                  <div className="actions">
+                    {subscription.phase === "pending" && (
+                      <>
+                        <button
+                          className="primary small"
+                          disabled={busy || !canPublish}
+                          onClick={() => decide(subscription, "approve")}
+                        >
+                          Approve
+                        </button>
+                        <button
+                          className="danger small"
+                          disabled={busy || !canPublish}
+                          onClick={() => decide(subscription, "reject")}
+                        >
+                          Reject
+                        </button>
+                      </>
+                    )}
+                    {subscription.phase === "approved" && (
+                      <button
+                        className="danger small"
+                        disabled={busy || !canPublish}
+                        onClick={() => decide(subscription, "revoke")}
+                      >
+                        Revoke
+                      </button>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
+      {notice.text && <div className={`notice ${notice.kind}`}>{notice.text}</div>}
+    </div>
+  );
+}
 
 function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
   const [items, setItems] = useState<ConsumerSummary[]>([]);

@@ -10,6 +10,7 @@ use tokio::sync::{watch, Notify};
 
 use crate::auth::Authenticator;
 use crate::bff::Bff;
+use crate::catalog::{parse_resource_version, CatalogStore};
 use gateway_config::{CompiledOAuth, CompiledOAuthClient};
 use gateway_jwks::{JwksCache, JwksOptions, JwksStore};
 
@@ -74,6 +75,8 @@ pub struct AppState {
     /// Keycloak Admin API access for consumer OAuth2 clients.
     pub keycloak: Option<Arc<KeycloakAdmin>>,
     pub registry: Arc<SnapshotRegistry>,
+    /// In-memory read model for catalog products and subscriptions.
+    pub catalog: Arc<CatalogStore>,
     /// Wakes the reconcile loop immediately after a publish or rollback.
     pub notify: Arc<Notify>,
     pub reconcile: Arc<RwLock<ReconcileStatus>>,
@@ -172,6 +175,7 @@ impl AppState {
             consumer_bff,
             keycloak,
             registry: Arc::new(SnapshotRegistry::default()),
+            catalog: Arc::new(CatalogStore::default()),
             notify: Arc::new(Notify::new()),
             reconcile: Arc::new(RwLock::new(ReconcileStatus::default())),
             leader: Arc::new(AtomicBool::new(false)),
@@ -190,43 +194,59 @@ impl AppState {
         kube::Api::namespaced(self.kube.clone(), &self.settings.namespace)
     }
 
+    pub fn product_api(&self) -> kube::Api<crate::crd::ApiProduct> {
+        kube::Api::namespaced(self.kube.clone(), &self.settings.namespace)
+    }
+
+    pub fn subscription_api(&self) -> kube::Api<crate::crd::Subscription> {
+        kube::Api::namespaced(self.kube.clone(), &self.settings.namespace)
+    }
+
     /// OAuth2 provider settings plus the consumers that have a Keycloak client.
-    pub async fn oauth_provider(&self) -> Option<CompiledOAuth> {
+    /// The second value is the consumer list's resourceVersion, used as part of
+    /// the snapshot auth generation.
+    pub async fn oauth_provider(&self) -> Option<(CompiledOAuth, u64)> {
         let options = self.settings.oauth.as_ref()?;
 
-        let clients = match self
+        let (clients, generation) = match self
             .consumer_api()
             .list(&kube::api::ListParams::default())
             .await
         {
-            Ok(consumers) => consumers
-                .items
-                .iter()
-                .filter_map(|consumer| {
-                    let client_id = consumer.spec.oauth_client_id.trim();
-                    let name = consumer.metadata.name.clone()?;
-                    if client_id.is_empty() {
-                        None
-                    } else {
-                        Some(CompiledOAuthClient {
-                            client_id: client_id.to_string(),
-                            consumer: name,
-                        })
-                    }
-                })
-                .collect(),
+            Ok(consumers) => (
+                consumers
+                    .items
+                    .iter()
+                    .filter_map(|consumer| {
+                        let client_id = consumer.spec.oauth_client_id.trim();
+                        let name = consumer.metadata.name.clone()?;
+                        if client_id.is_empty() {
+                            None
+                        } else {
+                            Some(CompiledOAuthClient {
+                                client_id: client_id.to_string(),
+                                consumer: name,
+                            })
+                        }
+                    })
+                    .collect(),
+                parse_resource_version(consumers.metadata.resource_version.as_deref()),
+            ),
             Err(err) => {
                 tracing::warn!(error = %err, "could not list consumers for OAuth mapping");
-                Vec::new()
+                (Vec::new(), 0)
             }
         };
 
-        Some(CompiledOAuth {
-            issuer: options.issuer.clone(),
-            jwks: options.jwks.clone(),
-            audiences: vec![options.audience.clone()],
-            clients,
-        })
+        Some((
+            CompiledOAuth {
+                issuer: options.issuer.clone(),
+                jwks: options.jwks.clone(),
+                audiences: vec![options.audience.clone()],
+                clients,
+            },
+            generation,
+        ))
     }
 
     pub fn trigger_reconcile(&self) {

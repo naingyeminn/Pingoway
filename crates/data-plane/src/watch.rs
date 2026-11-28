@@ -84,10 +84,12 @@ async fn apply(
     let current = store.load();
     if is_stale(&snapshot, &current) {
         log::warn!(
-            "ignoring stale snapshot {} (sequence {}) from a lagging control-plane replica; current sequence is {}",
+            "ignoring stale snapshot {} (sequence {}, auth generation {}) from a lagging control-plane replica; current is sequence {}, auth generation {}",
             snapshot.hash,
             snapshot.sequence,
-            current.sequence
+            snapshot.auth_generation,
+            current.sequence,
+            current.auth_generation
         );
         let _ = client
             .ack(AckRequest {
@@ -95,7 +97,7 @@ async fn apply(
                 gateway: config.gateway.clone(),
                 hash: snapshot.hash.clone(),
                 applied: false,
-                message: "stale sequence".to_string(),
+                message: "stale sequence or auth generation".to_string(),
             })
             .await;
         return Ok(());
@@ -138,6 +140,7 @@ async fn apply(
 
 fn is_stale(next: &CompiledSnapshot, current: &CompiledSnapshot) -> bool {
     next.sequence < current.sequence
+        || (next.sequence == current.sequence && next.auth_generation < current.auth_generation)
 }
 
 #[cfg(test)]
@@ -148,6 +151,7 @@ mod tests {
     fn rejects_older_sequences_but_accepts_equal_and_newer() {
         let mut current = CompiledSnapshot::empty("edge");
         current.sequence = 7;
+        current.auth_generation = 10;
         let mut older = CompiledSnapshot::empty("edge");
         older.sequence = 6;
         let mut newer = CompiledSnapshot::empty("edge");
@@ -157,5 +161,20 @@ mod tests {
         assert!(is_stale(&older, &current));
         assert!(!is_stale(&same, &current));
         assert!(!is_stale(&newer, &current));
+    }
+
+    #[test]
+    fn rejects_older_grants_at_the_same_sequence() {
+        let mut current = CompiledSnapshot::empty("edge");
+        current.sequence = 7;
+        current.auth_generation = 10;
+
+        let mut older_grant = current.clone();
+        older_grant.auth_generation = 9;
+        assert!(is_stale(&older_grant, &current));
+
+        let mut newer_grant = current.clone();
+        newer_grant.auth_generation = 11;
+        assert!(!is_stale(&newer_grant, &current));
     }
 }

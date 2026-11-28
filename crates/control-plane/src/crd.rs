@@ -126,3 +126,148 @@ pub const GATEWAY_LABEL: &str = "pingoway.dev/gateway";
 pub fn gateway_label(gateway: &str) -> String {
     format!("{GATEWAY_LABEL}={gateway}")
 }
+
+/// A publisher-curated API product. Products group gateway routes and are what
+/// developers browse and subscribe to.
+#[derive(CustomResource, Deserialize, Serialize, Clone, Debug)]
+#[kube(
+    group = "gateway.pingoway.dev",
+    version = "v1alpha1",
+    kind = "ApiProduct",
+    plural = "apiproducts",
+    shortname = "product",
+    namespaced,
+    schema = "disabled"
+)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiProductSpec {
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_version")]
+    pub version: String,
+    /// Gateway whose routes this product exposes.
+    pub gateway: String,
+    /// Route ids from the gateway's draft/active bundle.
+    #[serde(default)]
+    pub routes: Vec<String>,
+    #[serde(default)]
+    pub docs_url: String,
+    #[serde(default)]
+    pub state: ProductState,
+    /// Portal discoverability. Unlisted products stay published and remain
+    /// reachable by direct link; this is not an authorization boundary.
+    #[serde(default)]
+    pub listed: bool,
+}
+
+fn default_version() -> String {
+    "v1".to_string()
+}
+
+impl Default for ApiProductSpec {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            description: String::new(),
+            version: default_version(),
+            gateway: String::new(),
+            routes: Vec::new(),
+            docs_url: String::new(),
+            state: ProductState::Draft,
+            listed: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProductState {
+    #[default]
+    Draft,
+    Published,
+}
+
+impl ProductState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Published => "published",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "draft" => Some(Self::Draft),
+            "published" => Some(Self::Published),
+            _ => None,
+        }
+    }
+}
+
+/// A developer's request for access to an API product.
+#[derive(CustomResource, Deserialize, Serialize, Clone, Debug)]
+#[kube(
+    group = "gateway.pingoway.dev",
+    version = "v1alpha1",
+    kind = "Subscription",
+    plural = "subscriptions",
+    shortname = "sub",
+    namespaced,
+    status = "SubscriptionStatus",
+    schema = "disabled"
+)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionSpec {
+    pub consumer: String,
+    pub product: String,
+    #[serde(default)]
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionStatus {
+    #[serde(default)]
+    pub phase: SubscriptionPhase,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub decided_by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubscriptionPhase {
+    #[default]
+    Pending,
+    Approved,
+    Rejected,
+    Revoked,
+    Cancelled,
+}
+
+impl SubscriptionPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Approved => "approved",
+            Self::Rejected => "rejected",
+            Self::Revoked => "revoked",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "pending" => Some(Self::Pending),
+            "approved" => Some(Self::Approved),
+            "rejected" => Some(Self::Rejected),
+            "revoked" => Some(Self::Revoked),
+            "cancelled" => Some(Self::Cancelled),
+            _ => None,
+        }
+    }
+}

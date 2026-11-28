@@ -150,6 +150,31 @@ impl ProxyHttp for GatewayProxy {
                                 .collect()
                         })
                         .unwrap_or_default();
+                    let subscription_gated = policy
+                        .config
+                        .get("subscriptions")
+                        .and_then(|value| value.as_bool())
+                        .unwrap_or(false);
+
+                    // Access is the union of explicitly listed consumers and
+                    // approved catalog grants for this route. Without the
+                    // subscription flag, an empty list keeps the historical
+                    // "any authenticated consumer" behaviour.
+                    let mut allowed_consumers = consumers;
+                    if subscription_gated {
+                        for consumer in snapshot.granted_consumers(&route.id) {
+                            if !allowed_consumers.iter().any(|known| known == consumer) {
+                                allowed_consumers.push(consumer.to_string());
+                            }
+                        }
+                    }
+                    let allowed: Option<&[String]> =
+                        if !subscription_gated && allowed_consumers.is_empty() {
+                            None
+                        } else {
+                            Some(&allowed_consumers)
+                        };
+
                     let scopes: Vec<String> = policy
                         .config
                         .get("scopes")
@@ -175,7 +200,7 @@ impl ProxyHttp for GatewayProxy {
                                 &snapshot,
                                 &self.oauth,
                                 token,
-                                &consumers,
+                                allowed,
                                 &scopes,
                             )
                             .await
@@ -213,7 +238,7 @@ impl ProxyHttp for GatewayProxy {
                         .unwrap_or("x-api-key");
                     let provided = header_value(session, header).unwrap_or_default();
 
-                    match credentials::verify(&snapshot, &consumers, &provided) {
+                    match credentials::verify(&snapshot, allowed, &provided) {
                         Ok(credential) => {
                             ctx.consumer = Some(credential.consumer.clone());
                         }
