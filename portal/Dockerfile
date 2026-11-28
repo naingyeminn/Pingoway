@@ -9,7 +9,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY . .
 ARG VITE_API_BASE=""
-ARG VITE_NAMESPACE="default"
+ARG VITE_NAMESPACE="pingoway"
 ENV VITE_API_BASE=$VITE_API_BASE
 ENV VITE_NAMESPACE=$VITE_NAMESPACE
 RUN npm run build
