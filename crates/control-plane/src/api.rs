@@ -160,6 +160,7 @@ async fn healthz() -> &'static str {
 /// taking the API out of service: static tokens and the last snapshot still
 /// work while Keycloak is down.
 async fn readyz(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
+    let reconcile = state.reconcile_status();
     let oidc = state.authenticator.jwks_status();
     let bff = state.bff.as_ref().map(|bff| bff.jwks_status());
 
@@ -171,7 +172,10 @@ async fn readyz(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
         || bff.as_ref().is_some_and(|status| status.degraded());
     let degraded = oidc_missing || bff_missing || stale;
 
-    let code = if state.settings.require_jwks && (oidc_missing || bff_missing) {
+    let starting = reconcile.successes == 0;
+    let code = if starting {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else if state.settings.require_jwks && (oidc_missing || bff_missing) {
         StatusCode::SERVICE_UNAVAILABLE
     } else {
         StatusCode::OK
@@ -180,7 +184,8 @@ async fn readyz(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
     (
         code,
         Json(json!({
-            "status": if degraded { "degraded" } else { "ok" },
+            "status": if starting { "starting" } else if degraded { "degraded" } else { "ok" },
+            "reconcile": reconcile,
             "auth": {
                 "mode": state.authenticator.mode(),
                 "staticTokens": state.authenticator.has_static_tokens(),
@@ -404,6 +409,36 @@ struct PublishRequest {
     message: String,
 }
 
+async fn patch_active_revision(
+    state: &AppState,
+    gateway: &str,
+    revision: &str,
+) -> Result<(), ApiError> {
+    for _ in 0..8 {
+        let current = state.gateway_api().get(gateway).await?;
+        let patch = json!({
+            "metadata": { "resourceVersion": current.metadata.resource_version },
+            "spec": { "activeRevision": revision }
+        });
+        match state
+            .gateway_api()
+            .patch(gateway, &PatchParams::default(), &Patch::Merge(&patch))
+            .await
+        {
+            Ok(_) => return Ok(()),
+            Err(kube::Error::Api(response)) if response.code == 409 => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Err(ApiError::new(
+        StatusCode::CONFLICT,
+        "publish_conflict",
+        "could not update the active revision after repeated conflicts",
+    ))
+}
+
 async fn publish(
     State(state): State<AppState>,
     auth: Auth,
@@ -414,70 +449,81 @@ async fn publish(
     auth.require(Role::Publisher)?;
     let body = body.map(|Json(body)| body).unwrap_or_default();
 
-    let gateway = state.gateway_api().get(&gw).await?;
-    let revisions = list_revisions_for(&state, &gw).await?;
-    let sequence = revisions
-        .first()
-        .map(|revision| revision.spec.sequence + 1)
-        .unwrap_or(1);
+    for _ in 0..8 {
+        let gateway = state.gateway_api().get(&gw).await?;
+        let revisions = list_revisions_for(&state, &gw).await?;
+        let sequence = revisions
+            .first()
+            .map(|revision| revision.spec.sequence + 1)
+            .unwrap_or(1);
 
-    let now = Utc::now().to_rfc3339();
-    let compiled =
-        compile_for_validation(&state, &gateway.spec.bundle, &gw, sequence, &now).await?;
+        let now = Utc::now().to_rfc3339();
+        let compiled =
+            compile_for_validation(&state, &gateway.spec.bundle, &gw, sequence, &now).await?;
 
-    let revision_name = format!("{gw}-{sequence:06}");
+        let revision_name = format!("{gw}-{sequence:06}");
+        let mut labels = BTreeMap::new();
+        labels.insert(GATEWAY_LABEL.to_string(), gw.clone());
+        labels.insert("pingoway.dev/publisher".to_string(), auth.0.name.clone());
 
-    let mut labels = BTreeMap::new();
-    labels.insert(GATEWAY_LABEL.to_string(), gw.clone());
-    labels.insert("pingoway.dev/publisher".to_string(), auth.0.name.clone());
+        let revision = ConfigRevision {
+            metadata: ObjectMeta {
+                name: Some(revision_name.clone()),
+                labels: Some(labels),
+                ..ObjectMeta::default()
+            },
+            spec: ConfigRevisionSpec {
+                gateway: gw.clone(),
+                sequence,
+                hash: compiled.hash.clone(),
+                message: body.message.clone(),
+                author: auth.0.name.clone(),
+                created_at: now,
+                bundle: gateway.spec.bundle.clone(),
+            },
+        };
 
-    let revision = ConfigRevision {
-        metadata: ObjectMeta {
-            name: Some(revision_name.clone()),
-            labels: Some(labels),
-            ..ObjectMeta::default()
-        },
-        spec: ConfigRevisionSpec {
-            gateway: gw.clone(),
-            sequence,
-            hash: compiled.hash.clone(),
-            message: body.message,
-            author: auth.0.name.clone(),
-            created_at: now,
-            bundle: gateway.spec.bundle.clone(),
-        },
-    };
+        match state
+            .revision_api()
+            .create(&PostParams::default(), &revision)
+            .await
+        {
+            Ok(_) => {}
+            Err(kube::Error::Api(response)) if response.code == 409 => {
+                // Another publisher took this sequence; relist and retry.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
+            Err(err) => return Err(err.into()),
+        }
 
-    state
-        .revision_api()
-        .create(&PostParams::default(), &revision)
-        .await?;
+        patch_active_revision(&state, &gw, &revision_name).await?;
+        state.trigger_reconcile();
 
-    let patch = json!({ "spec": { "activeRevision": revision_name } });
-    state
-        .gateway_api()
-        .patch(&gw, &PatchParams::default(), &Patch::Merge(&patch))
-        .await?;
+        tracing::info!(
+            target: "audit",
+            action = "revision.publish",
+            actor = %auth.0.name,
+            roles = %auth.0.roles_csv(),
+            gateway = %gw,
+            revision = %revision_name,
+            hash = %compiled.hash,
+            "published revision"
+        );
 
-    state.trigger_reconcile();
+        return Ok(Json(json!({
+            "revision": revision_name,
+            "sequence": sequence,
+            "hash": compiled.hash,
+            "summary": snapshot_summary(&compiled),
+        })));
+    }
 
-    tracing::info!(
-        target: "audit",
-        action = "revision.publish",
-        actor = %auth.0.name,
-        roles = %auth.0.roles_csv(),
-        gateway = %gw,
-        revision = %revision_name,
-        hash = %compiled.hash,
-        "published revision"
-    );
-
-    Ok(Json(json!({
-        "revision": revision_name,
-        "sequence": sequence,
-        "hash": compiled.hash,
-        "summary": snapshot_summary(&compiled),
-    })))
+    Err(ApiError::new(
+        StatusCode::CONFLICT,
+        "publish_conflict",
+        "could not allocate a revision after repeated conflicts",
+    ))
 }
 
 async fn list_revisions(
@@ -513,11 +559,7 @@ async fn rollback(
         )));
     }
 
-    let patch = json!({ "spec": { "activeRevision": revision_name } });
-    state
-        .gateway_api()
-        .patch(&gw, &PatchParams::default(), &Patch::Merge(&patch))
-        .await?;
+    patch_active_revision(&state, &gw, &revision_name).await?;
 
     state.trigger_reconcile();
     tracing::info!(

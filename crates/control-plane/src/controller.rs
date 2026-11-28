@@ -64,8 +64,7 @@ fn spawn_watchers(state: &AppState) {
     watch(state.clone(), state.revision_api(), None);
     watch(state.clone(), state.consumer_api(), None);
 
-    let secrets: Api<Secret> =
-        Api::namespaced(state.kube.clone(), &state.settings.namespace);
+    let secrets: Api<Secret> = Api::namespaced(state.kube.clone(), &state.settings.namespace);
     watch(
         state.clone(),
         secrets,
@@ -250,6 +249,11 @@ async fn set_status(
     gateway: &Gateway,
     desired: GatewayStatus,
 ) -> anyhow::Result<()> {
+    // Status is the only shared write in the reconcile loop; serialize it
+    // through the elected leader while every replica keeps compiling.
+    if !state.is_leader() {
+        return Ok(());
+    }
     if same_status(gateway.status.as_ref(), &desired) {
         return Ok(());
     }

@@ -75,8 +75,13 @@ if [ -z "$access_token" ]; then
 fi
 echo "    token: ${#access_token} chars"
 
-code="$(curl -s "${curl_opts[@]}" -o /dev/null -w '%{http_code}' \
-  -H "authorization: Bearer ${access_token}" "$API_URL/")"
+code=""
+for _ in $(seq 1 15); do
+  code="$(curl -s "${curl_opts[@]}" -o /dev/null -w '%{http_code}' \
+    -H "authorization: Bearer ${access_token}" "$API_URL/")"
+  [ "$code" = "200" ] && break
+  sleep 1
+done
 echo "    api (oauth2) -> ${code}"
 [ "$code" = "200" ] || exit 1
 

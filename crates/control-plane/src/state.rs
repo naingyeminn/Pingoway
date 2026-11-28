@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use chrono::Utc;
@@ -58,6 +59,7 @@ pub struct ReconcileStatus {
     pub last_error: Option<String>,
     pub last_trigger: Option<String>,
     pub reconciles: u64,
+    pub successes: u64,
 }
 
 #[derive(Clone)]
@@ -75,6 +77,7 @@ pub struct AppState {
     /// Wakes the reconcile loop immediately after a publish or rollback.
     pub notify: Arc<Notify>,
     pub reconcile: Arc<RwLock<ReconcileStatus>>,
+    pub leader: Arc<AtomicBool>,
 }
 
 async fn jwks_cache(
@@ -171,6 +174,7 @@ impl AppState {
             registry: Arc::new(SnapshotRegistry::default()),
             notify: Arc::new(Notify::new()),
             reconcile: Arc::new(RwLock::new(ReconcileStatus::default())),
+            leader: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -239,8 +243,15 @@ impl AppState {
         let mut status = self.reconcile.write().expect("reconcile status poisoned");
         status.last_finished = Some(Utc::now().to_rfc3339());
         status.duration_ms = Some(duration_ms);
+        if error.is_none() {
+            status.successes = status.successes.saturating_add(1);
+        }
         status.last_error = error;
         status.reconciles = status.reconciles.saturating_add(1);
+    }
+
+    pub fn is_leader(&self) -> bool {
+        self.leader.load(Ordering::Relaxed)
     }
 
     pub fn reconcile_status(&self) -> ReconcileStatus {

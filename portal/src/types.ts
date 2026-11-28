@@ -83,7 +83,7 @@ export interface JwksStatus {
 }
 
 export interface Readiness {
-  status: "ok" | "degraded";
+  status: "ok" | "degraded" | "starting";
   auth: {
     mode: string;
     staticTokens: boolean;

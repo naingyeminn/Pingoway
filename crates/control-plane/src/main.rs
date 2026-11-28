@@ -7,6 +7,7 @@ mod crd;
 mod distributor;
 mod error;
 mod jwks;
+mod leader;
 mod oauth;
 mod state;
 
@@ -62,6 +63,7 @@ async fn main() -> anyhow::Result<()> {
         "publisher authentication configured"
     );
 
+    leader::spawn(state.clone());
     controller::spawn(state.clone());
 
     tokio::try_join!(api::serve(state.clone()), distributor::serve(state))?;

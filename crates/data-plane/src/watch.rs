@@ -80,7 +80,27 @@ async fn apply(
     if !snapshot.verify() {
         anyhow::bail!("snapshot payload failed hash verification");
     }
-    if store.load().hash == snapshot.hash {
+
+    let current = store.load();
+    if is_stale(&snapshot, &current) {
+        log::warn!(
+            "ignoring stale snapshot {} (sequence {}) from a lagging control-plane replica; current sequence is {}",
+            snapshot.hash,
+            snapshot.sequence,
+            current.sequence
+        );
+        let _ = client
+            .ack(AckRequest {
+                node_id: config.node_id.clone(),
+                gateway: config.gateway.clone(),
+                hash: snapshot.hash.clone(),
+                applied: false,
+                message: "stale sequence".to_string(),
+            })
+            .await;
+        return Ok(());
+    }
+    if current.hash == snapshot.hash {
         return Ok(());
     }
 
@@ -114,4 +134,28 @@ async fn apply(
     );
 
     Ok(())
+}
+
+fn is_stale(next: &CompiledSnapshot, current: &CompiledSnapshot) -> bool {
+    next.sequence < current.sequence
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_older_sequences_but_accepts_equal_and_newer() {
+        let mut current = CompiledSnapshot::empty("edge");
+        current.sequence = 7;
+        let mut older = CompiledSnapshot::empty("edge");
+        older.sequence = 6;
+        let mut newer = CompiledSnapshot::empty("edge");
+        newer.sequence = 8;
+        let same = current.clone();
+
+        assert!(is_stale(&older, &current));
+        assert!(!is_stale(&same, &current));
+        assert!(!is_stale(&newer, &current));
+    }
 }

@@ -49,7 +49,7 @@ memory atomically.
 | **Immutable `ConfigRevision` + `activeRevision` pointer** | etcd keeps only the latest object, so publish history is modelled explicitly. Publish and rollback are one atomic pointer move, not a re-apply of many objects. |
 | **Compiled snapshots**, not raw specs, reach the data plane | Routing decisions are pre-flattened and pre-sorted; the hot path does no referencing, validation, or database lookups. |
 | **blake3 hash identity** | Health, acks, dedupe and rollback all key off one value. A data plane refuses a payload whose hash does not match. |
-| **gRPC watch + Kubernetes watches** | Sub-second propagation, idempotent reconnects via `last_hash`, and a periodic full resync (default 300s) as a safety net for missed events. |
+| **gRPC watch + Kubernetes watches** | Sub-second propagation, idempotent reconnects via `last_hash`, a periodic full resync (default 300s) as a safety net, and a data-plane sequence guard against lagging replicas. |
 | **No Kubernetes credentials in the data plane** | It opens one outbound gRPC stream. Compromising a data plane pod does not give cluster access. |
 | **Last-known-good snapshot on disk** | Control plane outage does not become an outage. Cold-started pods still serve the last config they saw. |
 | **Analytics stay out of etcd** | Prometheus scrapes `/metrics`; request logs are stdout. etcd is config storage, not a time-series store. |
@@ -786,8 +786,15 @@ This is a working vertical slice, not a hardened deployment.
   swap in protobuf when size or CPU warrants it.
 - Upstream DNS is resolved per request (Pingora's `HttpPeer::new` path). Fine for
   a demo, but production needs a service-discovery integration or a DNS cache.
-- One control-plane replica. The design is stateless (state is in CRDs) but
-  leadership for the compiler loop is not implemented.
+- The control plane runs two active-active replicas. Each watches and compiles
+  independently; a `coordination.k8s.io/v1` Lease elects one replica to write
+  gateway status. Data planes reject a snapshot with a lower `sequence`, so a
+  reconnect to a lagging replica cannot roll traffic back.
+- The HA guarantee is only as good as the node topology. The demo kind cluster
+  has one node, so both replicas can be lost together; production needs
+  multiple nodes and a stricter topology spread/anti-affinity policy.
+- `/readyz` returns `503 starting` until the first successful reconcile, so a
+  new replica does not receive data-plane streams with an empty registry.
 - `ConfigRevision` history has no retention policy; long-lived gateways will
   accumulate revisions and eventually need pagination/pruning.
 - Keycloak uses embedded H2 with one replica and `strategy: Recreate`. That is
