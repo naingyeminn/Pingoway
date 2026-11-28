@@ -18,8 +18,10 @@ ROLE="${ROLE:-pingoway-publisher}"
 # Public issuer (browser) and in-cluster addresses are different: the browser
 # reaches Keycloak through a port-forward, the control plane fetches JWKS over
 # the Service.
-KEYCLOAK_PUBLIC="${KEYCLOAK_PUBLIC:-http://keycloak.127.0.0.1.nip.io:18081}"
-KEYCLOAK_INTERNAL="${KEYCLOAK_INTERNAL:-http://keycloak.pingoway.svc.cluster.local:8080}"
+KEYCLOAK_PUBLIC="${KEYCLOAK_PUBLIC:-https://keycloak.pingoway.test}"
+KEYCLOAK_INTERNAL="${KEYCLOAK_INTERNAL:-http://keycloak-service.pingoway.svc.cluster.local:8080}"
+KEYCLOAK_ADMIN_USER="${KEYCLOAK_ADMIN_USER:-admin}"
+KEYCLOAK_ADMIN_PASSWORD="${KEYCLOAK_ADMIN_PASSWORD:-admin}"
 
 for bin in kubectl curl jq python3; do
   command -v "$bin" >/dev/null || { echo "missing required command: $bin" >&2; exit 1; }
@@ -28,19 +30,34 @@ done
 kubectl config use-context "kind-${CLUSTER}" >/dev/null
 
 KC="/opt/keycloak/bin/kcadm.sh"
-kc() { kubectl -n "$NS" exec deploy/keycloak -- "$KC" "$@"; }
 
-echo "==> keycloak"
-kubectl apply -f deploy/optional/keycloak.yaml
-# The manifest carries a default public URL; override it for https ingress or
-# local port-forwarding and let the Deployment roll.
-kubectl -n "$NS" set env deployment/keycloak "KC_HOSTNAME=${KEYCLOAK_PUBLIC}" >/dev/null
-kubectl -n "$NS" rollout status deploy/keycloak --timeout=300s
+if ! kubectl get crd keycloaks.k8s.keycloak.org >/dev/null 2>&1; then
+  ./scripts/install-keycloak-operators.sh
+fi
+
+echo "==> keycloak operator resources"
+kubectl apply -f deploy/optional/keycloak.yaml >/dev/null
+for _ in $(seq 1 120); do
+  ready="$(kubectl -n "$NS" get keycloak keycloak -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)"
+  [ "$ready" = "True" ] && break
+  sleep 5
+done
+if [ "${ready:-}" != "True" ]; then
+  echo "Keycloak did not become Ready" >&2
+  kubectl -n "$NS" get keycloak keycloak -o yaml >&2 || true
+  exit 1
+fi
+
+KC_POD="${KEYCLOAK_POD:-$(kubectl -n "$NS" get pods \
+  -l app.kubernetes.io/managed-by=keycloak-operator,app.kubernetes.io/instance=keycloak \
+  -o jsonpath='{.items[0].metadata.name}')}"
+[ -n "$KC_POD" ] || { echo "no operator-managed Keycloak pod found" >&2; exit 1; }
+kc() { kubectl -n "$NS" exec "$KC_POD" -- "$KC" "$@"; }
 
 echo "==> waiting for the admin API"
-for _ in $(seq 1 90); do
+for _ in $(seq 1 120); do
   if kc config credentials --server http://localhost:8080 --realm master \
-      --user admin --password admin >/dev/null 2>&1; then
+      --user "$KEYCLOAK_ADMIN_USER" --password "$KEYCLOAK_ADMIN_PASSWORD" >/dev/null 2>&1; then
     break
   fi
   sleep 2
@@ -108,7 +125,7 @@ kubectl -n "$NS" rollout restart deployment/control-plane >/dev/null
 kubectl -n "$NS" rollout status deployment/control-plane --timeout=180s
 
 echo "==> minting a token via password grant"
-kubectl -n "$NS" port-forward svc/keycloak 18081:8080 >/dev/null 2>&1 & KPF=$!
+kubectl -n "$NS" port-forward svc/keycloak-service 18081:8080 >/dev/null 2>&1 & KPF=$!
 kubectl -n "$NS" port-forward svc/control-plane 18080:8080 >/dev/null 2>&1 & CPF=$!
 cleanup() { kill "$KPF" "$CPF" 2>/dev/null || true; }
 trap cleanup EXIT

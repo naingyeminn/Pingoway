@@ -21,8 +21,8 @@ CONSUMER_USER="${CONSUMER_USER:-bob}"
 CONSUMER_PASSWORD="${CONSUMER_PASSWORD:-bob}"
 API_PUBLIC="${API_PUBLIC:-https://api.pingoway.test}"
 PORTAL_URL="${PORTAL_URL:-http://127.0.0.1:15173}"
-KEYCLOAK_PUBLIC="${KEYCLOAK_PUBLIC:-http://keycloak.127.0.0.1.nip.io:18081}"
-KEYCLOAK_INTERNAL="${KEYCLOAK_INTERNAL:-http://keycloak.pingoway.svc.cluster.local:8080}"
+KEYCLOAK_PUBLIC="${KEYCLOAK_PUBLIC:-https://keycloak.pingoway.test}"
+KEYCLOAK_INTERNAL="${KEYCLOAK_INTERNAL:-http://keycloak-service.pingoway.svc.cluster.local:8080}"
 
 for bin in kubectl openssl curl; do
   command -v "$bin" >/dev/null || { echo "missing required command: $bin" >&2; exit 1; }
@@ -38,7 +38,12 @@ if ! ./scripts/keycloak-demo.sh >/tmp/pingoway-keycloak.log 2>&1; then
 fi
 
 KC="/opt/keycloak/bin/kcadm.sh"
-kc() { kubectl -n "$NS" exec deploy/keycloak -- "$KC" "$@"; }
+KC_POD="${KEYCLOAK_POD:-$(kubectl -n "$NS" get pods \
+  -l app.kubernetes.io/managed-by=keycloak-operator,app.kubernetes.io/instance=keycloak \
+  -o jsonpath='{.items[0].metadata.name}')}"
+[ -n "$KC_POD" ] || { echo "no operator-managed Keycloak pod found" >&2; exit 1; }
+kc() { kubectl -n "$NS" exec "$KC_POD" -- "$KC" "$@"; }
+kc config credentials --server http://localhost:8080 --realm master   --user "${KEYCLOAK_ADMIN_USER:-admin}"   --password "${KEYCLOAK_ADMIN_PASSWORD:-admin}" >/dev/null
 
 echo "==> BFF client ${CLIENT}"
 secret="$(openssl rand -hex 32)"
@@ -137,7 +142,7 @@ mapper_id="$(kc get "client-scopes/${scope_id}/protocol-mappers/models" -r "$REA
 if [ -n "$mapper_id" ]; then
   kc delete "client-scopes/${scope_id}/protocol-mappers/models/${mapper_id}" -r "$REALM" >/dev/null 2>&1 || true
 fi
-kubectl -n "$NS" exec -i deploy/keycloak -- "$KC" \
+kubectl -n "$NS" exec -i "$KC_POD" -- "$KC" \
   create "client-scopes/${scope_id}/protocol-mappers/models" -r "$REALM" -f - >/dev/null <<JSON
 {
   "name": "pingoway-audience",

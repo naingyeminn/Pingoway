@@ -1,93 +1,66 @@
-# Optional demo IdP: a single-node Keycloak for exercising OIDC login.
-# Not production-shaped (dev mode, embedded H2, bootstrap admin).
-apiVersion: apps/v1
-kind: Deployment
+# Keycloak Operator + CloudNativePG resources.
+#
+# Install the operators first:
+#   ./scripts/install-keycloak-operators.sh
+#
+# The public issuer stays https://keycloak.pingoway.test; Envoy terminates TLS
+# and the operator exposes the internal HTTP service as keycloak-service:8080.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
 metadata:
-  name: keycloak
-  namespace: pingoway
-  labels:
-    app: keycloak
-spec:
-  replicas: 1
-  # H2 is single-writer; never run two pods against the same volume.
-  strategy:
-    type: Recreate
-  selector:
-    matchLabels:
-      app: keycloak
-  template:
-    metadata:
-      labels:
-        app: keycloak
-    spec:
-      automountServiceAccountToken: false
-      securityContext:
-        fsGroup: 1000
-      containers:
-        - name: keycloak
-          image: quay.io/keycloak/keycloak:26.8.2
-          imagePullPolicy: IfNotPresent
-          args: ["start-dev"]
-          env:
-            - name: KC_BOOTSTRAP_ADMIN_USERNAME
-              value: admin
-            - name: KC_BOOTSTRAP_ADMIN_PASSWORD
-              value: admin
-            # Public issuer. The browser reaches this through the port-forward;
-            # nip.io resolves the loopback address without /etc/hosts. A name
-            # not recognised as `localhost` keeps Keycloak from forcing
-            # Secure/SameSite=None cookies on plain HTTP.
-            - name: KC_HOSTNAME
-              value: http://keycloak.127.0.0.1.nip.io:18081
-            - name: KC_HTTP_ENABLED
-              value: "true"
-            # Trust the Gateway's X-Forwarded-* headers when TLS terminates there.
-            - name: KC_PROXY_HEADERS
-              value: xforwarded
-          ports:
-            - name: http
-              containerPort: 8080
-          volumeMounts:
-            - name: data
-              mountPath: /opt/keycloak/data
-          readinessProbe:
-            httpGet:
-              path: /realms/master
-              port: http
-            initialDelaySeconds: 10
-            periodSeconds: 5
-            failureThreshold: 36
-          resources:
-            requests:
-              cpu: 200m
-              memory: 512Mi
-            limits:
-              memory: 1536Mi
-      volumes:
-        - name: data
-          persistentVolumeClaim:
-            claimName: keycloak-data
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: keycloak-data
+  name: keycloak-db
   namespace: pingoway
 spec:
-  accessModes: ["ReadWriteOnce"]
-  resources:
-    requests:
-      storage: 1Gi
+  # Kind is a single node; production should run 3 instances across nodes with
+  # backups configured.
+  instances: 3
+  storage:
+    size: 1Gi
+  bootstrap:
+    initdb:
+      database: keycloak
+      owner: keycloak
 ---
 apiVersion: v1
-kind: Service
+kind: Secret
+metadata:
+  name: keycloak-admin
+  namespace: pingoway
+type: Opaque
+stringData:
+  username: admin
+  password: admin
+---
+apiVersion: k8s.keycloak.org/v2beta1
+kind: Keycloak
 metadata:
   name: keycloak
   namespace: pingoway
 spec:
-  selector:
-    app: keycloak
-  ports:
-    - name: http
-      port: 8080
-      targetPort: http
+  instances: 2
+  image: quay.io/keycloak/keycloak:26.8.2
+  # The stock image is not pre-built; let Keycloak build on first start.
+  startOptimized: false
+  hostname:
+    hostname: https://keycloak.pingoway.test
+    strict: true
+  http:
+    httpEnabled: true
+  proxy:
+    headers: xforwarded
+  ingress:
+    enabled: false
+  db:
+    vendor: postgres
+    host: keycloak-db-rw
+    port: 5432
+    database: keycloak
+    usernameSecret:
+      name: keycloak-db-app
+      key: username
+    passwordSecret:
+      name: keycloak-db-app
+      key: password
+  bootstrapAdmin:
+    user:
+      secret: keycloak-admin

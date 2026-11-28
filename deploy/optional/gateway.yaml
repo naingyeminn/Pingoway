@@ -80,7 +80,7 @@ spec:
     - keycloak.pingoway.test
   rules:
     - backendRefs:
-        - name: keycloak
+        - name: keycloak-service
           port: 8080
 ---
 apiVersion: gateway.networking.k8s.io/v1
@@ -125,5 +125,5 @@ spec:
               type: ReplaceFullPath
               replaceFullPath: /realms/pingoway/protocol/openid-connect/token
       backendRefs:
-        - name: keycloak
+        - name: keycloak-service
           port: 8080
