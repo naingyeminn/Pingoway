@@ -11,6 +11,7 @@ mod jwks;
 mod leader;
 mod oauth;
 mod openapi;
+mod openapi_diff;
 mod state;
 
 use tracing_subscriber::EnvFilter;

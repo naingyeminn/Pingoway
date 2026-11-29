@@ -354,6 +354,8 @@ token is configured.
 | GET/POST | `/v1/namespaces/{ns}/catalog` | list / create API products |
 | POST | `/v1/namespaces/{ns}/catalog/import-openapi` | import an OpenAPI 3 spec into draft routes and a draft product |
 | GET | `/v1/namespaces/{ns}/catalog/{product}/openapi` | raw imported OpenAPI document |
+| PUT | `/v1/namespaces/{ns}/catalog/{product}/openapi` | reimport a spec (draft or publish) |
+| POST | `/v1/namespaces/{ns}/catalog/{product}/openapi/diff` | preview a reimport without writing |
 | GET/PATCH/DELETE | `/v1/namespaces/{ns}/catalog/{product}` | product detail, publish/unlist, delete (`?force=true` cascades subscriptions) |
 | GET | `/v1/namespaces/{ns}/subscriptions` | subscription queue (`phase`, `gateway`, `product`, `consumer`) |
 | GET | `/v1/namespaces/{ns}/subscriptions/summary` | pending/approved/rejected/revoked/cancelled counts |
@@ -740,7 +742,8 @@ POST /v1/namespaces/{ns}/catalog/import-openapi
 The import:
 
 - parses `info`, `servers`, `externalDocs`, paths, methods, operation IDs, summaries, and tags;
-- derives a static path prefix for each path and groups operations by prefix;
+- turns each path into an exact route: templates stay templates, literal paths match exactly;
+- groups methods by path and gives each route an id derived from the path pattern;
 - adds draft routes to the selected gateway;
 - creates a draft `ApiProduct` with operation metadata;
 - stores the raw document in a ConfigMap named `pingoway-openapi-<product>`;
@@ -748,6 +751,41 @@ The import:
 
 It never publishes automatically. The publisher reviews the generated routes and
 publishes the gateway revision and product explicitly.
+
+#### Reimporting
+
+Reimports are previewable and idempotent:
+
+```http
+POST /v1/namespaces/{ns}/catalog/{product}/openapi/diff
+{ "spec": "openapi: 3.0.3\n…", "prune": false }
+
+PUT /v1/namespaces/{ns}/catalog/{product}/openapi
+{
+  "spec": "openapi: 3.0.3\n…",
+  "mode": "publish",
+  "prune": false,
+  "ifMatch": "<gateway resourceVersion>"
+}
+```
+
+- Routes are matched on the parameter-erased path pattern, so reordering the
+  document or renaming a parameter (`{id}` → `{userId}`) keeps the route id and
+  its grants.
+- An identical document is a no-op: the response reports `unchanged: true` and
+  nothing is written.
+- `mode: "draft"` (default) updates the gateway draft and product metadata;
+  `mode: "publish"` also creates a revision atomically.
+- Routes that disappeared from the spec are reported as `orphaned` and kept.
+  Send `"prune": true` to delete them instead.
+- `breaking` lists removed operations, changed path matching, and host changes.
+- `ifMatch` rejects the write with `409 draft_conflict` if another publisher
+  changed the draft in the meantime.
+- Product metadata exposes `openapiHash`, `openapiHost`, `openapiUpstream`,
+  `openapiPolicies`, and `openapiRoutes` so later reimports and cleanup do not
+  need to re-specify them.
+- Deleting the product removes its generated routes from the draft when no other
+  product references them.
 
 ```bash
 ./scripts/openapi-demo.sh
@@ -767,11 +805,12 @@ Limitations:
 - Whole-segment OpenAPI templates such as `/pets/{id}` become exact routes.
 - Mixed segments such as `/files/{name}.json` fall back to their static prefix
   with a warning.
+- Breaking-change detection works at the operation and route level; required
+  parameters and schema changes are not compared yet.
 - External `$ref` URLs are not resolved.
 - Specs are capped at 512 KiB.
-- Deleting the product removes the stored spec but leaves the generated routes
-  in the gateway draft; remove or republish them explicitly.
-- Reimport/diff and full Swagger/Redoc rendering are not implemented yet.
+- There is no scheduled pull or Git webhook; call the reimport endpoint from CI
+  or the portal.
 
 ### OAuth2 client credentials
 
@@ -1234,7 +1273,7 @@ This is a working vertical slice, not a hardened deployment.
 
 1. mTLS on the distribution stream and per-pod identity.
 2. Path trie, wildcard hosts, partial-segment parameters, and header/query matchers.
-3. OpenAPI reimport/diff and an embedded Swagger/Redoc viewer.
+3. Embedded Swagger/Redoc viewer and schema-level OpenAPI diffing.
 4. Fleet-global quotas (Redis) and circuit breaking.
 5. Per-route timeouts, retries, and real `least_conn`.
 6. Helm chart and a GitOps-friendly `kubectl apply` path (CRDs already support

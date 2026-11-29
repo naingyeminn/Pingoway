@@ -102,3 +102,21 @@ spec:
                 openapiHash:
                   type: string
                   maxLength: 64
+                openapiRoutes:
+                  type: array
+                  maxItems: 128
+                  items:
+                    type: string
+                    maxLength: 128
+                openapiHost:
+                  type: string
+                  maxLength: 253
+                openapiUpstream:
+                  type: string
+                  maxLength: 128
+                openapiPolicies:
+                  type: array
+                  maxItems: 64
+                  items:
+                    type: string
+                    maxLength: 128

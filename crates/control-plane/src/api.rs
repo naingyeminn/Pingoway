@@ -31,6 +31,7 @@ use crate::crd::{
     GATEWAY_LABEL,
 };
 use crate::error::ApiError;
+use crate::openapi_diff::{self, Existing, PlanInput, SpecDiff};
 use crate::state::AppState;
 
 pub async fn serve(state: AppState) -> anyhow::Result<()> {
@@ -106,7 +107,11 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
         )
         .route(
             "/v1/namespaces/{ns}/catalog/{product}/openapi",
-            get(get_product_openapi),
+            get(get_product_openapi).put(reimport_openapi),
+        )
+        .route(
+            "/v1/namespaces/{ns}/catalog/{product}/openapi/diff",
+            post(diff_openapi),
         )
         .route("/v1/namespaces/{ns}/subscriptions", get(list_subscriptions))
         .route(
@@ -648,6 +653,52 @@ async fn patch_active_revision(
     ))
 }
 
+fn revision_limit_error(
+    gateway: &Gateway,
+    revisions: &[ConfigRevision],
+    limit: u32,
+    prune: usize,
+) -> ApiError {
+    let oldest = revisions.last();
+    let mut error = ApiError::new(
+        StatusCode::CONFLICT,
+        "revision_limit_reached",
+        format!(
+            "revision limit {limit} reached; retry with pruneOldest=true to remove {prune} old revision(s)"
+        ),
+    );
+    error.details = Some(json!({
+        "limit": limit,
+        "count": revisions.len(),
+        "activeRevision": gateway.spec.active_revision,
+        "pruneCount": prune,
+        "oldest": oldest.map(|revision| json!({
+            "name": revision.metadata.name,
+            "sequence": revision.spec.sequence,
+            "message": revision.spec.message,
+            "createdAt": revision.spec.created_at,
+            "active": gateway.spec.active_revision.as_deref() == revision.metadata.name.as_deref(),
+        })),
+    }));
+    error
+}
+
+/// Reject a publish that would exceed the revision limit before any writes.
+async fn ensure_publish_capacity(
+    state: &AppState,
+    gw: &str,
+    gateway: &Gateway,
+    prune_oldest: bool,
+) -> Result<(), ApiError> {
+    let revisions = list_revisions_for(state, gw).await?;
+    let limit = effective_revision_limit(state, gateway);
+    let prune = revisions_to_prune(revisions.len(), limit);
+    if prune > 0 && !prune_oldest {
+        return Err(revision_limit_error(gateway, &revisions, limit, prune));
+    }
+    Ok(())
+}
+
 async fn publish(
     State(state): State<AppState>,
     auth: Auth,
@@ -657,35 +708,22 @@ async fn publish(
     ensure_namespace(&state, &ns)?;
     auth.require(Role::Publisher)?;
     let body = body.map(|Json(body)| body).unwrap_or_default();
+    Ok(Json(publish_gateway(&state, &auth, &gw, body).await?))
+}
 
+async fn publish_gateway(
+    state: &AppState,
+    auth: &Auth,
+    gw: &str,
+    body: PublishRequest,
+) -> Result<Value, ApiError> {
     for _ in 0..8 {
-        let gateway = state.gateway_api().get(&gw).await?;
-        let revisions = list_revisions_for(&state, &gw).await?;
-        let limit = effective_revision_limit(&state, &gateway);
+        let gateway = state.gateway_api().get(gw).await?;
+        let revisions = list_revisions_for(state, gw).await?;
+        let limit = effective_revision_limit(state, &gateway);
         let prune = revisions_to_prune(revisions.len(), limit);
         if prune > 0 && !body.prune_oldest {
-            let oldest = revisions.last();
-            let mut error = ApiError::new(
-                StatusCode::CONFLICT,
-                "revision_limit_reached",
-                format!(
-                    "revision limit {limit} reached; retry with pruneOldest=true to remove {prune} old revision(s)"
-                ),
-            );
-            error.details = Some(json!({
-                "limit": limit,
-                "count": revisions.len(),
-                "activeRevision": gateway.spec.active_revision,
-                "pruneCount": prune,
-                "oldest": oldest.map(|revision| json!({
-                    "name": revision.metadata.name,
-                    "sequence": revision.spec.sequence,
-                    "message": revision.spec.message,
-                    "createdAt": revision.spec.created_at,
-                    "active": gateway.spec.active_revision.as_deref() == revision.metadata.name.as_deref(),
-                })),
-            }));
-            return Err(error);
+            return Err(revision_limit_error(&gateway, &revisions, limit, prune));
         }
 
         let sequence = revisions
@@ -695,11 +733,11 @@ async fn publish(
 
         let now = Utc::now().to_rfc3339();
         let compiled =
-            compile_for_validation(&state, &gateway.spec.bundle, &gw, sequence, &now).await?;
+            compile_for_validation(state, &gateway.spec.bundle, gw, sequence, &now).await?;
 
         let revision_name = format!("{gw}-{sequence:06}");
         let mut labels = BTreeMap::new();
-        labels.insert(GATEWAY_LABEL.to_string(), gw.clone());
+        labels.insert(GATEWAY_LABEL.to_string(), gw.to_string());
         labels.insert("pingoway.dev/publisher".to_string(), auth.0.name.clone());
 
         let revision = ConfigRevision {
@@ -709,7 +747,7 @@ async fn publish(
                 ..ObjectMeta::default()
             },
             spec: ConfigRevisionSpec {
-                gateway: gw.clone(),
+                gateway: gw.to_string(),
                 sequence,
                 hash: compiled.hash.clone(),
                 message: body.message.clone(),
@@ -733,11 +771,11 @@ async fn publish(
             Err(err) => return Err(err.into()),
         }
 
-        patch_active_revision(&state, &gw, &revision_name).await?;
+        patch_active_revision(state, gw, &revision_name).await?;
         state.trigger_reconcile();
 
         let (pruned, warnings) = if body.prune_oldest {
-            prune_revisions(&state, &gw, &revision_name, limit).await
+            prune_revisions(state, gw, &revision_name, limit).await
         } else {
             (Vec::new(), Vec::new())
         };
@@ -765,14 +803,14 @@ async fn publish(
             "published revision"
         );
 
-        return Ok(Json(json!({
+        return Ok(json!({
             "revision": revision_name,
             "sequence": sequence,
             "hash": compiled.hash,
             "summary": snapshot_summary(&compiled),
             "pruned": pruned,
             "warnings": warnings,
-        })));
+        }));
     }
 
     Err(ApiError::new(
@@ -1875,6 +1913,11 @@ fn product_summary(product: &ApiProduct, state: &AppState) -> Value {
         "approvedSubscriptions": count(SubscriptionPhase::Approved),
         "operationCount": product.spec.operations.len(),
         "openapi": !product.spec.openapi_config_map.trim().is_empty(),
+        "openapiHash": product.spec.openapi_hash,
+        "openapiHost": product.spec.openapi_host,
+        "openapiUpstream": product.spec.openapi_upstream,
+        "openapiPolicies": product.spec.openapi_policies,
+        "openapiRoutes": product.spec.openapi_routes,
         "portalPath": format!("/developer/catalog/{name}"),
         "createdAt": product
             .metadata
@@ -2052,9 +2095,8 @@ async fn import_openapi(
     let routes: Vec<RouteSpec> = parsed
         .groups
         .iter()
-        .enumerate()
-        .map(|(index, group)| RouteSpec {
-            id: format!("import-{name}-{}", index + 1),
+        .map(|group| RouteSpec {
+            id: crate::openapi::route_id(&name, &group.path, group.exact),
             host: Some(host.clone()),
             path_prefix: group.path.clone(),
             exact: group.exact,
@@ -2141,6 +2183,10 @@ async fn import_openapi(
             operations: parsed.operations,
             openapi_config_map: config_map_name.clone(),
             openapi_hash: hash.clone(),
+            openapi_routes: route_ids.clone(),
+            openapi_host: host.clone(),
+            openapi_upstream: upstream.clone(),
+            openapi_policies: policies.clone(),
         },
     };
 
@@ -2189,6 +2235,513 @@ async fn import_openapi(
             "warnings": parsed.warnings,
         })),
     ))
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ReimportMode {
+    #[default]
+    Draft,
+    Publish,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenApiReimportRequest {
+    spec: String,
+    #[serde(default)]
+    host: Option<String>,
+    #[serde(default)]
+    upstream: Option<String>,
+    #[serde(default)]
+    policies: Option<Vec<String>>,
+    #[serde(default)]
+    title: Option<String>,
+    /// Delete routes that disappeared from the spec instead of keeping them.
+    #[serde(default)]
+    prune: bool,
+    #[serde(default)]
+    mode: ReimportMode,
+    /// Gateway `resourceVersion` the caller last saw, for draft CAS.
+    #[serde(default)]
+    if_match: Option<String>,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    prune_oldest: bool,
+}
+
+struct ReimportPlan {
+    product: ApiProduct,
+    gateway: Gateway,
+    parsed: crate::openapi::ParsedSpec,
+    host: String,
+    upstream: String,
+    policies: Vec<String>,
+    title: String,
+    description: String,
+    docs_url: String,
+    hash: String,
+    managed: BTreeSet<String>,
+    plan: openapi_diff::Plan,
+}
+
+/// Routes this product generated, including any the publisher hid. Legacy
+/// products imported before `openapiRoutes` existed fall back to the id prefix.
+fn managed_route_ids(product: &ApiProduct) -> BTreeSet<String> {
+    if !product.spec.openapi_routes.is_empty() {
+        return product.spec.openapi_routes.iter().cloned().collect();
+    }
+    let name = product.metadata.name.as_deref().unwrap_or_default();
+    let prefix = format!("import-{name}-");
+    product
+        .spec
+        .routes
+        .iter()
+        .filter(|id| id.starts_with(&prefix))
+        .cloned()
+        .collect()
+}
+
+fn resolve_override(value: Option<&String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+async fn prepare_reimport(
+    state: &AppState,
+    product_name: &str,
+    body: &OpenApiReimportRequest,
+) -> Result<ReimportPlan, ApiError> {
+    if body.spec.len() > crate::openapi::MAX_SPEC_BYTES {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "spec_too_large",
+            format!(
+                "OpenAPI spec exceeds the {} byte limit",
+                crate::openapi::MAX_SPEC_BYTES
+            ),
+        ));
+    }
+
+    let product = state
+        .product_api()
+        .get(product_name)
+        .await
+        .map_err(|_| ApiError::not_found(format!("product `{product_name}` not found")))?;
+    if product.spec.openapi_config_map.trim().is_empty() {
+        return Err(ApiError::bad_request(format!(
+            "product `{product_name}` was not imported from an OpenAPI document"
+        )));
+    }
+
+    let parsed = crate::openapi::parse_spec(&body.spec)
+        .map_err(|message| ApiError::bad_request(format!("invalid OpenAPI spec: {message}")))?;
+
+    let gateway = state
+        .gateway_api()
+        .get(&product.spec.gateway)
+        .await
+        .map_err(|_| {
+            ApiError::not_found(format!("gateway `{}` not found", product.spec.gateway))
+        })?;
+
+    let managed = managed_route_ids(&product);
+    let existing: Vec<Existing> = gateway
+        .spec
+        .bundle
+        .routes
+        .iter()
+        .filter(|route| managed.contains(&route.id))
+        .map(|route| Existing {
+            spec: route.clone(),
+            exposed: product.spec.routes.contains(&route.id),
+        })
+        .collect();
+
+    let host = resolve_override(body.host.as_ref())
+        .or_else(|| resolve_override(Some(&product.spec.openapi_host)))
+        .or_else(|| parsed.host.clone())
+        .or_else(|| existing.first().and_then(|route| route.spec.host.clone()))
+        .ok_or_else(|| {
+            ApiError::bad_request("OpenAPI spec has no absolute server URL; pass `host` explicitly")
+        })?;
+
+    let upstream = resolve_override(body.upstream.as_ref())
+        .or_else(|| resolve_override(Some(&product.spec.openapi_upstream)))
+        .or_else(|| existing.first().map(|route| route.spec.upstream.clone()))
+        .ok_or_else(|| ApiError::bad_request("upstream is required; pass `upstream` explicitly"))?;
+    if !gateway
+        .spec
+        .bundle
+        .upstreams
+        .iter()
+        .any(|known| known.id == upstream)
+    {
+        return Err(ApiError::bad_request(format!(
+            "gateway `{}` has no upstream `{upstream}`",
+            product.spec.gateway
+        )));
+    }
+
+    let policies = match body.policies.as_ref() {
+        Some(policies) => normalize_route_ids(policies),
+        None if !product.spec.openapi_policies.is_empty() => product.spec.openapi_policies.clone(),
+        None => existing
+            .first()
+            .map(|route| route.spec.policies.clone())
+            .unwrap_or_default(),
+    };
+
+    let title = resolve_override(body.title.as_ref()).unwrap_or_else(|| parsed.title.clone());
+    let description = if parsed.description.is_empty() {
+        product.spec.description.clone()
+    } else {
+        parsed.description.clone()
+    };
+    let docs_url = if parsed.docs_url.is_empty() {
+        product.spec.docs_url.clone()
+    } else {
+        parsed.docs_url.clone()
+    };
+
+    let plan = openapi_diff::plan(PlanInput {
+        product: product_name,
+        existing: &existing,
+        previous_operations: &product.spec.operations,
+        previous_title: &product.spec.title,
+        previous_description: &product.spec.description,
+        previous_version: &product.spec.version,
+        parsed: &parsed,
+        host: &host,
+        upstream: &upstream,
+        policies: &policies,
+        title: Some(&title),
+        description: Some(&description),
+        prune: body.prune,
+    });
+
+    let hash = blake3::hash(body.spec.as_bytes()).to_hex().to_string();
+
+    Ok(ReimportPlan {
+        product,
+        gateway,
+        parsed,
+        host,
+        upstream,
+        policies,
+        title,
+        description,
+        docs_url,
+        hash,
+        managed,
+        plan,
+    })
+}
+
+async fn diff_openapi(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, product)): Path<(String, String)>,
+    Json(body): Json<OpenApiReimportRequest>,
+) -> Result<Json<SpecDiff>, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Publisher)?;
+    let prepared = prepare_reimport(&state, &product, &body).await?;
+    Ok(Json(prepared.plan.diff))
+}
+
+async fn reimport_openapi(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, product)): Path<(String, String)>,
+    Json(body): Json<OpenApiReimportRequest>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Publisher)?;
+
+    let prepared = prepare_reimport(&state, &product, &body).await?;
+    let unchanged =
+        prepared.plan.diff.unchanged && prepared.product.spec.openapi_hash == prepared.hash;
+    if unchanged {
+        return Ok(Json(json!({
+            "product": product_summary(&prepared.product, &state),
+            "diff": prepared.plan.diff,
+            "unchanged": true,
+            "pendingPublish": false,
+            "revision": Value::Null,
+            "pruned": Vec::<String>::new(),
+        })));
+    }
+
+    // Build the next product route list before touching anything.
+    let unmanaged_previous: BTreeSet<String> = prepared
+        .product
+        .spec
+        .routes
+        .iter()
+        .filter(|id| !prepared.managed.contains(*id))
+        .cloned()
+        .collect();
+    let mut next_product_routes: Vec<String> = unmanaged_previous.into_iter().collect();
+    next_product_routes.extend(prepared.plan.product_routes.iter().cloned());
+    next_product_routes.sort();
+    next_product_routes.dedup();
+    if next_product_routes.is_empty() {
+        return Err(ApiError::bad_request(
+            "reimport would leave the product without any routes",
+        ));
+    }
+
+    let mut next_bundle = prepared.gateway.spec.bundle.clone();
+    next_bundle
+        .routes
+        .retain(|route| !prepared.managed.contains(&route.id));
+    next_bundle
+        .routes
+        .extend(prepared.plan.routes.iter().cloned());
+    for id in &prepared.plan.kept {
+        if let Some(route) = prepared
+            .gateway
+            .spec
+            .bundle
+            .routes
+            .iter()
+            .find(|route| &route.id == id)
+        {
+            next_bundle.routes.push(route.clone());
+        }
+    }
+
+    // Fail before writing if the resulting bundle cannot compile.
+    compile_for_validation(
+        &state,
+        &next_bundle,
+        &prepared.product.spec.gateway,
+        0,
+        &Utc::now().to_rfc3339(),
+    )
+    .await?;
+
+    if body.mode == ReimportMode::Publish {
+        ensure_publish_capacity(
+            &state,
+            &prepared.product.spec.gateway,
+            &prepared.gateway,
+            body.prune_oldest,
+        )
+        .await?;
+    }
+
+    let config_map = prepared.product.spec.openapi_config_map.trim().to_string();
+    let original_spec = read_openapi_spec(&state, &config_map).await?;
+
+    if let Err(err) = configmap_api(&state)
+        .patch(
+            &config_map,
+            &PatchParams::default(),
+            &Patch::Merge(&json!({ "data": { "spec": body.spec } })),
+        )
+        .await
+    {
+        return Err(err.into());
+    }
+
+    let mut draft_patch = json!({ "spec": { "bundle": next_bundle.clone() } });
+    if let Some(expected) = body.if_match.as_deref() {
+        draft_patch["metadata"] = json!({ "resourceVersion": expected });
+    }
+    if let Err(err) = state
+        .gateway_api()
+        .patch(
+            &prepared.product.spec.gateway,
+            &PatchParams::default(),
+            &Patch::Merge(&draft_patch),
+        )
+        .await
+    {
+        restore_openapi_spec(&state, &config_map, &original_spec).await;
+        return Err(match err {
+            kube::Error::Api(response) if response.code == 409 => ApiError::new(
+                StatusCode::CONFLICT,
+                "draft_conflict",
+                "the gateway draft changed; retry with the latest resourceVersion",
+            ),
+            other => other.into(),
+        });
+    }
+
+    let product_patch = json!({
+        "title": prepared.title,
+        "description": prepared.description,
+        "version": prepared.parsed.version,
+        "docsUrl": prepared.docs_url,
+        "routes": next_product_routes,
+        "operations": prepared.parsed.operations,
+        "openapiHash": prepared.hash,
+        "openapiHost": prepared.host,
+        "openapiUpstream": prepared.upstream,
+        "openapiPolicies": prepared.policies,
+        "openapiRoutes": prepared.plan.managed,
+    });
+
+    let updated = match state
+        .product_api()
+        .patch(
+            &product,
+            &PatchParams::default(),
+            &Patch::Merge(&json!({ "spec": product_patch })),
+        )
+        .await
+    {
+        Ok(updated) => updated,
+        Err(err) => {
+            restore_gateway_bundle(
+                &state,
+                &prepared.product.spec.gateway,
+                &prepared.gateway.spec.bundle,
+            )
+            .await;
+            restore_openapi_spec(&state, &config_map, &original_spec).await;
+            return Err(err.into());
+        }
+    };
+
+    let publish = match body.mode {
+        ReimportMode::Draft => Value::Null,
+        ReimportMode::Publish => {
+            let result = publish_gateway(
+                &state,
+                &auth,
+                &prepared.product.spec.gateway,
+                PublishRequest {
+                    message: body.message,
+                    prune_oldest: body.prune_oldest,
+                },
+            )
+            .await;
+            match result {
+                Ok(value) => value,
+                Err(err) => {
+                    restore_gateway_bundle(
+                        &state,
+                        &prepared.product.spec.gateway,
+                        &prepared.gateway.spec.bundle,
+                    )
+                    .await;
+                    restore_product_spec(&state, &product, &prepared.product.spec).await;
+                    restore_openapi_spec(&state, &config_map, &original_spec).await;
+                    state.catalog.upsert_product(prepared.product.clone());
+                    state.trigger_reconcile();
+                    return Err(err);
+                }
+            }
+        }
+    };
+
+    state.catalog.upsert_product(updated.clone());
+    state.trigger_reconcile();
+
+    let pending_publish = match body.mode {
+        ReimportMode::Publish => false,
+        ReimportMode::Draft => {
+            let active_name = prepared.gateway.spec.active_revision.clone();
+            let active_bundle = match active_name {
+                None => None,
+                Some(name) => list_revisions_for(&state, &prepared.product.spec.gateway)
+                    .await
+                    .ok()
+                    .and_then(|revisions| {
+                        revisions
+                            .into_iter()
+                            .find(|revision| revision.metadata.name.as_deref() == Some(&name))
+                            .map(|revision| revision.spec.bundle)
+                    }),
+            };
+            active_bundle
+                .map(|bundle| bundle != next_bundle)
+                .unwrap_or(true)
+        }
+    };
+
+    tracing::info!(
+        target: "audit",
+        action = "catalog.reimport_openapi",
+        actor = %auth.0.name,
+        product = %product,
+        gateway = %prepared.product.spec.gateway,
+        operations = updated.spec.operations.len(),
+        routes = updated.spec.routes.len(),
+        added = prepared.plan.diff.routes.added.len(),
+        updated = prepared.plan.diff.routes.updated.len(),
+        removed = prepared.plan.diff.routes.removed.len(),
+        orphaned = prepared.plan.diff.routes.orphaned.len(),
+        mode = ?body.mode,
+        hash = %prepared.hash,
+        "reimported OpenAPI product"
+    );
+
+    Ok(Json(json!({
+        "product": product_summary(&updated, &state),
+        "diff": prepared.plan.diff,
+        "unchanged": false,
+        "pendingPublish": pending_publish,
+        "revision": publish.get("revision").cloned().unwrap_or(Value::Null),
+        "pruned": publish.get("pruned").cloned().unwrap_or_else(|| json!([])),
+    })))
+}
+
+async fn read_openapi_spec(state: &AppState, config_map: &str) -> Result<String, ApiError> {
+    let config_map = configmap_api(state).get(config_map).await?;
+    config_map
+        .data
+        .and_then(|data| data.get("spec").cloned())
+        .ok_or_else(|| ApiError::not_found("OpenAPI ConfigMap has no `spec` key"))
+}
+
+async fn restore_openapi_spec(state: &AppState, config_map: &str, spec: &str) {
+    if let Err(err) = configmap_api(state)
+        .patch(
+            config_map,
+            &PatchParams::default(),
+            &Patch::Merge(&json!({ "data": { "spec": spec } })),
+        )
+        .await
+    {
+        tracing::error!(%config_map, %err, "could not restore the OpenAPI spec after a failed reimport");
+    }
+}
+
+async fn restore_gateway_bundle(state: &AppState, gateway: &str, bundle: &SpecBundle) {
+    if let Err(err) = state
+        .gateway_api()
+        .patch(
+            gateway,
+            &PatchParams::default(),
+            &Patch::Merge(&json!({ "spec": { "bundle": bundle } })),
+        )
+        .await
+    {
+        tracing::error!(%gateway, %err, "could not restore the gateway draft after a failed reimport");
+    }
+}
+
+async fn restore_product_spec(state: &AppState, product: &str, spec: &ApiProductSpec) {
+    let Ok(value) = serde_json::to_value(spec) else {
+        return;
+    };
+    if let Err(err) = state
+        .product_api()
+        .patch(
+            product,
+            &PatchParams::default(),
+            &Patch::Merge(&json!({ "spec": value })),
+        )
+        .await
+    {
+        tracing::error!(%product, %err, "could not restore the product after a failed reimport");
+    }
 }
 
 async fn get_product_openapi(
@@ -2323,6 +2876,10 @@ async fn create_product(
             operations: Vec::new(),
             openapi_config_map: String::new(),
             openapi_hash: String::new(),
+            openapi_routes: Vec::new(),
+            openapi_host: String::new(),
+            openapi_upstream: String::new(),
+            openapi_policies: Vec::new(),
         },
     };
 
@@ -2455,6 +3012,67 @@ struct ForceCatalogDeleteQuery {
     force: bool,
 }
 
+/// Remove the routes an imported product generated, unless another product
+/// still points at them. Only the draft changes; revisions stay immutable.
+async fn cleanup_managed_routes(state: &AppState, product: &ApiProduct) -> Result<(), ApiError> {
+    if product.spec.openapi_config_map.trim().is_empty() {
+        return Ok(());
+    }
+    let name = product.metadata.name.as_deref().unwrap_or_default();
+    let managed = managed_route_ids(product);
+    if managed.is_empty() {
+        return Ok(());
+    }
+
+    let others = state.product_api().list(&ListParams::default()).await?;
+    let mut referenced = BTreeSet::new();
+    for other in others.items {
+        if other.metadata.name.as_deref() == Some(name) {
+            continue;
+        }
+        referenced.extend(other.spec.routes.iter().cloned());
+        referenced.extend(other.spec.openapi_routes.iter().cloned());
+    }
+    let removable: BTreeSet<&String> = managed
+        .iter()
+        .filter(|id| !referenced.contains(*id))
+        .collect();
+    if removable.is_empty() {
+        return Ok(());
+    }
+
+    let gateway = state.gateway_api().get(&product.spec.gateway).await?;
+    let mut bundle = gateway.spec.bundle.clone();
+    let before = bundle.routes.len();
+    bundle.routes.retain(|route| !removable.contains(&route.id));
+    if bundle.routes.len() == before {
+        return Ok(());
+    }
+
+    state
+        .gateway_api()
+        .patch(
+            &product.spec.gateway,
+            &PatchParams::default(),
+            &Patch::Merge(&json!({ "spec": { "bundle": bundle } })),
+        )
+        .await?;
+
+    tracing::info!(
+        target: "audit",
+        action = "catalog.cleanup_routes",
+        product = %name,
+        gateway = %product.spec.gateway,
+        routes = %removable
+            .iter()
+            .map(|id| id.as_str())
+            .collect::<Vec<_>>()
+            .join(","),
+        "removed managed routes for a deleted product"
+    );
+    Ok(())
+}
+
 async fn delete_product(
     State(state): State<AppState>,
     auth: Auth,
@@ -2505,6 +3123,7 @@ async fn delete_product(
             state.catalog.remove_subscription(name);
         }
     }
+    cleanup_managed_routes(&state, &item).await?;
     state
         .product_api()
         .delete(&product, &DeleteParams::default())

@@ -30,6 +30,7 @@ import {
   type RouteSpec,
   type SessionInfo,
   type SpecBundle,
+  type SpecDiff,
   type SubscriptionCounts,
   type SubscriptionSummary,
   type UpstreamSpec,
@@ -1313,6 +1314,7 @@ function CatalogPanel({
   const [products, setProducts] = useState<ApiProductSummary[]>([]);
   const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
   const [busy, setBusy] = useState(false);
+  const [reimport, setReimport] = useState<ApiProductSummary | null>(null);
   const [name, setName] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -1599,6 +1601,15 @@ function CatalogPanel({
                 </td>
                 <td>
                   <div className="row-actions">
+                    {product.openapi && (
+                      <button
+                        className="link"
+                        disabled={busy || !canPublish}
+                        onClick={() => setReimport(product)}
+                      >
+                        Update spec
+                      </button>
+                    )}
                     {product.state === "published" ? (
                       <>
                         <button
@@ -1639,7 +1650,380 @@ function CatalogPanel({
         </table>
       )}
 
+      {reimport && (
+        <OpenApiReimportDialog
+          product={reimport}
+          upstreamIds={upstreamIds}
+          canPublish={canPublish}
+          onClose={() => setReimport(null)}
+          onApplied={async (message) => {
+            setReimport(null);
+            setNotice({ kind: "ok", text: message });
+            await load();
+            onImported?.();
+          }}
+        />
+      )}
+
       {notice.text && <div className={`notice ${notice.kind}`}>{notice.text}</div>}
+    </div>
+  );
+}
+
+function OpenApiReimportDialog({
+  product,
+  upstreamIds,
+  canPublish,
+  onClose,
+  onApplied,
+}: {
+  product: ApiProductSummary;
+  upstreamIds: string[];
+  canPublish: boolean;
+  onClose: () => void;
+  onApplied: (message: string) => void | Promise<void>;
+}) {
+  const [spec, setSpec] = useState("");
+  const [host, setHost] = useState(product.openapiHost ?? "");
+  const [upstream, setUpstream] = useState(
+    product.openapiUpstream || upstreamIds[0] || "",
+  );
+  const [policies, setPolicies] = useState(
+    (product.openapiPolicies ?? []).join(", "),
+  );
+  const [title, setTitle] = useState("");
+  const [prune, setPrune] = useState(false);
+  const [diff, setDiff] = useState<SpecDiff | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
+
+  function input() {
+    return {
+      spec,
+      host: host.trim() || undefined,
+      upstream: upstream.trim() || undefined,
+      policies: splitList(policies),
+      title: title.trim() || undefined,
+      prune,
+    };
+  }
+
+  async function loadFile(file: File | undefined) {
+    if (!file) return;
+    setSpec(await file.text());
+    setDiff(null);
+    setNotice({ kind: "idle", text: "" });
+  }
+
+  async function preview() {
+    if (!spec.trim()) {
+      setNotice({ kind: "error", text: "Choose or paste an OpenAPI document." });
+      return;
+    }
+    setBusy(true);
+    try {
+      const next = await api.diffOpenApi(NAMESPACE, product.name, input());
+      setDiff(next);
+      setNotice({
+        kind: next.unchanged ? "ok" : "idle",
+        text: next.unchanged
+          ? "No changes: this spec matches the imported document."
+          : "",
+      });
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function apply(mode: "draft" | "publish") {
+    if (!spec.trim()) {
+      setNotice({ kind: "error", text: "Choose or paste an OpenAPI document." });
+      return;
+    }
+    setBusy(true);
+    try {
+      const message = `reimport ${product.name} from OpenAPI`;
+      let result;
+      try {
+        result = await api.reimportOpenApi(NAMESPACE, product.name, {
+          ...input(),
+          mode,
+          message,
+        });
+      } catch (err) {
+        if (
+          mode === "publish" &&
+          err instanceof ApiError &&
+          err.code === "revision_limit_reached"
+        ) {
+          const details = err.details as
+            | {
+                limit?: number;
+                pruneCount?: number;
+                oldest?: { name: string; message?: string };
+              }
+            | undefined;
+          const oldest = details?.oldest;
+          const target = oldest
+            ? `, starting with ${oldest.name}${
+                oldest.message ? ` (${oldest.message})` : ""
+              }`
+            : "";
+          if (
+            !window.confirm(
+              `Revision limit (${details?.limit ?? "?"}) reached.\n\n` +
+                `Publishing will delete ${details?.pruneCount ?? 1} old revision(s)${target}.\n\n` +
+                "Delete and reimport?",
+            )
+          ) {
+            setNotice({ kind: "error", text: "Reimport cancelled." });
+            return;
+          }
+          result = await api.reimportOpenApi(NAMESPACE, product.name, {
+            ...input(),
+            mode,
+            message,
+            pruneOldest: true,
+          });
+        } else {
+          throw err;
+        }
+      }
+
+      setDiff(result.diff);
+      if (result.unchanged) {
+        setNotice({
+          kind: "ok",
+          text: "No changes: this spec matches the imported document.",
+        });
+        return;
+      }
+      const counts = `+${result.diff.routes.added.length} ~${result.diff.routes.updated.length} -${result.diff.routes.removed.length}`;
+      const suffix =
+        result.revision
+          ? ` Published ${result.revision}.`
+          : result.pendingPublish
+            ? " Draft updated; publish the gateway to serve it."
+            : " Draft updated.";
+      await onApplied(`Reimported ${product.name} (${counts}).${suffix}`);
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="card reimport">
+      <div className="spread">
+        <strong>Update {product.title} from OpenAPI</strong>
+        <button className="link" onClick={onClose} disabled={busy}>
+          Close
+        </button>
+      </div>
+      <p className="muted small">
+        Whole-segment templates such as <code>/pets/&#123;id&#125;</code> match
+        exactly. Routes that disappeared from the spec are kept unless you ask
+        to prune them. Nothing is written until you apply.
+      </p>
+
+      <div className="card-grid">
+        <Field label="OpenAPI file">
+          <input
+            type="file"
+            accept=".json,.yaml,.yml,application/json,application/yaml"
+            onChange={(event) => void loadFile(event.target.files?.[0])}
+          />
+        </Field>
+        <Field label="Host">
+          <input
+            value={host}
+            placeholder="api.example.com"
+            onChange={(event) => setHost(event.target.value)}
+          />
+        </Field>
+        <Field label="Upstream">
+          <select
+            value={upstream}
+            onChange={(event) => setUpstream(event.target.value)}
+          >
+            {upstreamIds.map((id) => (
+              <option key={id} value={id}>
+                {id}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Policies">
+          <input
+            value={policies}
+            placeholder="catalog-auth, burst"
+            onChange={(event) => setPolicies(event.target.value)}
+          />
+        </Field>
+        <Field label="Title override">
+          <input
+            value={title}
+            placeholder="from the spec"
+            onChange={(event) => setTitle(event.target.value)}
+          />
+        </Field>
+      </div>
+
+      <Field label="Document">
+        <textarea
+          rows={8}
+          className="mono"
+          value={spec}
+          placeholder="Paste JSON or YAML, or choose a file above."
+          onChange={(event) => {
+            setSpec(event.target.value);
+            setDiff(null);
+          }}
+        />
+      </Field>
+
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={prune}
+          onChange={(event) => setPrune(event.target.checked)}
+        />
+        remove routes that are no longer in the spec
+      </label>
+
+      <div className="actions">
+        <button onClick={preview} disabled={busy || !spec.trim()}>
+          Check changes
+        </button>
+        <button
+          className="primary"
+          disabled={busy || !canPublish || !spec.trim()}
+          onClick={() => apply("draft")}
+        >
+          Apply to draft
+        </button>
+        <button
+          className="primary"
+          disabled={busy || !canPublish || !spec.trim()}
+          onClick={() => apply("publish")}
+        >
+          Apply and publish
+        </button>
+      </div>
+
+      {notice.text && <div className={`notice ${notice.kind}`}>{notice.text}</div>}
+
+      {diff && !diff.unchanged && (
+        <div className="diff">
+          {diff.breaking.length > 0 && (
+            <div className="diff-breaking">
+              <strong>Breaking changes</strong>
+              <ul>
+                {diff.breaking.map((message) => (
+                  <li key={message}>{message}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {(diff.metadata.title ||
+            diff.metadata.description ||
+            diff.metadata.version) && (
+            <div className="diff-group">
+              <span className="muted small">Metadata</span>
+              {diff.metadata.title && (
+                <div>
+                  title: {diff.metadata.title.from} → {diff.metadata.title.to}
+                </div>
+              )}
+              {diff.metadata.version && (
+                <div>
+                  version: {diff.metadata.version.from} →{" "}
+                  {diff.metadata.version.to}
+                </div>
+              )}
+              {diff.metadata.description && <div>description changed</div>}
+            </div>
+          )}
+
+          {(diff.operations.added.length > 0 ||
+            diff.operations.removed.length > 0 ||
+            diff.operations.changed.length > 0) && (
+            <div className="diff-group">
+              <span className="muted small">Operations</span>
+              {diff.operations.added.map((operation) => (
+                <div className="diff-add" key={`+${operation.method}${operation.path}`}>
+                  + {operation.method} {operation.path}
+                </div>
+              ))}
+              {diff.operations.removed.map((operation) => (
+                <div className="diff-remove" key={`-${operation.method}${operation.path}`}>
+                  - {operation.method} {operation.path}
+                </div>
+              ))}
+              {diff.operations.changed.map((operation) => (
+                <div
+                  className="diff-change"
+                  key={`~${operation.method}${operation.path}`}
+                >
+                  ~ {operation.method} {operation.path}
+                  {operation.summary && " (summary changed)"}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {(diff.routes.added.length > 0 ||
+            diff.routes.updated.length > 0 ||
+            diff.routes.removed.length > 0 ||
+            diff.routes.orphaned.length > 0) && (
+            <div className="diff-group">
+              <span className="muted small">Routes</span>
+              {diff.routes.added.map((route) => (
+                <div className="diff-add" key={`+${route.id}`}>
+                  + {route.methods.join(", ") || "any"} {route.path}
+                  {route.exact ? " (exact)" : " (prefix)"}
+                </div>
+              ))}
+              {diff.routes.removed.map((route) => (
+                <div className="diff-remove" key={`-${route.id}`}>
+                  - {route.methods.join(", ") || "any"} {route.path}
+                </div>
+              ))}
+              {diff.routes.orphaned.map((route) => (
+                <div className="diff-change" key={`?${route.id}`}>
+                  ? {route.methods.join(", ") || "any"} {route.path} (kept)
+                </div>
+              ))}
+              {diff.routes.updated.map((route) => (
+                <div className="diff-change" key={`~${route.id}`}>
+                  ~ {route.path}
+                  {route.changes.length > 0 && (
+                    <span className="muted small">
+                      {" "}
+                      ({route.changes.map((change) => change.field).join(", ")})
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {diff.warnings.length > 0 && (
+            <div className="diff-group">
+              <span className="muted small">Warnings</span>
+              {diff.warnings.map((warning) => (
+                <div className="muted small" key={warning}>
+                  {warning}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -10,8 +10,10 @@ import type {
   GatewaySummary,
   Identity,
   Readiness,
+  ReimportResult,
   SessionInfo,
   SpecBundle,
+  SpecDiff,
   SubscriptionCounts,
   SubscriptionSummary,
   UpstreamTest,
@@ -148,6 +150,19 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 const enc = encodeURIComponent;
 
+export interface ReimportOpenApiInput {
+  spec: string;
+  host?: string;
+  upstream?: string;
+  policies?: string[];
+  title?: string;
+  prune?: boolean;
+  mode?: "draft" | "publish";
+  ifMatch?: string;
+  message?: string;
+  pruneOldest?: boolean;
+}
+
 export const api = {
   whoami() {
     return request<Identity>("/v1/whoami");
@@ -175,6 +190,28 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     });
+  },
+
+  diffOpenApi(
+    namespace: string,
+    product: string,
+    input: ReimportOpenApiInput,
+  ) {
+    return request<SpecDiff>(
+      `/v1/namespaces/${enc(namespace)}/catalog/${enc(product)}/openapi/diff`,
+      { method: "POST", body: JSON.stringify(input) },
+    );
+  },
+
+  reimportOpenApi(
+    namespace: string,
+    product: string,
+    input: ReimportOpenApiInput,
+  ) {
+    return request<ReimportResult>(
+      `/v1/namespaces/${enc(namespace)}/catalog/${enc(product)}/openapi`,
+      { method: "PUT", body: JSON.stringify(input) },
+    );
   },
 
   readyz() {

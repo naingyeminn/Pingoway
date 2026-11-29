@@ -1,8 +1,9 @@
 //! Minimal OpenAPI 3.x import.
 //!
-//! The gateway routes on host + path prefix + method, so path templates such as
-//! `/pets/{id}` are collapsed to their static prefix. The full operations are
-//! kept as product metadata for the developer portal.
+//! Whole-segment path templates such as `/pets/{id}` become exact gateway
+//! routes. Paths that mix a parameter into a segment (for example
+//! `/files/{name}.json`) fall back to their static prefix with a warning. The
+//! full operations are kept as product metadata for the developer portal.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -118,34 +119,17 @@ pub fn parse_spec(raw: &str) -> Result<ParsedSpec, String> {
         }
         let path = join_base(&base_path, path);
 
-        let (route_path, exact, key) = match template_segments(&path) {
-            Some((segments, true)) => {
-                let key = format!(
-                    "template:{}",
-                    segments
-                        .iter()
-                        .map(|segment| {
-                            if segment.starts_with('{') && segment.ends_with('}') {
-                                "{}".to_string()
-                            } else {
-                                segment.clone()
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join("/")
-                );
-                (path.clone(), true, key)
-            }
-            Some((_, false)) => (path.clone(), true, format!("exact:{path}")),
+        let (route_path, exact) = match template_segments(&path) {
+            Some(_) => (path.clone(), true),
             None => {
                 let prefix = static_prefix(&path);
                 warnings.insert(format!(
                     "`{path}` uses a parameter inside a segment; routed by static prefix `{prefix}`"
                 ));
-                let key = format!("prefix:{prefix}");
-                (prefix, false, key)
+                (prefix, false)
             }
         };
+        let key = pattern_key(&route_path, exact);
 
         for method in [
             "get", "put", "post", "delete", "options", "head", "patch", "trace",
@@ -212,6 +196,79 @@ pub fn parse_spec(raw: &str) -> Result<ParsedSpec, String> {
     })
 }
 
+/// Stable diff key for a route path: parameter names are erased so a rename
+/// (`{id}` → `{userId}`) is seen as the same pattern.
+pub fn pattern_key(path: &str, exact: bool) -> String {
+    let marker = if exact { "exact" } else { "prefix" };
+    let trimmed = path.trim_end_matches('/');
+    let stripped = trimmed.strip_prefix('/').unwrap_or(trimmed);
+    let segments: Vec<String> = if stripped.is_empty() {
+        Vec::new()
+    } else {
+        stripped
+            .split('/')
+            .map(|segment| {
+                if segment.starts_with('{') && segment.ends_with('}') {
+                    "{}".to_string()
+                } else {
+                    segment.to_string()
+                }
+            })
+            .collect()
+    };
+    format!("{marker}:{}", segments.join("/"))
+}
+
+/// Route id derived from the parameter-erased path, so reordering a spec or
+/// renaming a parameter keeps the id and therefore grants.
+pub fn route_id(product: &str, path: &str, exact: bool) -> String {
+    let key = pattern_key(path, exact);
+    let digest = blake3::hash(key.as_bytes()).to_hex().to_string();
+    format!(
+        "import-{product}-{}-{}",
+        path_slug(path),
+        &digest[..6.min(digest.len())]
+    )
+}
+
+/// Literal segments, lowercased and hyphenated, capped at 40 characters so ids
+/// stay readable. Parameter segments are skipped: their names are not part of
+/// a route's identity.
+fn path_slug(path: &str) -> String {
+    let mut slug = String::new();
+    for segment in path.trim_matches('/').split('/') {
+        if segment.is_empty() || (segment.starts_with('{') && segment.ends_with('}')) {
+            continue;
+        }
+        let cleaned: String = segment
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() {
+                    ch.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let cleaned = cleaned.trim_matches('-');
+        if cleaned.is_empty() {
+            continue;
+        }
+        if !slug.is_empty() {
+            slug.push('-');
+        }
+        slug.push_str(cleaned);
+    }
+    if slug.is_empty() {
+        return "root".to_string();
+    }
+    if slug.len() > 40 {
+        slug.truncate(40);
+        slug.truncate(slug.trim_end_matches('-').len());
+    }
+    slug
+}
+
 fn template_segments(path: &str) -> Option<(Vec<String>, bool)> {
     let stripped = path.strip_prefix('/')?;
     let trimmed = stripped.trim_end_matches('/');
@@ -250,7 +307,7 @@ fn template_segments(path: &str) -> Option<(Vec<String>, bool)> {
     Some((segments, has_param))
 }
 
-fn static_prefix(path: &str) -> String {
+pub fn static_prefix(path: &str) -> String {
     let head = path.split('{').next().unwrap_or(path);
     let trimmed = head.trim_end_matches('/');
     if trimmed.is_empty() {
@@ -354,5 +411,37 @@ paths:
 
         let swagger = r#"{"swagger":"2.0","info":{"title":"Old"},"paths":{}}"#;
         assert!(parse_spec(swagger).is_err());
+    }
+
+    #[test]
+    fn pattern_keys_erase_parameter_names() {
+        assert_eq!(
+            pattern_key("/v1/users/{id}", true),
+            pattern_key("/v1/users/{userId}", true)
+        );
+        assert_eq!(pattern_key("/v1/users/", false), "prefix:v1/users");
+        assert_eq!(pattern_key("/", false), "prefix:");
+        assert_ne!(
+            pattern_key("/v1/users", true),
+            pattern_key("/v1/users", false)
+        );
+    }
+
+    #[test]
+    fn route_ids_are_stable_across_order_and_parameter_renames() {
+        assert_eq!(
+            route_id("pets", "/v1/users/{id}", true),
+            route_id("pets", "/v1/users/{userId}", true)
+        );
+        assert_eq!(
+            route_id("pets", "/v1/users", true),
+            route_id("pets", "/v1/users/", true)
+        );
+        assert_ne!(
+            route_id("pets", "/v1/users", true),
+            route_id("pets", "/v1/users", false)
+        );
+        assert!(route_id("pets", "/v1/users/{id}", true).starts_with("import-pets-v1-users-"));
+        assert!(route_id("pets", "/", false).starts_with("import-pets-root-"));
     }
 }

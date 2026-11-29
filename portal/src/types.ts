@@ -263,10 +263,71 @@ export interface ApiProductSummary {
   approvedSubscriptions: number;
   operationCount?: number;
   openapi?: boolean;
+  openapiHash?: string;
+  openapiHost?: string;
+  openapiUpstream?: string;
+  openapiPolicies?: string[];
+  openapiRoutes?: string[];
   operations?: ApiOperation[];
   portalPath?: string;
   createdAt?: string;
   subscription?: MySubscription | null;
+}
+
+export interface ValueChange<T> {
+  from: T;
+  to: T;
+}
+
+export interface DiffRoute {
+  id: string;
+  path: string;
+  exact: boolean;
+  methods: string[];
+}
+
+export interface DiffRouteUpdate {
+  id: string;
+  path: string;
+  changes: { field: string; from: string; to: string }[];
+}
+
+export interface SpecDiff {
+  unchanged: boolean;
+  metadata: {
+    title?: ValueChange<string>;
+    description?: ValueChange<string>;
+    version?: ValueChange<string>;
+  };
+  operations: {
+    added: ApiOperation[];
+    removed: ApiOperation[];
+    changed: {
+      method: string;
+      path: string;
+      pathChange?: ValueChange<string>;
+      operationId?: ValueChange<string>;
+      summary?: ValueChange<string>;
+      tags?: ValueChange<string[]>;
+    }[];
+  };
+  routes: {
+    added: DiffRoute[];
+    updated: DiffRouteUpdate[];
+    removed: DiffRoute[];
+    orphaned: DiffRoute[];
+  };
+  breaking: string[];
+  warnings: string[];
+}
+
+export interface ReimportResult {
+  product: ApiProductSummary;
+  diff: SpecDiff;
+  unchanged: boolean;
+  pendingPublish: boolean;
+  revision: string | null;
+  pruned: string[];
 }
 
 export interface ApiOperation {

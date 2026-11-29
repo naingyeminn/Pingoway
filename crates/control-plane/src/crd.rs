@@ -175,6 +175,20 @@ pub struct ApiProductSpec {
     /// blake3 hash of the imported spec.
     #[serde(default)]
     pub openapi_hash: String,
+    /// Every route generated from the spec, including routes the publisher
+    /// hid from the product. This is the authoritative managed set for
+    /// reimports and cleanup.
+    #[serde(default)]
+    pub openapi_routes: Vec<String>,
+    /// Host resolved at import time, reused by reimports.
+    #[serde(default)]
+    pub openapi_host: String,
+    /// Upstream resolved at import time, reused by reimports.
+    #[serde(default)]
+    pub openapi_upstream: String,
+    /// Policies resolved at import time, reused by reimports.
+    #[serde(default)]
+    pub openapi_policies: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,6 +222,10 @@ impl Default for ApiProductSpec {
             operations: Vec::new(),
             openapi_config_map: String::new(),
             openapi_hash: String::new(),
+            openapi_routes: Vec::new(),
+            openapi_host: String::new(),
+            openapi_upstream: String::new(),
+            openapi_policies: Vec::new(),
         }
     }
 }
