@@ -855,3 +855,33 @@ a.link:hover {
   border: 1px dashed var(--border);
   border-radius: 8px;
 }
+
+/* Revision history */
+.history-count {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0;
+  text-transform: none;
+  font-weight: 400;
+}
+
+.history-limit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.history-limit input {
+  width: 64px;
+}
+
+.revision-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}

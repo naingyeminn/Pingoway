@@ -39,7 +39,10 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
             "/v1/namespaces/{ns}/gateways",
             get(list_gateways).post(create_gateway),
         )
-        .route("/v1/namespaces/{ns}/gateways/{gw}", get(get_gateway))
+        .route(
+            "/v1/namespaces/{ns}/gateways/{gw}",
+            get(get_gateway).patch(update_gateway_settings),
+        )
         .route("/v1/namespaces/{ns}/gateways/{gw}/draft", put(put_draft))
         .route(
             "/v1/namespaces/{ns}/gateways/{gw}/validate",
@@ -53,6 +56,10 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
         .route(
             "/v1/namespaces/{ns}/gateways/{gw}/rollback/{revision}",
             post(rollback),
+        )
+        .route(
+            "/v1/namespaces/{ns}/gateways/{gw}/revisions/{revision}",
+            delete(delete_revision),
         )
         .route("/v1/namespaces/{ns}/gateways/{gw}/snapshot", get(snapshot))
         .route(
@@ -291,7 +298,11 @@ async fn list_gateways(
     ensure_namespace(&state, &ns)?;
     auth.require(Role::Viewer)?;
     let list = state.gateway_api().list(&ListParams::default()).await?;
-    let items: Vec<Value> = list.items.iter().map(gateway_summary).collect();
+    let items: Vec<Value> = list
+        .items
+        .iter()
+        .map(|gateway| gateway_summary(gateway, state.settings.revision_limit))
+        .collect();
     Ok(Json(json!({ "items": items })))
 }
 
@@ -346,6 +357,7 @@ async fn create_gateway(
         spec: GatewaySpec {
             bundle: body.bundle,
             active_revision: None,
+            revision_limit: None,
         },
         status: None,
     };
@@ -363,7 +375,10 @@ async fn create_gateway(
         gateway = %body.name,
         "gateway created"
     );
-    Ok((StatusCode::CREATED, Json(gateway_summary(&created))))
+    Ok((
+        StatusCode::CREATED,
+        Json(gateway_summary(&created, state.settings.revision_limit)),
+    ))
 }
 
 async fn get_gateway(
@@ -377,7 +392,7 @@ async fn get_gateway(
     let revisions = list_revisions_for(&state, &gw).await?;
 
     Ok(Json(json!({
-        "gateway": gateway_summary(&gateway),
+        "gateway": gateway_summary(&gateway, state.settings.revision_limit),
         "bundle": gateway.spec.bundle,
         "revisions": revisions.iter().map(revision_summary).collect::<Vec<_>>(),
     })))
@@ -418,7 +433,7 @@ async fn put_draft(
     Ok(Json(json!({
         "saved": true,
         "published": false,
-        "gateway": gateway_summary(&updated),
+        "gateway": gateway_summary(&updated, state.settings.revision_limit),
         "summary": snapshot_summary(&preview),
     })))
 }
@@ -449,6 +464,83 @@ async fn validate_bundle(
 struct PublishRequest {
     #[serde(default)]
     message: String,
+    /// Explicitly allow deleting old revisions after the new revision becomes
+    /// active. Without this, publishing at the limit returns 409 so the portal
+    /// can ask first.
+    #[serde(default)]
+    prune_oldest: bool,
+}
+
+fn effective_revision_limit(state: &AppState, gateway: &Gateway) -> u32 {
+    gateway
+        .spec
+        .revision_limit
+        .unwrap_or(state.settings.revision_limit)
+}
+
+fn revisions_to_prune(count: usize, limit: u32) -> usize {
+    if limit == 0 || count < limit as usize {
+        0
+    } else {
+        count - limit as usize + 1
+    }
+}
+
+/// Delete oldest non-active revisions until the gateway is at or below `limit`.
+async fn prune_revisions(
+    state: &AppState,
+    gateway: &str,
+    active: &str,
+    limit: u32,
+) -> (Vec<String>, Vec<String>) {
+    if limit == 0 {
+        return (Vec::new(), Vec::new());
+    }
+
+    let mut revisions = match list_revisions_for(state, gateway).await {
+        Ok(revisions) => revisions,
+        Err(err) => {
+            return (
+                Vec::new(),
+                vec![format!("could not list revisions for pruning: {err}")],
+            );
+        }
+    };
+    let mut remaining = revisions.len();
+    if remaining <= limit as usize {
+        return (Vec::new(), Vec::new());
+    }
+
+    revisions.sort_by_key(|revision| revision.spec.sequence);
+    let mut deleted = Vec::new();
+    let mut warnings = Vec::new();
+
+    for revision in revisions {
+        if remaining <= limit as usize {
+            break;
+        }
+        let Some(name) = revision.metadata.name else {
+            continue;
+        };
+        if name == active {
+            continue;
+        }
+        match state
+            .revision_api()
+            .delete(&name, &DeleteParams::default())
+            .await
+        {
+            Ok(_) => {
+                remaining = remaining.saturating_sub(1);
+                deleted.push(name);
+            }
+            Err(err) => {
+                warnings.push(format!("could not delete revision `{name}`: {err}"));
+            }
+        }
+    }
+
+    (deleted, warnings)
 }
 
 async fn patch_active_revision(
@@ -494,6 +586,33 @@ async fn publish(
     for _ in 0..8 {
         let gateway = state.gateway_api().get(&gw).await?;
         let revisions = list_revisions_for(&state, &gw).await?;
+        let limit = effective_revision_limit(&state, &gateway);
+        let prune = revisions_to_prune(revisions.len(), limit);
+        if prune > 0 && !body.prune_oldest {
+            let oldest = revisions.last();
+            let mut error = ApiError::new(
+                StatusCode::CONFLICT,
+                "revision_limit_reached",
+                format!(
+                    "revision limit {limit} reached; retry with pruneOldest=true to remove {prune} old revision(s)"
+                ),
+            );
+            error.details = Some(json!({
+                "limit": limit,
+                "count": revisions.len(),
+                "activeRevision": gateway.spec.active_revision,
+                "pruneCount": prune,
+                "oldest": oldest.map(|revision| json!({
+                    "name": revision.metadata.name,
+                    "sequence": revision.spec.sequence,
+                    "message": revision.spec.message,
+                    "createdAt": revision.spec.created_at,
+                    "active": gateway.spec.active_revision.as_deref() == revision.metadata.name.as_deref(),
+                })),
+            }));
+            return Err(error);
+        }
+
         let sequence = revisions
             .first()
             .map(|revision| revision.spec.sequence + 1)
@@ -542,6 +661,23 @@ async fn publish(
         patch_active_revision(&state, &gw, &revision_name).await?;
         state.trigger_reconcile();
 
+        let (pruned, warnings) = if body.prune_oldest {
+            prune_revisions(&state, &gw, &revision_name, limit).await
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        if !pruned.is_empty() {
+            tracing::info!(
+                target: "audit",
+                action = "revision.prune",
+                actor = %auth.0.name,
+                gateway = %gw,
+                revision = %revision_name,
+                deleted = %pruned.join(","),
+                "pruned old revisions"
+            );
+        }
+
         tracing::info!(
             target: "audit",
             action = "revision.publish",
@@ -550,6 +686,7 @@ async fn publish(
             gateway = %gw,
             revision = %revision_name,
             hash = %compiled.hash,
+            pruned = pruned.len(),
             "published revision"
         );
 
@@ -558,6 +695,8 @@ async fn publish(
             "sequence": sequence,
             "hash": compiled.hash,
             "summary": snapshot_summary(&compiled),
+            "pruned": pruned,
+            "warnings": warnings,
         })));
     }
 
@@ -620,6 +759,98 @@ async fn rollback(
         "sequence": revision.spec.sequence,
         "hash": revision.spec.hash,
     })))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateGatewaySettingsRequest {
+    #[serde(default)]
+    revision_limit: Option<u32>,
+    #[serde(default)]
+    clear_revision_limit: bool,
+}
+
+async fn update_gateway_settings(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, gw)): Path<(String, String)>,
+    Json(body): Json<UpdateGatewaySettingsRequest>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Publisher)?;
+
+    let patch = if body.clear_revision_limit {
+        json!({ "spec": { "revisionLimit": null } })
+    } else if let Some(limit) = body.revision_limit {
+        json!({ "spec": { "revisionLimit": limit } })
+    } else {
+        return Err(ApiError::bad_request(
+            "set revisionLimit or clearRevisionLimit",
+        ));
+    };
+
+    let updated = state
+        .gateway_api()
+        .patch(&gw, &PatchParams::default(), &Patch::Merge(&patch))
+        .await?;
+
+    tracing::info!(
+        target: "audit",
+        action = "gateway.settings",
+        actor = %auth.0.name,
+        gateway = %gw,
+        revision_limit = ?updated.spec.revision_limit,
+        "gateway settings updated"
+    );
+    Ok(Json(gateway_summary(
+        &updated,
+        state.settings.revision_limit,
+    )))
+}
+
+async fn delete_revision(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, gw, revision_name)): Path<(String, String, String)>,
+) -> Result<StatusCode, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Publisher)?;
+
+    let gateway = state.gateway_api().get(&gw).await?;
+    if gateway.spec.active_revision.as_deref() == Some(revision_name.as_str()) {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "revision_active",
+            format!("revision `{revision_name}` is currently serving traffic"),
+        ));
+    }
+
+    let revision = state
+        .revision_api()
+        .get(&revision_name)
+        .await
+        .map_err(|_| ApiError::not_found(format!("revision `{revision_name}` not found")))?;
+    if revision.spec.gateway != gw {
+        return Err(ApiError::not_found(format!(
+            "revision `{revision_name}` does not belong to gateway `{gw}`"
+        )));
+    }
+
+    state
+        .revision_api()
+        .delete(&revision_name, &DeleteParams::default())
+        .await?;
+
+    tracing::info!(
+        target: "audit",
+        action = "revision.delete",
+        actor = %auth.0.name,
+        roles = %auth.0.roles_csv(),
+        gateway = %gw,
+        revision = %revision_name,
+        "deleted revision"
+    );
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn snapshot(
@@ -2821,11 +3052,16 @@ async fn list_revisions_for(
     Ok(items)
 }
 
-fn gateway_summary(gateway: &Gateway) -> Value {
+fn gateway_summary(gateway: &Gateway, default_revision_limit: u32) -> Value {
     json!({
         "name": gateway.metadata.name,
         "namespace": gateway.metadata.namespace,
         "activeRevision": gateway.spec.active_revision,
+        "revisionLimit": gateway.spec.revision_limit,
+        "revisionLimitEffective": gateway
+            .spec
+            .revision_limit
+            .unwrap_or(default_revision_limit),
         "status": gateway.status.clone().unwrap_or(GatewayStatus {
             phase: "Unknown".to_string(),
             ..GatewayStatus::default()
@@ -2900,5 +3136,13 @@ mod tests {
         let summary = snapshot_summary(&compiled);
         assert_eq!(summary["routes"], 1);
         assert_eq!(summary["upstreams"], 1);
+    }
+
+    #[test]
+    fn revision_prune_counts_get_back_under_the_limit() {
+        assert_eq!(revisions_to_prune(4, 5), 0);
+        assert_eq!(revisions_to_prune(5, 5), 1);
+        assert_eq!(revisions_to_prune(10, 5), 6);
+        assert_eq!(revisions_to_prune(100, 0), 0);
     }
 }

@@ -44,6 +44,13 @@ spec:
                   description: >-
                     Name of the ConfigRevision currently served. Moved only by
                     publish and rollback, never edited by hand.
+                revisionLimit:
+                  type: integer
+                  format: int32
+                  minimum: 0
+                  description: >-
+                    Maximum number of ConfigRevisions to keep for this gateway.
+                    Omit to use the control-plane default; 0 means unlimited.
                 bundle:
                   type: object
                   description: >-

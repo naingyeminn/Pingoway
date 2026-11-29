@@ -173,12 +173,45 @@ export const api = {
     );
   },
 
-  publish(namespace: string, name: string, message: string) {
-    return request<{ revision: string; sequence: number; hash: string }>(
-      `/v1/namespaces/${enc(namespace)}/gateways/${enc(name)}/publish`,
+  publish(
+    namespace: string,
+    name: string,
+    message: string,
+    pruneOldest = false,
+  ) {
+    return request<{
+      revision: string;
+      sequence: number;
+      hash: string;
+      pruned?: string[];
+      warnings?: string[];
+    }>(`/v1/namespaces/${enc(namespace)}/gateways/${enc(name)}/publish`, {
+      method: "POST",
+      body: JSON.stringify({ message, pruneOldest }),
+    });
+  },
+
+  deleteRevision(namespace: string, name: string, revision: string) {
+    return request<void>(
+      `/v1/namespaces/${enc(namespace)}/gateways/${enc(name)}/revisions/${enc(revision)}`,
+      { method: "DELETE" },
+    );
+  },
+
+  updateGatewaySettings(
+    namespace: string,
+    name: string,
+    revisionLimit: number | null,
+  ) {
+    return request<GatewaySummary>(
+      `/v1/namespaces/${enc(namespace)}/gateways/${enc(name)}`,
       {
-        method: "POST",
-        body: JSON.stringify({ message }),
+        method: "PATCH",
+        body: JSON.stringify(
+          revisionLimit === null
+            ? { clearRevisionLimit: true }
+            : { revisionLimit },
+        ),
       },
     );
   },

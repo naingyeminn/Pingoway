@@ -29,6 +29,10 @@ pub struct GatewaySpec {
     /// Name of the `ConfigRevision` currently served by the data plane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_revision: Option<String>,
+    /// Per-gateway history limit. `None` uses the control-plane default; `0`
+    /// means unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_limit: Option<u32>,
 }
 
 impl Default for GatewaySpec {
@@ -36,6 +40,7 @@ impl Default for GatewaySpec {
         Self {
             bundle: SpecBundle::default(),
             active_revision: None,
+            revision_limit: None,
         }
     }
 }

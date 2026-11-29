@@ -123,6 +123,8 @@ pub struct Settings {
     /// Default number of consumers a developer may own when no Keycloak
     /// per-user override is set. `0` disables self-service creation.
     pub self_service_consumer_limit: u32,
+    /// Default ConfigRevision history limit per gateway. `0` means unlimited.
+    pub revision_limit: u32,
     /// Full reconcile period. Watch events trigger immediate reconciles too.
     pub reconcile_interval: Duration,
 }
@@ -161,6 +163,7 @@ impl Settings {
             oauth: oauth_from_env()?,
             require_jwks: env_or("PINGOWAY_REQUIRE_JWKS", "false") == "true",
             self_service_consumer_limit: env_parse("PINGOWAY_SELF_SERVICE_CONSUMER_LIMIT", "5")?,
+            revision_limit: env_parse("PINGOWAY_REVISION_LIMIT", "5")?,
             reconcile_interval: Duration::from_secs(
                 std::env::var("PINGOWAY_RECONCILE_SECS")
                     .ok()

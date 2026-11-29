@@ -167,6 +167,8 @@ export interface GatewaySummary {
   name: string;
   namespace?: string;
   activeRevision?: string | null;
+  revisionLimit?: number | null;
+  revisionLimitEffective?: number;
   status: GatewayStatus;
   counts: { routes: number; upstreams: number; policies: number };
   createdAt?: string;

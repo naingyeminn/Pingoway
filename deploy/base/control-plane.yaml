@@ -25,7 +25,7 @@ rules:
     verbs: ["get", "update", "patch"]
   - apiGroups: ["gateway.pingoway.dev"]
     resources: ["configrevisions"]
-    verbs: ["get", "list", "watch", "create"]
+    verbs: ["get", "list", "watch", "create", "delete"]
   - apiGroups: ["gateway.pingoway.dev"]
     resources: ["consumers"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

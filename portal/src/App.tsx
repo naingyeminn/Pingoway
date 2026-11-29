@@ -66,6 +66,7 @@ function PublisherApp() {
   const [message, setMessage] = useState("");
   const [newName, setNewName] = useState("edge");
   const [dirty, setDirty] = useState(false);
+  const [limitDraft, setLimitDraft] = useState("5");
 
   const canEdit = identity?.roles.some(
     (role) => role === "editor" || role === "publisher" || role === "admin",
@@ -82,6 +83,9 @@ function PublisherApp() {
         role === "admin",
     ) ?? false;
   const awaitingApproval = (identity?.roles.length ?? 0) === 0;
+  const historyLimit = detail?.gateway.revisionLimitEffective ?? 0;
+  const revisionCount = detail?.revisions.length ?? 0;
+  const atHistoryLimit = historyLimit > 0 && revisionCount >= historyLimit;
 
   function report(err: unknown) {
     const unauthorized = err instanceof ApiError && err.status === 401;
@@ -135,6 +139,7 @@ function PublisherApp() {
       setDetail(next);
       setBundle(next.bundle ?? emptyBundle());
       setDirty(false);
+      setLimitDraft(String(next.gateway.revisionLimitEffective ?? 5));
     } catch (err) {
       report(err);
     }
@@ -273,12 +278,64 @@ function PublisherApp() {
     setBusy(true);
     try {
       await api.saveDraft(NAMESPACE, selected, bundle);
-      const result = await api.publish(NAMESPACE, selected, message);
+      let result: {
+        revision: string;
+        sequence: number;
+        hash: string;
+        pruned?: string[];
+        warnings?: string[];
+      };
+      try {
+        result = await api.publish(NAMESPACE, selected, message, false);
+      } catch (err) {
+        if (
+          err instanceof ApiError &&
+          err.code === "revision_limit_reached"
+        ) {
+          const details = err.details as
+            | {
+                limit?: number;
+                pruneCount?: number;
+                oldest?: { name: string; message?: string };
+              }
+            | undefined;
+          const count = details?.pruneCount ?? 1;
+          const oldest = details?.oldest;
+          const target = oldest
+            ? `, starting with ${oldest.name}${
+                oldest.message ? ` (${oldest.message})` : ""
+              }`
+            : "";
+          if (
+            !window.confirm(
+              `Revision limit (${details?.limit ?? "?"}) reached.\n\n` +
+                `Publishing will delete ${count} old revision(s)${target}.\n\n` +
+                "Delete and publish?",
+            )
+          ) {
+            setNotice({
+              kind: "error",
+              text: "Publish cancelled. Delete a revision from History first, or publish again and confirm pruning.",
+            });
+            return;
+          }
+          result = await api.publish(NAMESPACE, selected, message, true);
+        } else {
+          throw err;
+        }
+      }
+
       setMessage("");
       setDirty(false);
+      const pruned = result.pruned?.length
+        ? ` Pruned ${result.pruned.length} old revision(s).`
+        : "";
+      const warnings = result.warnings?.length
+        ? ` Warnings: ${result.warnings.join("; ")}`
+        : "";
       setNotice({
         kind: "ok",
-        text: `Published ${result.revision} (${result.hash.slice(0, 12)}…). Data planes pick it up within seconds.`,
+        text: `Published ${result.revision} (${result.hash.slice(0, 12)}…). Data planes pick it up within seconds.${pruned}${warnings}`,
       });
       await refresh();
       await load(selected);
@@ -297,6 +354,63 @@ function PublisherApp() {
     try {
       await api.rollback(NAMESPACE, selected, revision);
       setNotice({ kind: "ok", text: `Rolled back to ${revision}.` });
+      await refresh();
+      await load(selected);
+    } catch (err) {
+      report(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteRevision(revision: string) {
+    if (!selected) return;
+    if (
+      !window.confirm(
+        `Delete revision ${revision}? This removes it from history; it cannot be restored.`,
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.deleteRevision(NAMESPACE, selected, revision);
+      setNotice({ kind: "ok", text: `Deleted ${revision}.` });
+      await load(selected);
+    } catch (err) {
+      report(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveRevisionLimit(clear = false) {
+    if (!selected) return;
+    if (!clear && limitDraft.trim() === "") {
+      setNotice({ kind: "error", text: "History limit cannot be empty." });
+      return;
+    }
+    const value = Number(limitDraft);
+    if (!clear && (!Number.isInteger(value) || value < 0)) {
+      setNotice({
+        kind: "error",
+        text: "History limit must be a whole number, 0 or greater. 0 means unlimited.",
+      });
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.updateGatewaySettings(
+        NAMESPACE,
+        selected,
+        clear ? null : value,
+      );
+      setNotice({
+        kind: "ok",
+        text: clear
+          ? "History limit reset to the control-plane default."
+          : `History limit set to ${value === 0 ? "unlimited" : value}.`,
+      });
       await refresh();
       await load(selected);
     } catch (err) {
@@ -647,7 +761,53 @@ function PublisherApp() {
             </p>
           )}
 
-          <h3>History</h3>
+          <h3>
+            History
+            <span className="history-count">
+              {revisionCount} / {historyLimit === 0 ? "unlimited" : historyLimit}
+            </span>
+          </h3>
+
+          <div className="history-limit">
+            <label className="inline">
+              limit
+              <input
+                type="number"
+                min={0}
+                value={limitDraft}
+                onChange={(event) => setLimitDraft(event.target.value)}
+              />
+            </label>
+            <button
+              className="link"
+              onClick={() => saveRevisionLimit(false)}
+              disabled={busy || !canPublish}
+            >
+              save
+            </button>
+            {detail?.gateway.revisionLimit != null && (
+              <button
+                className="link"
+                onClick={() => saveRevisionLimit(true)}
+                disabled={busy || !canPublish}
+              >
+                use default
+              </button>
+            )}
+          </div>
+          <p className="muted small">
+            {historyLimit === 0
+              ? "History is unlimited. 0 means keep every revision."
+              : `Keep at most ${historyLimit} revisions. Publishing at the limit asks before deleting the oldest.`}
+          </p>
+
+          {atHistoryLimit && (
+            <div className="notice">
+              History limit reached. Publishing will ask to delete the oldest
+              revision; you can also delete one below first.
+            </div>
+          )}
+
           <ol className="revisions">
             {(detail?.revisions ?? []).map((revision) => {
               const active = revision.name === detail?.gateway.activeRevision;
@@ -663,13 +823,22 @@ function PublisherApp() {
                   {revision.message && <div className="small">{revision.message}</div>}
                   <div className="muted small mono">{revision.hash.slice(0, 16)}…</div>
                   {!active && (
-                    <button
-                      className="link"
-                      onClick={() => rollback(revision.name)}
-                      disabled={busy || !canPublish}
-                    >
-                      roll back to this
-                    </button>
+                    <div className="revision-actions">
+                      <button
+                        className="link"
+                        onClick={() => rollback(revision.name)}
+                        disabled={busy || !canPublish}
+                      >
+                        roll back to this
+                      </button>
+                      <button
+                        className="link danger"
+                        onClick={() => deleteRevision(revision.name)}
+                        disabled={busy || !canPublish}
+                      >
+                        delete
+                      </button>
+                    </div>
                   )}
                 </li>
               );

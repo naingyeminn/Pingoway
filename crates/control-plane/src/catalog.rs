@@ -137,6 +137,7 @@ impl CatalogStore {
     ///
     /// The reconcile loop owns this call; API handlers only apply single-object
     /// updates.
+    #[cfg(test)]
     pub fn replace(&self, products: Vec<ApiProduct>, subscriptions: Vec<Subscription>) {
         self.replace_with_generation(products, subscriptions, 0);
     }

@@ -331,11 +331,12 @@ token is configured.
 | GET | `/v1/whoami` | caller name, roles, auth mode |
 | GET | `/v1/status` | JWKS refresh diagnostics (viewer) |
 | GET/POST | `/v1/namespaces/{ns}/gateways` | list / create |
-| GET | `/v1/namespaces/{ns}/gateways/{gw}` | detail + bundle + revisions |
+| GET/PATCH | `/v1/namespaces/{ns}/gateways/{gw}` | detail + bundle + revisions; patch `revisionLimit` |
 | PUT | `/v1/namespaces/{ns}/gateways/{gw}/draft` | validate then save draft |
 | POST | `/v1/namespaces/{ns}/gateways/{gw}/validate` | compile without saving |
-| POST | `/v1/namespaces/{ns}/gateways/{gw}/publish` | freeze a revision and serve it |
+| POST | `/v1/namespaces/{ns}/gateways/{gw}/publish` | freeze a revision and serve it (`pruneOldest` opt-in) |
 | GET | `/v1/namespaces/{ns}/gateways/{gw}/revisions` | history |
+| DELETE | `/v1/namespaces/{ns}/gateways/{gw}/revisions/{rev}` | delete a non-active revision |
 | POST | `/v1/namespaces/{ns}/gateways/{gw}/rollback/{rev}` | serve an old revision |
 | GET | `/v1/namespaces/{ns}/gateways/{gw}/snapshot` | the compiled artifact |
 | POST | `/v1/namespaces/{ns}/gateways/{gw}/validate-upstream` | dial an endpoint (`host`, `port`) before publishing |
@@ -413,6 +414,69 @@ Tokens live in a JSON file (`PINGOWAY_TOKENS_FILE`), normally mounted from the
 role. With neither configured the API is open (anonymous publisher). Mutating
 requests emit `target: "audit"` events with actor, roles, gateway, revision and
 hash, so `RUST_LOG=audit=info` gives a clean audit stream.
+
+### Revision retention
+
+Each gateway keeps a bounded revision history. The default is **5**, set with
+`PINGOWAY_REVISION_LIMIT`; `0` means unlimited. A gateway can override it:
+
+```yaml
+spec:
+  revisionLimit: 3
+```
+
+Publishing at the limit returns `409 revision_limit_reached` instead of
+silently deleting history:
+
+```json
+{
+  "error": {
+    "code": "revision_limit_reached",
+    "message": "revision limit 5 reached; retry with pruneOldest=true …",
+    "details": {
+      "limit": 5,
+      "count": 5,
+      "activeRevision": "edge-000005",
+      "pruneCount": 1,
+      "oldest": { "name": "edge-000001", "sequence": 1, "message": "…" }
+    }
+  }
+}
+```
+
+The portal asks first. Confirming sends:
+
+```json
+{ "message": "…", "pruneOldest": true }
+```
+
+Publishing then:
+
+1. creates the new revision,
+2. moves `activeRevision` to it,
+3. deletes enough oldest non-active revisions to return to the limit.
+
+The active revision is never deleted. A publisher can also delete any
+non-active revision manually:
+
+```http
+DELETE /v1/namespaces/{ns}/gateways/{gw}/revisions/{rev}
+```
+
+Active revisions return `409 revision_active`.
+
+Set a per-gateway limit:
+
+```http
+PATCH /v1/namespaces/{ns}/gateways/{gw}
+{ "revisionLimit": 10 }
+```
+
+Use `{"clearRevisionLimit": true}` to fall back to the control-plane default.
+
+```bash
+./scripts/revision-limit-demo.sh
+```
 
 ### Consumers and credentials
 
@@ -1025,8 +1089,6 @@ This is a working vertical slice, not a hardened deployment.
   multiple nodes and a stricter topology spread/anti-affinity policy.
 - `/readyz` returns `503 starting` until the first successful reconcile, so a
   new replica does not receive data-plane streams with an empty registry.
-- `ConfigRevision` history has no retention policy; long-lived gateways will
-  accumulate revisions and eventually need pagination/pruning.
 - The demo kind cluster runs Keycloak and CNPG on one node, so it does not
   provide node-level HA even though both are replicated. Production needs
   multiple nodes, anti-affinity, and CNPG object-store backups.
