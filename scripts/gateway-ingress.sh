@@ -79,6 +79,9 @@ Add these to /etc/hosts:
 
 Trust the CA in your browser (${CA}), then open:
   ${PORTAL_URL}
+  ${KEYCLOAK_PUBLIC}/admin/pingoway/console   (carol / carol)
+
+Developer console: ${PORTAL_URL}/developer      (bob / bob)
 
 Verify without a browser:
   ./scripts/ingress-smoke.sh ${VIP}

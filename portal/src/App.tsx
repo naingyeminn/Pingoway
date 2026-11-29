@@ -67,9 +67,20 @@ function PublisherApp() {
   const [dirty, setDirty] = useState(false);
 
   const canEdit = identity?.roles.some(
-    (role) => role === "editor" || role === "publisher",
+    (role) => role === "editor" || role === "publisher" || role === "admin",
   ) ?? false;
-  const canPublish = identity?.roles.includes("publisher") ?? false;
+  const canPublish = identity?.roles.some(
+    (role) => role === "publisher" || role === "admin",
+  ) ?? false;
+  const canUsePublisherConsole =
+    identity?.roles.some(
+      (role) =>
+        role === "viewer" ||
+        role === "editor" ||
+        role === "publisher" ||
+        role === "admin",
+    ) ?? false;
+  const awaitingApproval = (identity?.roles.length ?? 0) === 0;
 
   function report(err: unknown) {
     const unauthorized = err instanceof ApiError && err.status === 401;
@@ -153,7 +164,9 @@ function PublisherApp() {
           setForceToken(false);
           setToken("");
           setTokenValue("");
-          await refresh();
+          if (result.session.roles.length > 0) {
+            await refresh();
+          }
         } else if (result.state === "anonymous") {
           setAuthState("bff");
         } else {
@@ -307,6 +320,28 @@ function PublisherApp() {
     }
   }
 
+  function refreshPermissions() {
+    window.location.assign(
+      loginUrl(
+        "publisher",
+        `${window.location.pathname}${window.location.search}`,
+      ),
+    );
+  }
+
+  async function signOut() {
+    try {
+      const { logoutUrl } = await logout();
+      if (logoutUrl) {
+        window.location.assign(logoutUrl);
+        return;
+      }
+    } catch {
+      // Fall through to a local reload if logout cannot be reached.
+    }
+    window.location.reload();
+  }
+
   if (authState === "loading") {
     return (
       <div className="login-screen">
@@ -343,6 +378,32 @@ function PublisherApp() {
     );
   }
 
+  if (authState === "bff" && session && !canUsePublisherConsole) {
+    return (
+      <div className="login-screen">
+        <div className="login-card">
+          <div className="brand">
+            Pingoway <span>publisher</span>
+          </div>
+          <p className="muted">
+            {awaitingApproval
+              ? "Your account is signed in but has not been approved yet. Ask an administrator to add you to the developers, publishers, or admins group."
+              : "This is the publisher console. Your account has developer access only."}
+          </p>
+          <a className="button primary" href="/developer">
+            Open developer console
+          </a>
+          <button className="link" onClick={refreshPermissions}>
+            Refresh permissions
+          </button>
+          <button className="link" onClick={signOut}>
+            Sign out
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="app">
       <header className="topbar">
@@ -361,21 +422,10 @@ function PublisherApp() {
               <span className="pill">
                 {session.name} · {session.roles.join(", ") || "no roles"}
               </span>
-              <button
-                className="link"
-                onClick={async () => {
-                  try {
-                    const { logoutUrl } = await logout();
-                    if (logoutUrl) {
-                      window.location.assign(logoutUrl);
-                      return;
-                    }
-                  } catch {
-                    // Fall through to a local reload if logout cannot be reached.
-                  }
-                  window.location.reload();
-                }}
-              >
+              <button className="link" onClick={refreshPermissions}>
+                Refresh permissions
+              </button>
+              <button className="link" onClick={signOut}>
                 Sign out
               </button>
             </>

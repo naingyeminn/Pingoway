@@ -647,11 +647,11 @@ mod tests {
     fn maps_prefixed_and_bare_roles() {
         let bff = bff();
         let claims = json!({
-            "realm_access": { "roles": ["pingoway-editor", "viewer", "other"] }
+            "realm_access": { "roles": ["pingoway-editor", "viewer", "pingoway-admin", "other"] }
         });
         assert_eq!(
             bff.roles_from_claims(&claims),
-            vec![Role::Viewer, Role::Editor]
+            vec![Role::Viewer, Role::Editor, Role::Admin]
         );
     }
 

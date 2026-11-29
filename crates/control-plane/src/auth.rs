@@ -24,6 +24,7 @@ pub enum Role {
     Viewer,
     Editor,
     Publisher,
+    Admin,
 }
 
 impl Role {
@@ -37,6 +38,7 @@ impl Role {
             Self::Viewer => "viewer",
             Self::Editor => "editor",
             Self::Publisher => "publisher",
+            Self::Admin => "admin",
         }
     }
 }
@@ -49,10 +51,11 @@ impl std::fmt::Display for Role {
 
 pub(crate) fn parse_role(value: &str) -> Option<Role> {
     match value.trim().to_ascii_lowercase().as_str() {
-        "consumer" => Some(Role::Consumer),
+        "consumer" | "developer" => Some(Role::Consumer),
         "viewer" => Some(Role::Viewer),
         "editor" => Some(Role::Editor),
         "publisher" => Some(Role::Publisher),
+        "admin" => Some(Role::Admin),
         _ => None,
     }
 }
@@ -684,6 +687,15 @@ P3qpOShn81KvZR/nlxc48ow=
         assert!(Role::Editor.allows(Role::Viewer));
         assert!(!Role::Viewer.allows(Role::Editor));
         assert!(!Role::Editor.allows(Role::Publisher));
+        assert!(Role::Admin.allows(Role::Publisher));
+        assert!(!Role::Publisher.allows(Role::Admin));
+    }
+
+    #[test]
+    fn maps_developer_and_admin_aliases() {
+        assert_eq!(parse_role("developer"), Some(Role::Consumer));
+        assert_eq!(parse_role("consumer"), Some(Role::Consumer));
+        assert_eq!(parse_role("admin"), Some(Role::Admin));
     }
 
     #[test]

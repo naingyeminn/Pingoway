@@ -16,9 +16,13 @@ ADMIN_CLIENT="${ADMIN_CLIENT:-pingoway-control-plane}"
 OAUTH_AUDIENCE="${OAUTH_AUDIENCE:-pingoway-api}"
 OAUTH_CLIENT_SCOPE="${OAUTH_CLIENT_SCOPE:-$OAUTH_AUDIENCE}"
 CONSUMER_CLIENT="${CONSUMER_CLIENT:-pingoway-consumers}"
-CONSUMER_ROLE="${CONSUMER_ROLE:-pingoway-consumer}"
+CONSUMER_ROLE="${CONSUMER_ROLE:-pingoway-developer}"
+CONSUMER_GROUP="${CONSUMER_GROUP:-developers}"
 CONSUMER_USER="${CONSUMER_USER:-bob}"
 CONSUMER_PASSWORD="${CONSUMER_PASSWORD:-bob}"
+DEFAULT_GROUP="${DEFAULT_GROUP:-/developers}"
+ADMIN_USER_NAME="${ADMIN_USER_NAME:-carol}"
+ADMIN_USER_PASSWORD="${ADMIN_USER_PASSWORD:-carol}"
 API_PUBLIC="${API_PUBLIC:-https://api.pingoway.test}"
 PORTAL_URL="${PORTAL_URL:-http://127.0.0.1:15173}"
 KEYCLOAK_PUBLIC="${KEYCLOAK_PUBLIC:-https://keycloak.pingoway.test}"
@@ -44,6 +48,48 @@ KC_POD="${KEYCLOAK_POD:-$(kubectl -n "$NS" get pods \
 [ -n "$KC_POD" ] || { echo "no operator-managed Keycloak pod found" >&2; exit 1; }
 kc() { kubectl -n "$NS" exec "$KC_POD" -- "$KC" "$@"; }
 kc config credentials --server http://localhost:8080 --realm master   --user "${KEYCLOAK_ADMIN_USER:-admin}"   --password "${KEYCLOAK_ADMIN_PASSWORD:-admin}" >/dev/null
+
+group_id() {
+  local name="$1"
+  kc get groups -r "$REALM" -q search="$name" --fields id,name --format csv --noquotes 2>/dev/null \
+    | awk -F, -v name="$name" '$2 == name {print $1}' | tr -d '\r' | tail -1
+}
+
+ensure_user_group() {
+  local uid="$1" group="$2" gid
+  gid="$(group_id "$group")"
+  [ -n "$gid" ] || { echo "group /${group} not found" >&2; exit 1; }
+  kc update "users/${uid}/groups/${gid}" -r "$REALM" -n >/dev/null
+  if ! kc get "users/${uid}/groups" -r "$REALM" --fields name,path --format csv --noquotes 2>/dev/null \
+      | grep -q "/${group}"; then
+    echo "could not add user to /${group}" >&2
+    exit 1
+  fi
+}
+
+remove_user_group() {
+  local uid="$1" group="$2" gid
+  [ -n "$group" ] || return 0
+  gid="$(group_id "$group")"
+  [ -n "$gid" ] || return 0
+  kc delete "users/${uid}/groups/${gid}" -r "$REALM" >/dev/null 2>&1 || true
+}
+
+find_user_id() {
+  local username="$1" email="$2" id
+  id="$(kc get users -r "$REALM" -q username="$username" \
+    --fields id,username --format csv --noquotes 2>/dev/null \
+    | awk -F, -v user="$username" '$2 == user {print $1}' | tr -d '\r' | tail -1)"
+  if [ -z "$id" ] && [ -n "$email" ]; then
+    id="$(kc get users -r "$REALM" -q email="$email" \
+      --fields id,email --format csv --noquotes 2>/dev/null \
+      | awk -F, -v mail="$email" '$2 == mail {print $1}' | tr -d '\r' | tail -1)"
+    if [ -n "$id" ]; then
+      kc update "users/${id}" -r "$REALM" -s username="$username" >/dev/null
+    fi
+  fi
+  printf '%s' "$id"
+}
 
 echo "==> BFF client ${CLIENT}"
 secret="$(openssl rand -hex 32)"
@@ -158,21 +204,35 @@ kubectl -n "$NS" exec -i "$KC_POD" -- "$KC" \
 }
 JSON
 
-echo "==> consumer role and user ${CONSUMER_USER}"
+echo "==> developer group and user ${CONSUMER_USER}"
 if ! kc get "roles/${CONSUMER_ROLE}" -r "$REALM" >/dev/null 2>&1; then
   kc create roles -r "$REALM" -s name="$CONSUMER_ROLE" >/dev/null
 fi
-consumer_user_id="$(kc get users -r "$REALM" -q username="$CONSUMER_USER" --fields id --format csv --noquotes | tail -1 | tr -d '\r')"
+consumer_gid="$(group_id "$CONSUMER_GROUP")"
+if [ -z "$consumer_gid" ]; then
+  kc create groups -r "$REALM" -s name="$CONSUMER_GROUP" >/dev/null
+  consumer_gid="$(group_id "$CONSUMER_GROUP")"
+fi
+kc add-roles -r "$REALM" --gid "$consumer_gid" --rolename "$CONSUMER_ROLE" >/dev/null 2>&1 || true
+
+consumer_user_id="$(find_user_id "$CONSUMER_USER" "${CONSUMER_USER}@example.com")"
 if [ -z "$consumer_user_id" ]; then
   kc create users -r "$REALM" -s username="$CONSUMER_USER" -s enabled=true \
     -s firstName=Bob -s lastName=Developer \
     -s email="${CONSUMER_USER}@example.com" -s emailVerified=true >/dev/null
-  consumer_user_id="$(kc get users -r "$REALM" -q username="$CONSUMER_USER" --fields id --format csv --noquotes | tail -1 | tr -d '\r')"
+  consumer_user_id="$(find_user_id "$CONSUMER_USER" "${CONSUMER_USER}@example.com")"
 fi
-kc update "users/${consumer_user_id}" -r "$REALM" -s 'requiredActions=[]' \
-  -s firstName=Bob -s lastName=Developer -s emailVerified=true >/dev/null
+[ -n "$consumer_user_id" ] || { echo "could not create user ${CONSUMER_USER}" >&2; exit 1; }
+kc update "users/${consumer_user_id}" -r "$REALM" -s username="$CONSUMER_USER" \
+  -s 'requiredActions=[]' -s firstName=Bob -s lastName=Developer -s emailVerified=true >/dev/null
 kc set-password -r "$REALM" --username "$CONSUMER_USER" --new-password "$CONSUMER_PASSWORD" >/dev/null
-kc add-roles -r "$REALM" --uusername "$CONSUMER_USER" --rolename "$CONSUMER_ROLE" >/dev/null 2>&1 || true
+ensure_user_group "$consumer_user_id" "$CONSUMER_GROUP"
+if [ "/${CONSUMER_GROUP}" != "$DEFAULT_GROUP" ]; then
+  remove_user_group "$consumer_user_id" "${DEFAULT_GROUP#/}"
+fi
+# Group membership is the source of truth; remove old direct grants.
+kc remove-roles -r "$REALM" --uid "$consumer_user_id" --rolename "$CONSUMER_ROLE" >/dev/null 2>&1 || true
+kc remove-roles -r "$REALM" --uid "$consumer_user_id" --rolename pingoway-consumer >/dev/null 2>&1 || true
 
 echo "==> consumer BFF client ${CONSUMER_CLIENT}"
 consumer_secret="$(openssl rand -hex 32)"
@@ -309,6 +369,12 @@ Browser login configured.
   Open: ${PORTAL_URL}
   Publisher: alice / alice
   Developer: ${PORTAL_URL}/developer · ${CONSUMER_USER} / ${CONSUMER_PASSWORD}
+  Admin:     ${KEYCLOAK_PUBLIC}/admin/pingoway/console · ${ADMIN_USER_NAME} / ${ADMIN_USER_PASSWORD}
+
+New users can self-register from the Keycloak login page and land in the
+"/${CONSUMER_GROUP}" group. Admins can move users between /developers,
+/publishers, and /admins in the Keycloak console. After a role change the user
+clicks "Refresh permissions" or signs out and back in.
 
 Assign a consumer to the developer by setting its owner subject to:
 

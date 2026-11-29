@@ -390,6 +390,11 @@ buttons:
 | `viewer` | list, read gateways, revisions, snapshots |
 | `editor` | everything a viewer can, plus save drafts and validate |
 | `publisher` | everything an editor can, plus create gateways, publish and roll back, and manage consumers/keys |
+| `admin` | everything a publisher can, plus Keycloak user/group administration; intended for the `/admins` group |
+
+With Keycloak, `pingoway-developer` maps to `consumer`, `pingoway-publisher`
+maps to `publisher`, and `pingoway-admin` maps to `admin`. A user in several
+groups gets the union of their realm roles.
 
 Tokens live in a JSON file (`PINGOWAY_TOKENS_FILE`), normally mounted from the
 `control-plane` Secret:
@@ -710,7 +715,8 @@ Keycloak runs under the **Keycloak Operator**, backed by a
 - 2 Keycloak replicas, `keycloak-service:8080` internally
 - 3 PostgreSQL instances managed by CNPG
 - public issuer `https://keycloak.pingoway.test`; Envoy terminates TLS
-- realm `pingoway`, user `alice`, role `pingoway-publisher`
+- realm `pingoway` with demo users `alice` (publisher), `bob` (developer), and
+  `carol` (admin)
 - JWKS and token endpoints remain reachable from the control plane
 
 Install the operators once:
@@ -736,6 +742,61 @@ The old single-pod H2 deployment is gone. With one kind node the three CNPG
 instances are co-located for testing; production should use node anti-affinity
 and object-store backups.
 
+#### Users, groups, and self-registration
+
+Keycloak groups are the assignment surface; realm roles are the application
+contract. `scripts/keycloak-demo.sh` creates this mapping:
+
+| Group | Realm role | Capability |
+| --- | --- | --- |
+| `/admins` | `pingoway-admin` | user administration, plus all publisher capabilities |
+| `/publishers` | `pingoway-publisher` | publish gateways, manage catalog and subscriptions |
+| `/developers` | `pingoway-developer` | developer console, owned consumers, catalog subscriptions |
+| `/pending` | — | registered but not approved |
+
+Users can belong to several groups; realm roles are the union, and tokens still
+carry `realm_access.roles`. `pingoway-developer` maps to the control plane's
+`consumer` role; the legacy `pingoway-consumer` role is still accepted.
+
+Self-registration is enabled in the demo realm:
+
+```text
+registrationAllowed          = true
+registrationEmailAsUsername  = true
+verifyEmail                  = false   # demo only; use SMTP in production
+defaultGroups                = ["/developers"]
+```
+
+A new account therefore lands in `/developers` immediately. To require approval
+before developer access, set `DEFAULT_GROUP=/pending` when running the script:
+
+```bash
+DEFAULT_GROUP=/pending ./scripts/keycloak-demo.sh
+```
+
+Pending users can sign in, but the portal shows an approval screen instead of
+the developer workspace.
+
+Administrators manage membership in the Keycloak console:
+
+```text
+https://keycloak.pingoway.test/admin/pingoway/console
+carol / carol
+```
+
+The `/admins` group has only `view-users`, `query-users`, `manage-users`,
+`view-realm`, and `query-groups` on the `realm-management` client. It is not a
+realm superuser. The bootstrap `admin` / `admin` account remains the break-glass
+credential in the master realm.
+
+Roles are baked into tokens and the BFF session. After an admin changes a
+user's group, the user clicks **Refresh permissions** in the portal (or signs
+out and back in) to obtain a new token. The portal shows this action on the
+approval screen and in the header.
+
+Production should enable SMTP + email verification, require OTP for `/admins`,
+and keep registration invitation-only if the portal is not public.
+
 ### Browser login (BFF)
 
 `scripts/bff-demo.sh` turns the portal's paste-token field into Keycloak login:
@@ -748,7 +809,12 @@ and object-store backups.
 ```bash
 ./scripts/bff-demo.sh
 # open https://portal.pingoway.test and sign in as alice / alice
+# developer console: /developer (bob / bob)
+# Keycloak admin console: /admin/pingoway/console (carol / carol)
 ```
+
+The login page also offers self-registration. New accounts land in the
+`/developers` group by default; see the group section above.
 
 The flow is verifiable without a browser:
 

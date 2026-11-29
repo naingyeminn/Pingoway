@@ -150,7 +150,9 @@ export default function ConsumerApp() {
           setAuthState("bff");
           setToken("");
           setTokenValue("");
-          await refresh();
+          if (result.session.roles.length > 0) {
+            await refresh();
+          }
         } else if (result.state === "anonymous") {
           setAuthState("bff");
         } else {
@@ -180,7 +182,7 @@ export default function ConsumerApp() {
   }, [selected]);
 
   useEffect(() => {
-    if (!identity) return;
+    if (!identity || identity.roles.length === 0) return;
     void loadCatalog();
     void loadSubscriptions();
     const name = directProductPath();
@@ -190,6 +192,7 @@ export default function ConsumerApp() {
 
   useEffect(() => {
     const onPopState = () => {
+      if (!identity || identity.roles.length === 0) return;
       const name = directProductPath();
       if (name) {
         void loadProduct(name);
@@ -330,6 +333,17 @@ export default function ConsumerApp() {
     window.location.reload();
   }
 
+  function refreshPermissions() {
+    window.location.assign(
+      loginUrl(
+        "consumer",
+        `${window.location.pathname}${window.location.search}`,
+      ),
+    );
+  }
+
+  const awaitingApproval = identity !== null && identity.roles.length === 0;
+
   if (authState === "loading") {
     return <div className="login-screen muted">Loading…</div>;
   }
@@ -398,6 +412,31 @@ export default function ConsumerApp() {
     );
   }
 
+  if (awaitingApproval) {
+    return (
+      <div className="login-screen">
+        <div className="login-card">
+          <div className="brand">
+            Pingoway <span>developer</span>
+          </div>
+          <p className="muted">
+            Your account is signed in but has not been approved yet. Ask an
+            administrator to add you to the developers group.
+          </p>
+          <button className="button primary" onClick={refreshPermissions}>
+            Refresh permissions
+          </button>
+          <button className="link" onClick={signOut}>
+            Sign out
+          </button>
+          <a className="link" href="/">
+            Publisher console
+          </a>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="app">
       <header className="topbar">
@@ -413,6 +452,9 @@ export default function ConsumerApp() {
           <span className="pill">
             {identity.name} · {identity.roles.join(", ") || "no roles"}
           </span>
+          <button className="link" onClick={refreshPermissions}>
+            Refresh permissions
+          </button>
           <button className="link" onClick={signOut}>
             Sign out
           </button>

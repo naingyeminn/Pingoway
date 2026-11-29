@@ -1,6 +1,6 @@
 export type PolicyKind = "api_key" | "consumer_auth" | "rate_limit" | "cors" | "header_transform";
 export type LbAlgorithm = "round_robin" | "least_conn";
-export type Role = "consumer" | "viewer" | "editor" | "publisher";
+export type Role = "consumer" | "viewer" | "editor" | "publisher" | "admin";
 
 export interface Identity {
   name: string;
