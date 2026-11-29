@@ -329,7 +329,7 @@ token is configured.
 | GET | `/healthz` | liveness (unauthenticated) |
 | GET | `/readyz` | readiness + JWKS state (unauthenticated) |
 | GET | `/v1/whoami` | caller name, roles, auth mode |
-| GET | `/v1/status` | JWKS refresh diagnostics (viewer) |
+| GET | `/v1/status` | JWKS, reconcile, catalog, consumer, gateway, and revision counts |
 | GET/POST | `/v1/namespaces/{ns}/gateways` | list / create |
 | GET/PATCH | `/v1/namespaces/{ns}/gateways/{gw}` | detail + bundle + revisions; patch `revisionLimit` |
 | PUT | `/v1/namespaces/{ns}/gateways/{gw}/draft` | validate then save draft |
@@ -348,18 +348,19 @@ token is configured.
 | POST | `/v1/namespaces/{ns}/consumers/{consumer}/oauth-client` | provision a Keycloak client (secret shown once) |
 | DELETE | `/v1/namespaces/{ns}/consumers/{consumer}/oauth-client` | delete the Keycloak client and revoke its tokens |
 | GET/POST | `/v1/me/consumers` | list owned consumers + quota / create a consumer |
-| GET/DELETE | `/v1/me/consumers/{consumer}` | owned consumer detail / delete it and its credentials |
+| GET/PATCH/DELETE | `/v1/me/consumers/{consumer}` | owned consumer detail / edit display metadata / delete it and its credentials |
 | POST/DELETE | `/v1/me/consumers/{consumer}/keys[/{id}]` | issue / revoke an owned consumer's key |
 | POST/DELETE | `/v1/me/consumers/{consumer}/oauth-client` | manage an owned consumer's Keycloak client |
 | GET/POST | `/v1/namespaces/{ns}/catalog` | list / create API products |
 | GET/PATCH/DELETE | `/v1/namespaces/{ns}/catalog/{product}` | product detail, publish/unlist, delete (`?force=true` cascades subscriptions) |
 | GET | `/v1/namespaces/{ns}/subscriptions` | subscription queue (`phase`, `gateway`, `product`, `consumer`) |
+| GET | `/v1/namespaces/{ns}/subscriptions/summary` | pending/approved/rejected/revoked/cancelled counts |
 | POST | `/v1/namespaces/{ns}/subscriptions/{name}/approve\|reject\|revoke` | decide a request |
 | GET | `/v1/me/catalog` | published + listed products (`?consumer=` adds your status) |
 | GET | `/v1/me/catalog/{product}` | direct-link detail for any published product |
 | GET/POST | `/v1/me/subscriptions` | own subscriptions / request access |
 | DELETE | `/v1/me/subscriptions/{name}` | cancel a pending or approved subscription |
-| GET | `/v1/admin/users` | list Keycloak users, groups, quotas, and ownership |
+| GET | `/v1/admin/users` | list Keycloak users, groups, quotas, and ownership (`offset`, `limit`, `q`) |
 | GET | `/v1/admin/groups` | managed Keycloak groups |
 | PATCH | `/v1/admin/users/{id}` | assign group, set/clear consumer limit, enable/disable |
 
@@ -568,8 +569,11 @@ the publisher `/v1/namespaces/...` routes.
 Developers can create their own consumers from the portal sidebar or API:
 
 ```bash
-POST /v1/me/consumers
+POST   /v1/me/consumers
 { "name": "my-app", "displayName": "My app", "description": "…" }
+
+PATCH  /v1/me/consumers/my-app
+{ "displayName": "My app v2", "description": "…" }
 
 DELETE /v1/me/consumers/my-app
 ```

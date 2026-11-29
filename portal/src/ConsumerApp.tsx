@@ -46,6 +46,8 @@ export default function ConsumerApp() {
   const [newName, setNewName] = useState("");
   const [newDisplay, setNewDisplay] = useState("");
   const [newDescription, setNewDescription] = useState("");
+  const [displayDraft, setDisplayDraft] = useState("");
+  const [descriptionDraft, setDescriptionDraft] = useState("");
   const [view, setView] = useState<DeveloperView>(() =>
     directProductPath() ? "catalog" : "credentials",
   );
@@ -95,6 +97,33 @@ export default function ConsumerApp() {
       setDetail(await api.meConsumer(name));
     } catch (err) {
       setNotice({ kind: "error", text: describeError(err) });
+    }
+  }
+
+  useEffect(() => {
+    setDisplayDraft(detail?.consumer.displayName ?? "");
+    setDescriptionDraft(detail?.consumer.description ?? "");
+  }, [detail]);
+
+  async function saveConsumerDetails() {
+    if (!selected || !detail) return;
+    if (!displayDraft.trim()) {
+      setNotice({ kind: "error", text: "Display name cannot be empty." });
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.updateMyConsumer(selected, {
+        displayName: displayDraft.trim(),
+        description: descriptionDraft.trim(),
+      });
+      setNotice({ kind: "ok", text: "Consumer details saved." });
+      await loadDetail(selected);
+      await refresh();
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -567,7 +596,15 @@ export default function ConsumerApp() {
             </p>
           )}
 
-          {quota && quota.enabled && quota.used >= quota.limit && (
+          {quota && quota.enabled && quota.used > quota.limit && (
+            <p className="error-text small">
+              You are over your current limit ({quota.used} owned, {quota.limit}{" "}
+              allowed). Delete a consumer or ask an administrator to raise the
+              limit.
+            </p>
+          )}
+
+          {quota && quota.enabled && quota.used === quota.limit && (
             <p className="muted small">
               You have reached your limit of {quota.limit} consumers. Delete one
               below or ask an administrator to raise your limit.
@@ -633,6 +670,32 @@ export default function ConsumerApp() {
                   detail.consumer.ownerSub ||
                   "—"}
               </p>
+
+              <div className="card">
+                <h3>Consumer details</h3>
+                <div className="card-grid">
+                  <label className="field">
+                    <span>Display name</span>
+                    <input
+                      value={displayDraft}
+                      onChange={(event) => setDisplayDraft(event.target.value)}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Description</span>
+                    <input
+                      value={descriptionDraft}
+                      placeholder="optional"
+                      onChange={(event) =>
+                        setDescriptionDraft(event.target.value)
+                      }
+                    />
+                  </label>
+                </div>
+                <button onClick={saveConsumerDetails} disabled={busy}>
+                  Save details
+                </button>
+              </div>
 
               <h3>Route access</h3>
               {(detail.access ?? []).length === 0 ? (

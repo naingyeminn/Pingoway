@@ -489,6 +489,11 @@ h3 {
   color: var(--muted);
 }
 
+.tabs .count.pending-count {
+  color: var(--warn);
+  font-weight: 600;
+}
+
 .stack {
   display: flex;
   flex-direction: column;
@@ -884,4 +889,12 @@ a.link:hover {
   display: flex;
   align-items: center;
   gap: 14px;
+}
+
+.admin-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
 }

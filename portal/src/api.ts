@@ -12,6 +12,7 @@ import type {
   Readiness,
   SessionInfo,
   SpecBundle,
+  SubscriptionCounts,
   SubscriptionSummary,
   UpstreamTest,
 } from "./types";
@@ -313,9 +314,12 @@ export const api = {
     );
   },
 
-  adminUsers(search = "") {
-    const query = search ? `?q=${enc(search)}` : "";
-    return request<AdminUsersResponse>(`/v1/admin/users${query}`);
+  adminUsers(search = "", offset = 0, limit = 50) {
+    const params = new URLSearchParams();
+    if (search) params.set("q", search);
+    params.set("offset", String(offset));
+    params.set("limit", String(limit));
+    return request<AdminUsersResponse>(`/v1/admin/users?${params.toString()}`);
   },
 
   adminUpdateUser(
@@ -352,6 +356,16 @@ export const api = {
 
   meConsumer(name: string) {
     return request<ConsumerDetail>(`/v1/me/consumers/${enc(name)}`);
+  },
+
+  updateMyConsumer(
+    name: string,
+    input: { displayName?: string; description?: string },
+  ) {
+    return request<ConsumerSummary>(`/v1/me/consumers/${enc(name)}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
   },
 
   createMyConsumerKey(name: string) {
@@ -450,6 +464,13 @@ export const api = {
     const query = params.toString();
     return request<{ items: SubscriptionSummary[]; next?: string | null }>(
       `/v1/namespaces/${enc(namespace)}/subscriptions${query ? `?${query}` : ""}`,
+    );
+  },
+
+  subscriptionSummary(namespace: string, gateway?: string) {
+    const query = gateway ? `?gateway=${enc(gateway)}` : "";
+    return request<SubscriptionCounts>(
+      `/v1/namespaces/${enc(namespace)}/subscriptions/summary${query}`,
     );
   },
 

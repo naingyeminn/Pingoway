@@ -100,6 +100,10 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
         )
         .route("/v1/namespaces/{ns}/subscriptions", get(list_subscriptions))
         .route(
+            "/v1/namespaces/{ns}/subscriptions/summary",
+            get(subscription_summary_counts),
+        )
+        .route(
             "/v1/namespaces/{ns}/subscriptions/{subscription}/approve",
             post(approve_subscription),
         )
@@ -126,7 +130,9 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
         )
         .route(
             "/v1/me/consumers/{consumer}",
-            get(me_get_consumer).delete(me_delete_consumer),
+            get(me_get_consumer)
+                .patch(me_update_consumer)
+                .delete(me_delete_consumer),
         )
         .route(
             "/v1/me/consumers/{consumer}/keys",
@@ -251,6 +257,44 @@ async fn readyz(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
 async fn status(State(state): State<AppState>, auth: Auth) -> Result<Json<Value>, ApiError> {
     auth.require(Role::Viewer)?;
 
+    let consumers = consumer_api(&state)
+        .list(&ListParams::default())
+        .await
+        .map(|list| list.items)
+        .unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "could not count consumers for status");
+            Vec::new()
+        });
+    let self_service_consumers = consumers
+        .iter()
+        .filter(|consumer| {
+            consumer
+                .metadata
+                .labels
+                .as_ref()
+                .and_then(|labels| labels.get(CONSUMER_CREATED_BY_LABEL))
+                .is_some_and(|value| value == "self-service")
+        })
+        .count();
+    let gateways = state
+        .gateway_api()
+        .list(&ListParams::default())
+        .await
+        .map(|list| list.items.len())
+        .unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "could not count gateways for status");
+            0
+        });
+    let revisions = state
+        .revision_api()
+        .list(&ListParams::default())
+        .await
+        .map(|list| list.items.len())
+        .unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "could not count revisions for status");
+            0
+        });
+
     Ok(Json(json!({
         "namespace": state.settings.namespace,
         "authMode": state.authenticator.mode(),
@@ -259,6 +303,20 @@ async fn status(State(state): State<AppState>, auth: Auth) -> Result<Json<Value>
         "snapshotSchema": gateway_config::SCHEMA_VERSION,
         "reconcileSecs": state.settings.reconcile_interval.as_secs(),
         "reconcile": state.reconcile_status(),
+        "catalog": {
+            "products": state.catalog.product_count(),
+            "subscriptions": state.catalog.subscription_counts(None),
+            "generation": state.catalog.generation(),
+            "authGeneration": state.catalog.auth_generation(),
+        },
+        "consumers": {
+            "total": consumers.len(),
+            "selfService": self_service_consumers,
+        },
+        "gateways": {
+            "total": gateways,
+            "revisions": revisions,
+        },
         "jwks": {
             "refreshSecs": state.settings.jwks.refresh.as_secs(),
             "retryMaxSecs": state.settings.jwks.retry_max.as_secs(),
@@ -2169,6 +2227,19 @@ async fn list_subscriptions(
     })))
 }
 
+async fn subscription_summary_counts(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(ns): Path<String>,
+    Query(query): Query<CatalogListQuery>,
+) -> Result<Json<crate::catalog::SubscriptionCounts>, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Viewer)?;
+    Ok(Json(
+        state.catalog.subscription_counts(query.gateway.as_deref()),
+    ))
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SubscriptionDecisionRequest {
@@ -2622,6 +2693,8 @@ struct AdminUsersQuery {
     q: Option<String>,
     #[serde(default)]
     limit: Option<usize>,
+    #[serde(default)]
+    offset: Option<usize>,
 }
 
 fn admin_error(err: crate::oauth::OAuthError) -> ApiError {
@@ -2655,10 +2728,23 @@ async fn admin_list_users(
     let admin = admin_required(&state)?;
 
     let groups = admin.list_groups().await.map_err(admin_error)?;
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let offset = query.offset.unwrap_or(0);
     let users = admin
-        .list_users(query.q.as_deref(), query.limit.unwrap_or(100))
+        .list_users(query.q.as_deref(), limit, offset)
         .await
         .map_err(admin_error)?;
+    let total = admin
+        .count_users(query.q.as_deref())
+        .await
+        .map_err(admin_error)?;
+    let next_offset = offset + users.len();
+    let next_offset = if (next_offset as u64) < total {
+        Some(next_offset)
+    } else {
+        None
+    };
+    let page_len = users.len();
 
     let consumers = consumer_api(&state).list(&ListParams::default()).await?;
     let mut used: BTreeMap<String, usize> = BTreeMap::new();
@@ -2696,6 +2782,11 @@ async fn admin_list_users(
         "items": items,
         "groups": groups,
         "defaultConsumerLimit": state.settings.self_service_consumer_limit,
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "nextOffset": next_offset,
+        "pageSize": page_len,
     })))
 }
 
@@ -3093,6 +3184,56 @@ async fn me_create_consumer(
     );
 
     Ok((StatusCode::CREATED, Json(consumer_summary(&created))))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UpdateMyConsumerRequest {
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+async fn me_update_consumer(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(consumer): Path<String>,
+    Json(body): Json<UpdateMyConsumerRequest>,
+) -> Result<Json<Value>, ApiError> {
+    require_owned_consumer(&state, &auth, &consumer).await?;
+
+    let mut spec = serde_json::Map::new();
+    if let Some(display_name) = body.display_name {
+        let display_name = display_name.trim().to_string();
+        if display_name.is_empty() {
+            return Err(ApiError::bad_request("displayName must not be empty"));
+        }
+        spec.insert("displayName".into(), json!(display_name));
+    }
+    if let Some(description) = body.description {
+        spec.insert("description".into(), json!(description.trim()));
+    }
+    if spec.is_empty() {
+        return Err(ApiError::bad_request("nothing to update"));
+    }
+
+    let updated = consumer_api(&state)
+        .patch(
+            &consumer,
+            &PatchParams::default(),
+            &Patch::Merge(&json!({ "spec": spec })),
+        )
+        .await?;
+
+    tracing::info!(
+        target: "audit",
+        action = "consumer.self_update",
+        actor = %auth.0.name,
+        consumer = %consumer,
+        "consumer updated by developer"
+    );
+    Ok(Json(consumer_summary(&updated)))
 }
 
 async fn me_delete_consumer(

@@ -65,6 +65,19 @@ export interface AdminUsersResponse {
   items: AdminUser[];
   groups: AdminGroup[];
   defaultConsumerLimit: number;
+  total: number;
+  offset: number;
+  limit: number;
+  nextOffset?: number | null;
+  pageSize: number;
+}
+
+export interface SubscriptionCounts {
+  pending: number;
+  approved: number;
+  rejected: number;
+  revoked: number;
+  cancelled: number;
 }
 
 export interface CredentialInfo {

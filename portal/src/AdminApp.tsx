@@ -15,6 +15,10 @@ export default function AdminApp() {
   const [groups, setGroups] = useState<AdminGroup[]>([]);
   const [defaultLimit, setDefaultLimit] = useState(5);
   const [search, setSearch] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [total, setTotal] = useState(0);
+  const [pageSize, setPageSize] = useState(0);
+  const [nextOffset, setNextOffset] = useState<number | null>(null);
   const [selectedId, setSelectedId] = useState("");
   const [groupDraft, setGroupDraft] = useState("");
   const [quotaDraft, setQuotaDraft] = useState("");
@@ -43,14 +47,22 @@ export default function AdminApp() {
     })();
   }, []);
 
-  async function refresh(query = search) {
+  async function refresh(query = search, nextOffset = offset) {
     if (!isAdmin) return;
     try {
-      const result = await api.adminUsers(query);
+      const result = await api.adminUsers(query, nextOffset, 50);
       setUsers(result.items);
       setGroups(result.groups);
       setDefaultLimit(result.defaultConsumerLimit);
-      setSelectedId((current) => current || result.items[0]?.id || "");
+      setOffset(result.offset);
+      setTotal(result.total);
+      setPageSize(result.pageSize);
+      setNextOffset(result.nextOffset ?? null);
+      setSelectedId((current) =>
+        result.items.some((user) => user.id === current)
+          ? current
+          : result.items[0]?.id || "",
+      );
     } catch (err) {
       setNotice({ kind: "error", text: describeError(err) });
     }
@@ -59,7 +71,7 @@ export default function AdminApp() {
   useEffect(() => {
     if (!isAdmin) return;
     const timer = window.setTimeout(() => {
-      void refresh(search);
+      void refresh(search, 0);
     }, 250);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -93,7 +105,7 @@ export default function AdminApp() {
     try {
       await api.adminUpdateUser(selected.id, input);
       setNotice({ kind: "ok", text: message });
-      await refresh(search);
+      await refresh(search, offset);
     } catch (err) {
       setNotice({ kind: "error", text: describeError(err) });
     } finally {
@@ -261,7 +273,13 @@ export default function AdminApp() {
                 className={user.id === selectedId ? "active" : ""}
                 onClick={() => setSelectedId(user.id)}
               >
-                <span className="name">{user.username}</span>
+                <span className="name">
+                  {user.username}
+                  {user.consumerLimitEffective > 0 &&
+                    user.consumersUsed > user.consumerLimitEffective && (
+                      <span className="badge">over limit</span>
+                    )}
+                </span>
                 <span
                   className={`phase ${
                     user.enabled
@@ -278,6 +296,27 @@ export default function AdminApp() {
             ))}
           </ul>
           {users.length === 0 && <p className="muted small">No matching users.</p>}
+          <div className="admin-pager">
+            <button
+              className="link"
+              disabled={offset === 0}
+              onClick={() => void refresh(search, Math.max(0, offset - 50))}
+            >
+              Previous
+            </button>
+            <span className="muted small">
+              {total === 0 ? "0" : `${offset + 1}–${offset + pageSize}`} of {total}
+            </span>
+            <button
+              className="link"
+              disabled={nextOffset === null}
+              onClick={() => {
+                if (nextOffset !== null) void refresh(search, nextOffset);
+              }}
+            >
+              Next
+            </button>
+          </div>
         </aside>
 
         <section className="developer-detail">
@@ -339,6 +378,16 @@ export default function AdminApp() {
 
                 <div className="card">
                   <h3>Consumer limit</h3>
+                  {selected.consumerLimitEffective > 0 &&
+                    selected.consumersUsed >
+                      selected.consumerLimitEffective && (
+                      <div className="notice error">
+                        Over the current limit ({selected.consumersUsed} owned,{" "}
+                        {selected.consumerLimitEffective} allowed). The user
+                        cannot create more consumers until they delete one or
+                        you raise the limit.
+                      </div>
+                    )}
                   <p className="muted small">
                     {selected.consumersUsed} owned ·{" "}
                     {selected.consumerLimitEffective === 0

@@ -623,6 +623,7 @@ impl KeycloakUserAdmin {
         &self,
         search: Option<&str>,
         limit: usize,
+        offset: usize,
     ) -> Result<Vec<AdminUser>, OAuthError> {
         let groups = self.list_groups().await?;
         let mut memberships: HashMap<String, Vec<AdminGroup>> = HashMap::new();
@@ -639,7 +640,7 @@ impl KeycloakUserAdmin {
             }
         }
 
-        let mut path = format!("/users?max={}", limit.clamp(1, 200));
+        let mut path = format!("/users?first={}&max={}", offset, limit.clamp(1, 200));
         if let Some(query) = search.filter(|query| !query.trim().is_empty()) {
             path.push_str("&search=");
             path.push_str(&urlencoding(query.trim()));
@@ -697,6 +698,18 @@ impl KeycloakUserAdmin {
         users.sort_by(|a, b| a.username.cmp(&b.username));
         users.retain(|user| !user.username.starts_with("service-account-"));
         Ok(users)
+    }
+
+    pub async fn count_users(&self, search: Option<&str>) -> Result<u64, OAuthError> {
+        let mut path = "/users/count".to_string();
+        if let Some(query) = search.filter(|query| !query.trim().is_empty()) {
+            path.push_str("?search=");
+            path.push_str(&urlencoding(query.trim()));
+        }
+        let payload = self.get_json(&path).await?;
+        payload
+            .as_u64()
+            .ok_or_else(|| OAuthError::Keycloak("user count response was not a number".into()))
     }
 
     /// Put the user in `target` and remove them from the other managed groups.

@@ -11,6 +11,7 @@ use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::RwLock;
 
 use gateway_config::CompiledGrant;
+use serde::Serialize;
 
 use crate::crd::{ApiProduct, ProductState, Subscription, SubscriptionPhase};
 
@@ -47,6 +48,32 @@ impl Default for SubscriptionFilter {
 pub struct Page<T> {
     pub items: Vec<T>,
     pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionCounts {
+    pub pending: usize,
+    pub approved: usize,
+    pub rejected: usize,
+    pub revoked: usize,
+    pub cancelled: usize,
+}
+
+impl SubscriptionCounts {
+    fn add(&mut self, phase: SubscriptionPhase) {
+        match phase {
+            SubscriptionPhase::Pending => self.pending += 1,
+            SubscriptionPhase::Approved => self.approved += 1,
+            SubscriptionPhase::Rejected => self.rejected += 1,
+            SubscriptionPhase::Revoked => self.revoked += 1,
+            SubscriptionPhase::Cancelled => self.cancelled += 1,
+        }
+    }
+
+    pub fn total(&self) -> usize {
+        self.pending + self.approved + self.rejected + self.revoked + self.cancelled
+    }
 }
 
 #[derive(Default)]
@@ -397,6 +424,47 @@ impl CatalogStore {
         )
     }
 
+    pub fn product_count(&self) -> usize {
+        self.inner
+            .read()
+            .expect("catalog store poisoned")
+            .products
+            .len()
+    }
+
+    /// Subscription counts for one gateway, or the whole namespace.
+    pub fn subscription_counts(&self, gateway: Option<&str>) -> SubscriptionCounts {
+        let inner = self.inner.read().expect("catalog store poisoned");
+        let product_names: Vec<&String> = match gateway {
+            Some(gateway) => inner
+                .products_by_gateway
+                .get(gateway)
+                .map(|names| names.iter().collect())
+                .unwrap_or_default(),
+            None => inner.products.keys().collect(),
+        };
+
+        let mut counts = SubscriptionCounts::default();
+        for product in product_names {
+            let Some(subscriptions) = inner.subscriptions_by_product.get(product) else {
+                continue;
+            };
+            for name in subscriptions {
+                let Some(subscription) = inner.subscriptions.get(name) else {
+                    continue;
+                };
+                counts.add(
+                    subscription
+                        .status
+                        .as_ref()
+                        .map(|status| status.phase)
+                        .unwrap_or_default(),
+                );
+            }
+        }
+        counts
+    }
+
     /// Build snapshot grants for one gateway, restricted to routes that exist
     /// in the active revision. Only published products and approved
     /// subscriptions contribute.
@@ -603,6 +671,30 @@ mod tests {
             None,
         );
         assert_eq!(page.items.len(), 2);
+    }
+
+    #[test]
+    fn counts_subscriptions_by_gateway() {
+        let store = CatalogStore::default();
+        store.replace(
+            vec![
+                product("weather", "edge", ProductState::Published, &["r1"]),
+                product("maps", "other", ProductState::Published, &["r2"]),
+            ],
+            vec![
+                subscription("s1", "acme", "weather", SubscriptionPhase::Pending),
+                subscription("s2", "beta", "weather", SubscriptionPhase::Approved),
+                subscription("s3", "acme", "maps", SubscriptionPhase::Rejected),
+            ],
+        );
+
+        let edge = store.subscription_counts(Some("edge"));
+        assert_eq!(edge.pending, 1);
+        assert_eq!(edge.approved, 1);
+        assert_eq!(edge.total(), 2);
+
+        let all = store.subscription_counts(None);
+        assert_eq!(all.total(), 3);
     }
 
     #[test]

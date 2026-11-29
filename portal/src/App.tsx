@@ -29,6 +29,7 @@ import {
   type RouteSpec,
   type SessionInfo,
   type SpecBundle,
+  type SubscriptionCounts,
   type SubscriptionSummary,
   type UpstreamSpec,
   type UpstreamTest,
@@ -68,6 +69,14 @@ function PublisherApp() {
   const [newName, setNewName] = useState("edge");
   const [dirty, setDirty] = useState(false);
   const [limitDraft, setLimitDraft] = useState("5");
+  const [subscriptionCounts, setSubscriptionCounts] =
+    useState<SubscriptionCounts>({
+      pending: 0,
+      approved: 0,
+      rejected: 0,
+      revoked: 0,
+      cancelled: 0,
+    });
 
   const canEdit = identity?.roles.some(
     (role) => role === "editor" || role === "publisher" || role === "admin",
@@ -228,6 +237,22 @@ function PublisherApp() {
 
   useEffect(() => {
     void load(selected);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected]);
+
+  async function refreshSubscriptionCounts() {
+    if (!selected) return;
+    try {
+      setSubscriptionCounts(
+        await api.subscriptionSummary(NAMESPACE, selected),
+      );
+    } catch {
+      // Counts are advisory; the Subscriptions tab reports real errors.
+    }
+  }
+
+  useEffect(() => {
+    void refreshSubscriptionCounts();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected]);
 
@@ -703,6 +728,12 @@ function PublisherApp() {
                             : bundle.policies.length}
                       </span>
                     )}
+                    {name === "subscriptions" &&
+                      subscriptionCounts.pending > 0 && (
+                        <span className="count pending-count">
+                          {subscriptionCounts.pending}
+                        </span>
+                      )}
                   </button>
                 ))}
               </nav>
@@ -721,7 +752,11 @@ function PublisherApp() {
                 />
               )}
               {tab === "subscriptions" && (
-                <SubscriptionsPanel gateway={selected} canPublish={canPublish} />
+                <SubscriptionsPanel
+                  gateway={selected}
+                  canPublish={canPublish}
+                  onChanged={() => void refreshSubscriptionCounts()}
+                />
               )}
 
               <div className="actions">
@@ -1569,9 +1604,11 @@ function CatalogPanel({
 function SubscriptionsPanel({
   gateway,
   canPublish,
+  onChanged,
 }: {
   gateway: string;
   canPublish: boolean;
+  onChanged?: () => void;
 }) {
   const [items, setItems] = useState<SubscriptionSummary[]>([]);
   const [phase, setPhase] = useState<"pending" | "all">("pending");
@@ -1616,6 +1653,7 @@ function SubscriptionsPanel({
         text: `${subscription.consumer} → ${subscription.product} ${action}d.`,
       });
       await load();
+      onChanged?.();
     } catch (err) {
       setNotice({ kind: "error", text: describeError(err) });
     } finally {
@@ -1734,6 +1772,8 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
   const [description, setDescription] = useState("");
   const [ownerSubEdit, setOwnerSubEdit] = useState("");
   const [ownerEmailEdit, setOwnerEmailEdit] = useState("");
+  const [displayNameEdit, setDisplayNameEdit] = useState("");
+  const [descriptionEdit, setDescriptionEdit] = useState("");
   const [created, setCreated] = useState<CreatedKey | null>(null);
   const [oauthCreated, setOauthCreated] = useState<CreatedOAuthClient | null>(null);
   const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
@@ -1801,18 +1841,27 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
   useEffect(() => {
     setOwnerSubEdit(detail?.consumer.ownerSub ?? "");
     setOwnerEmailEdit(detail?.consumer.ownerEmail ?? "");
+    setDisplayNameEdit(detail?.consumer.displayName ?? "");
+    setDescriptionEdit(detail?.consumer.description ?? "");
   }, [detail]);
 
   async function saveOwner() {
     if (!selected) return;
+    if (!displayNameEdit.trim()) {
+      setNotice({ kind: "error", text: "Display name cannot be empty." });
+      return;
+    }
     setBusy(true);
     try {
       await api.updateConsumer(NAMESPACE, selected, {
+        displayName: displayNameEdit.trim(),
+        description: descriptionEdit.trim(),
         ownerSub: ownerSubEdit.trim(),
         ownerEmail: ownerEmailEdit.trim(),
       });
-      setNotice({ kind: "ok", text: "Consumer owner updated." });
+      setNotice({ kind: "ok", text: "Consumer details updated." });
       await loadDetail(selected);
+      await loadList();
     } catch (err) {
       setNotice({ kind: "error", text: describeError(err) });
     } finally {
@@ -2032,6 +2081,19 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
             </p>
 
             <div className="card-grid">
+              <Field label="Display name">
+                <input
+                  value={displayNameEdit}
+                  onChange={(event) => setDisplayNameEdit(event.target.value)}
+                />
+              </Field>
+              <Field label="Description">
+                <input
+                  value={descriptionEdit}
+                  placeholder="optional"
+                  onChange={(event) => setDescriptionEdit(event.target.value)}
+                />
+              </Field>
               <Field label="Owner email">
                 <input
                   value={ownerEmailEdit}
@@ -2049,7 +2111,7 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
             </div>
             <div className="actions">
               <button onClick={saveOwner} disabled={busy || !canPublish}>
-                Save owner
+                Save details
               </button>
             </div>
 
