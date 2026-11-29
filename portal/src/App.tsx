@@ -11,6 +11,7 @@ import {
 } from "./api";
 import {
   emptyBundle,
+  formatRoles,
   newPolicy,
   newRoute,
   newUpstream,
@@ -420,7 +421,7 @@ function PublisherApp() {
           {session ? (
             <>
               <span className="pill">
-                {session.name} · {session.roles.join(", ") || "no roles"}
+                {session.name} · {formatRoles(session.roles) || "no roles"}
               </span>
               <button className="link" onClick={refreshPermissions}>
                 Refresh permissions
@@ -457,7 +458,7 @@ function PublisherApp() {
               )}
               <span className="pill">
                 {identity
-                  ? `${identity.name} · ${identity.roles.join(", ") || "no roles"}`
+                  ? `${identity.name} · ${formatRoles(identity.roles) || "no roles"}`
                   : "not authenticated"}
               </span>
             </>

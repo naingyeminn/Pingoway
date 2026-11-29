@@ -17,6 +17,7 @@ import type {
   Identity,
   SubscriptionSummary,
 } from "./types";
+import { formatRoles } from "./types";
 
 type Notice = { kind: "idle" | "ok" | "error"; text: string };
 type DeveloperView = "credentials" | "catalog" | "subscriptions";
@@ -450,7 +451,7 @@ export default function ConsumerApp() {
         </div>
         <div className="meta">
           <span className="pill">
-            {identity.name} · {identity.roles.join(", ") || "no roles"}
+            {identity.name} · {formatRoles(identity.roles) || "no roles"}
           </span>
           <button className="link" onClick={refreshPermissions}>
             Refresh permissions

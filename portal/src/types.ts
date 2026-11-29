@@ -9,6 +9,11 @@ export interface Identity {
   mode: string;
 }
 
+/** Human-facing name for a capability role. */
+export function formatRoles(roles: Role[]): string {
+  return roles.map((role) => (role === "consumer" ? "developer" : role)).join(", ");
+}
+
 export interface SessionInfo {
   name: string;
   subject?: string;
