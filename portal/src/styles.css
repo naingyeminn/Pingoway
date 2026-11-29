@@ -836,3 +836,22 @@ a.link:hover {
   padding: 0;
   max-width: 880px;
 }
+
+.quota-pill {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 11px;
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 400;
+}
+
+.create-consumer {
+  margin: 0 0 14px;
+  padding: 10px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+}

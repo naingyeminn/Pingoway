@@ -158,7 +158,7 @@ else
 fi
 admin_id="$(kc get clients -r "$REALM" -q clientId="$ADMIN_CLIENT" --fields id --format csv --noquotes | tail -1 | tr -d '\r')"
 admin_user="service-account-${ADMIN_CLIENT}"
-for role in manage-clients view-clients; do
+for role in manage-clients view-clients view-users; do
   kc add-roles -r "$REALM" --uusername "$admin_user" --cclientid realm-management --rolename "$role" >/dev/null 2>&1 || true
 done
 # Keycloak 26.8+ requires the kc-admin-api scope for Admin API calls. Older
@@ -375,6 +375,10 @@ New users can self-register from the Keycloak login page and land in the
 "/${CONSUMER_GROUP}" group. Admins can move users between /developers,
 /publishers, and /admins in the Keycloak console. After a role change the user
 clicks "Refresh permissions" or signs out and back in.
+
+Developers can create up to 5 consumers by default. Override a user's limit in
+Keycloak with the admin-managed attribute `pingowayConsumerLimit` (0 disables
+self-service creation).
 
 Assign a consumer to the developer by setting its owner subject to:
 

@@ -11,6 +11,7 @@ import {
 import type {
   ApiProductSummary,
   ConsumerDetail,
+  ConsumerQuota,
   ConsumerSummary,
   CreatedKey,
   CreatedOAuthClient,
@@ -41,6 +42,10 @@ export default function ConsumerApp() {
     useState<CreatedOAuthClient | null>(null);
   const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
   const [busy, setBusy] = useState(false);
+  const [quota, setQuota] = useState<ConsumerQuota | null>(null);
+  const [newName, setNewName] = useState("");
+  const [newDisplay, setNewDisplay] = useState("");
+  const [newDescription, setNewDescription] = useState("");
   const [view, setView] = useState<DeveloperView>(() =>
     directProductPath() ? "catalog" : "credentials",
   );
@@ -68,9 +73,10 @@ export default function ConsumerApp() {
 
   async function refresh() {
     try {
-      const { items } = await api.meConsumers();
-      setConsumers(items);
-      setSelected((current) => current || items[0]?.name || "");
+      const result = await api.meConsumers();
+      setConsumers(result.items);
+      setQuota(result.quota ?? null);
+      setSelected((current) => current || result.items[0]?.name || "");
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setIdentity(null);
@@ -89,6 +95,55 @@ export default function ConsumerApp() {
       setDetail(await api.meConsumer(name));
     } catch (err) {
       setNotice({ kind: "error", text: describeError(err) });
+    }
+  }
+
+  async function createConsumer() {
+    if (!newName.trim()) return;
+    setBusy(true);
+    try {
+      const consumer = await api.createMyConsumer({
+        name: newName.trim(),
+        displayName: newDisplay.trim() || undefined,
+        description: newDescription.trim() || undefined,
+      });
+      setNewName("");
+      setNewDisplay("");
+      setNewDescription("");
+      setNotice({
+        kind: "ok",
+        text: `Consumer ${consumer.name} created. You can issue credentials now.`,
+      });
+      await refresh();
+      setSelected(consumer.name);
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteConsumer() {
+    if (!selected) return;
+    if (
+      !window.confirm(
+        `Delete consumer ${selected}? Its API keys, OAuth2 client, and subscriptions will be removed.`,
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.deleteMyConsumer(selected);
+      setNotice({ kind: "ok", text: `Consumer ${selected} deleted.` });
+      setDetail(null);
+      setSelected("");
+      setConsumers((current) => current.filter((item) => item.name !== selected));
+      await refresh();
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -464,7 +519,56 @@ export default function ConsumerApp() {
 
       <main className="developer-layout">
         <aside className="sidebar">
-          <h2>My consumers</h2>
+          <h2>
+            My consumers
+            {quota && (
+              <span className="quota-pill">
+                {quota.enabled ? `${quota.used} / ${quota.limit}` : "disabled"}
+                {quota.enabled && quota.source === "user" ? " custom" : ""}
+              </span>
+            )}
+          </h2>
+
+          {quota && quota.enabled && quota.used < quota.limit && (
+            <div className="stack create-consumer">
+              <input
+                value={newName}
+                placeholder="consumer-name (dns label)"
+                onChange={(event) => setNewName(event.target.value)}
+              />
+              <input
+                value={newDisplay}
+                placeholder="display name (optional)"
+                onChange={(event) => setNewDisplay(event.target.value)}
+              />
+              <input
+                value={newDescription}
+                placeholder="description (optional)"
+                onChange={(event) => setNewDescription(event.target.value)}
+              />
+              <button
+                onClick={createConsumer}
+                disabled={busy || !newName.trim()}
+              >
+                Create consumer
+              </button>
+            </div>
+          )}
+
+          {quota && !quota.enabled && (
+            <p className="muted small">
+              Self-service consumer creation is disabled for your account. Ask
+              an administrator if you need access.
+            </p>
+          )}
+
+          {quota && quota.enabled && quota.used >= quota.limit && (
+            <p className="muted small">
+              You have reached your limit of {quota.limit} consumers. Delete one
+              below or ask an administrator to raise your limit.
+            </p>
+          )}
+
           <ul className="gateway-list">
             {consumers.map((consumer) => (
               <li
@@ -481,14 +585,10 @@ export default function ConsumerApp() {
           </ul>
           {consumers.length === 0 && (
             <p className="muted small">
-              No consumer is assigned to this identity.
-              {identity.subject && (
-                <>
-                  {" "}
-                  Ask a publisher to set your owner subject to{" "}
-                  <code>{identity.subject}</code>.
-                </>
-              )}
+              No consumers yet.
+              {quota?.enabled
+                ? " Create one above."
+                : " Ask a publisher to assign one to your identity."}
             </p>
           )}
         </aside>
@@ -620,6 +720,9 @@ export default function ConsumerApp() {
               <div className="actions">
                 <button onClick={createKey} disabled={busy}>
                   Create API key
+                </button>
+                <button className="danger" onClick={deleteConsumer} disabled={busy}>
+                  Delete consumer
                 </button>
               </div>
               {createdKey && (

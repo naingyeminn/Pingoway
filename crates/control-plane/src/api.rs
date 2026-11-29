@@ -24,8 +24,9 @@ use crate::catalog::SubscriptionFilter;
 use crate::crd::{
     gateway_label, ApiProduct, ApiProductSpec, ConfigRevision, ConfigRevisionSpec, Consumer,
     ConsumerSpec, Gateway, GatewaySpec, GatewayStatus, ProductState, Subscription,
-    SubscriptionPhase, SubscriptionSpec, SubscriptionStatus, CREDENTIAL_CONSUMER_LABEL,
-    CREDENTIAL_ID_LABEL, CREDENTIAL_LABEL, GATEWAY_LABEL,
+    SubscriptionPhase, SubscriptionSpec, SubscriptionStatus, CONSUMER_CREATED_BY_LABEL,
+    CONSUMER_OWNER_LABEL, CREDENTIAL_CONSUMER_LABEL, CREDENTIAL_ID_LABEL, CREDENTIAL_LABEL,
+    GATEWAY_LABEL,
 };
 use crate::error::ApiError;
 use crate::state::AppState;
@@ -109,8 +110,14 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
         ));
 
     let me = Router::new()
-        .route("/v1/me/consumers", get(me_list_consumers))
-        .route("/v1/me/consumers/{consumer}", get(me_get_consumer))
+        .route(
+            "/v1/me/consumers",
+            get(me_list_consumers).post(me_create_consumer),
+        )
+        .route(
+            "/v1/me/consumers/{consumer}",
+            get(me_get_consumer).delete(me_delete_consumer),
+        )
         .route(
             "/v1/me/consumers/{consumer}/keys",
             post(me_create_consumer_key),
@@ -702,15 +709,29 @@ async fn create_consumer(
         .display_name
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| name.clone());
+    let owner_sub = body.owner_sub.unwrap_or_default();
+
+    let mut labels = BTreeMap::new();
+    if !owner_sub.trim().is_empty() {
+        labels.insert(
+            CONSUMER_OWNER_LABEL.to_string(),
+            owner_sub.trim().to_string(),
+        );
+    }
+    labels.insert(
+        CONSUMER_CREATED_BY_LABEL.to_string(),
+        "publisher".to_string(),
+    );
 
     let consumer = Consumer {
         metadata: ObjectMeta {
             name: Some(name.clone()),
+            labels: Some(labels),
             ..ObjectMeta::default()
         },
         spec: ConsumerSpec {
             display_name,
-            owner_sub: body.owner_sub.unwrap_or_default(),
+            owner_sub,
             owner_email: body.owner_email.unwrap_or_default(),
             description: body.description.unwrap_or_default(),
             oauth_client_id: String::new(),
@@ -791,6 +812,7 @@ async fn update_consumer(
     consumer_api(&state).get(&consumer).await?;
 
     let mut spec = serde_json::Map::new();
+    let mut owner_sub_update: Option<String> = None;
     if let Some(display_name) = body.display_name {
         let display_name = display_name.trim().to_string();
         if display_name.is_empty() {
@@ -799,7 +821,9 @@ async fn update_consumer(
         spec.insert("displayName".into(), json!(display_name));
     }
     if let Some(owner_sub) = body.owner_sub {
-        spec.insert("ownerSub".into(), json!(owner_sub.trim()));
+        let owner_sub = owner_sub.trim().to_string();
+        owner_sub_update = Some(owner_sub.clone());
+        spec.insert("ownerSub".into(), json!(owner_sub));
     }
     if let Some(owner_email) = body.owner_email {
         spec.insert("ownerEmail".into(), json!(owner_email.trim()));
@@ -811,12 +835,22 @@ async fn update_consumer(
         return Err(ApiError::bad_request("nothing to update"));
     }
 
+    let mut patch = json!({ "spec": spec });
+    if let Some(owner_sub) = owner_sub_update {
+        let mut labels = serde_json::Map::new();
+        labels.insert(
+            CONSUMER_OWNER_LABEL.to_string(),
+            if owner_sub.is_empty() {
+                Value::Null
+            } else {
+                json!(owner_sub)
+            },
+        );
+        patch["metadata"] = json!({ "labels": labels });
+    }
+
     let updated = consumer_api(&state)
-        .patch(
-            &consumer,
-            &PatchParams::default(),
-            &Patch::Merge(&json!({ "spec": spec })),
-        )
+        .patch(&consumer, &PatchParams::default(), &Patch::Merge(&patch))
         .await?;
 
     tracing::info!(
@@ -1128,10 +1162,36 @@ async fn delete_consumer(
     ensure_namespace(&state, &ns)?;
     auth.require(Role::Publisher)?;
 
-    consumer_api(&state).get(&consumer).await?;
+    let (deleted_credentials, deleted_subscriptions) =
+        delete_consumer_core(&state, &consumer, query.force).await?;
 
-    if !query.force {
-        let references = consumer_references(&state, &consumer).await?;
+    tracing::info!(
+        target: "audit",
+        action = "consumer.delete",
+        actor = %auth.0.name,
+        consumer = %consumer,
+        credentials = deleted_credentials,
+        subscriptions = deleted_subscriptions,
+        forced = query.force,
+        "consumer deleted"
+    );
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Shared deletion path for publishers and self-service developers.
+///
+/// Subscriptions are removed first so a deleted consumer cannot keep catalog
+/// grants alive on the next snapshot.
+async fn delete_consumer_core(
+    state: &AppState,
+    consumer: &str,
+    force: bool,
+) -> Result<(usize, usize), ApiError> {
+    consumer_api(state).get(consumer).await?;
+
+    if !force {
+        let references = consumer_references(state, consumer).await?;
         if !references.is_empty() {
             let mut error = ApiError::new(
                 StatusCode::CONFLICT,
@@ -1147,39 +1207,48 @@ async fn delete_consumer(
         }
     }
 
+    let subscriptions = state
+        .subscription_api()
+        .list(&ListParams::default())
+        .await?;
+    let mut deleted_subscriptions = 0usize;
+    for subscription in subscriptions.items {
+        if subscription.spec.consumer != consumer {
+            continue;
+        }
+        if let Some(name) = subscription.metadata.name {
+            state
+                .subscription_api()
+                .delete(&name, &DeleteParams::default())
+                .await?;
+            state.catalog.remove_subscription(&name);
+            deleted_subscriptions += 1;
+        }
+    }
+
     let selector = format!("{CREDENTIAL_CONSUMER_LABEL}={consumer}");
-    let credentials = credential_api(&state)
+    let credentials = credential_api(state)
         .list(&ListParams::default().labels(&selector))
         .await?;
     let mut deleted_credentials = 0usize;
     for credential in credentials.items {
         if let Some(name) = credential.metadata.name {
-            credential_api(&state)
+            credential_api(state)
                 .delete(&name, &DeleteParams::default())
                 .await?;
             deleted_credentials += 1;
         }
     }
 
-    let item = consumer_api(&state).get(&consumer).await?;
-    revoke_oauth_client(&state, &consumer, &item).await;
+    let item = consumer_api(state).get(consumer).await?;
+    revoke_oauth_client(state, consumer, &item).await;
 
-    consumer_api(&state)
-        .delete(&consumer, &DeleteParams::default())
+    consumer_api(state)
+        .delete(consumer, &DeleteParams::default())
         .await?;
 
     state.trigger_reconcile();
-    tracing::info!(
-        target: "audit",
-        action = "consumer.delete",
-        actor = %auth.0.name,
-        consumer = %consumer,
-        credentials = deleted_credentials,
-        forced = query.force,
-        "consumer deleted"
-    );
-
-    Ok(StatusCode::NO_CONTENT)
+    Ok((deleted_credentials, deleted_subscriptions))
 }
 
 #[derive(Debug, Deserialize)]
@@ -2334,6 +2403,142 @@ async fn require_owned_consumer(
     Ok(consumer)
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateMyConsumerRequest {
+    name: String,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct ConsumerQuota {
+    limit: u32,
+    used: usize,
+    source: &'static str,
+    email: String,
+}
+
+impl ConsumerQuota {
+    fn remaining(&self) -> u32 {
+        self.limit.saturating_sub(self.used as u32)
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "limit": self.limit,
+            "used": self.used,
+            "remaining": self.remaining(),
+            "source": self.source,
+            "enabled": self.limit > 0,
+        })
+    }
+}
+
+async fn owned_consumer_count(state: &AppState, subject: &str) -> Result<usize, ApiError> {
+    let list = consumer_api(state).list(&ListParams::default()).await?;
+    Ok(list
+        .items
+        .iter()
+        .filter(|consumer| consumer.spec.owner_sub.trim() == subject)
+        .count())
+}
+
+/// Resolve the effective self-service limit for the caller.
+///
+/// The limit is read from the Keycloak user attribute on every strict call
+/// (creating a consumer), so an admin change applies immediately. Non-strict
+/// callers (listing) fall back to the default if Keycloak is unavailable.
+async fn consumer_quota(
+    state: &AppState,
+    auth: &Auth,
+    strict: bool,
+) -> Result<Option<ConsumerQuota>, ApiError> {
+    let Some(subject) = auth
+        .0
+        .subject
+        .as_deref()
+        .filter(|subject| !subject.is_empty())
+    else {
+        if strict {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "subject_required",
+                "self-service consumer creation requires a Keycloak identity with a subject",
+            ));
+        }
+        return Ok(None);
+    };
+
+    let mut limit = state.settings.self_service_consumer_limit;
+    let mut source = "default";
+    let mut email = String::new();
+
+    match state.keycloak.as_ref() {
+        Some(admin) => match admin.user_by_subject(subject).await {
+            Ok(Some(user)) => {
+                email = user.email;
+                if let Some(custom) = user.consumer_limit {
+                    limit = custom;
+                    source = "user";
+                }
+            }
+            Ok(None) if strict => {
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "unknown_identity",
+                    "your Keycloak account could not be found",
+                ));
+            }
+            Ok(None) => {}
+            Err(err) if strict => {
+                return Err(ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "quota_unavailable",
+                    format!("could not read your consumer limit from Keycloak: {err}"),
+                ));
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "could not read per-user consumer limit");
+            }
+        },
+        None if strict => {
+            return Err(ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "quota_unavailable",
+                "self-service consumer creation requires Keycloak provisioning to be configured",
+            ));
+        }
+        None => {}
+    }
+
+    let used = owned_consumer_count(state, subject).await?;
+    Ok(Some(ConsumerQuota {
+        limit,
+        used,
+        source,
+        email,
+    }))
+}
+
+fn quota_exceeded(quota: &ConsumerQuota) -> ApiError {
+    let mut error = ApiError::new(
+        StatusCode::CONFLICT,
+        "consumer_quota_exceeded",
+        format!(
+            "you have reached the limit of {} consumer(s); delete one or ask an admin to raise your limit",
+            quota.limit
+        ),
+    );
+    error.details = Some(json!({
+        "limit": quota.limit,
+        "used": quota.used,
+    }));
+    error
+}
+
 async fn me_list_consumers(
     State(state): State<AppState>,
     auth: Auth,
@@ -2346,7 +2551,139 @@ async fn me_list_consumers(
         .filter(|consumer| owns_consumer(&auth, consumer))
         .map(consumer_summary)
         .collect();
-    Ok(Json(json!({ "items": items })))
+    let quota = consumer_quota(&state, &auth, false).await?;
+    Ok(Json(json!({
+        "items": items,
+        "quota": quota.as_ref().map(ConsumerQuota::to_json),
+    })))
+}
+
+async fn me_create_consumer(
+    State(state): State<AppState>,
+    auth: Auth,
+    Json(body): Json<CreateMyConsumerRequest>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    auth.require(Role::Consumer)?;
+
+    let Some(subject) = auth.0.subject.clone().filter(|subject| !subject.is_empty()) else {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "subject_required",
+            "self-service consumer creation requires a Keycloak identity with a subject",
+        ));
+    };
+
+    let quota = consumer_quota(&state, &auth, true).await?.ok_or_else(|| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "quota_unavailable",
+            "quota unavailable",
+        )
+    })?;
+    if quota.limit == 0 {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "self_service_disabled",
+            "self-service consumer creation is disabled for your account",
+        ));
+    }
+    if quota.used >= quota.limit as usize {
+        return Err(quota_exceeded(&quota));
+    }
+
+    let name = body.name.trim().to_string();
+    if !is_dns_label(&name) {
+        return Err(ApiError::bad_request(
+            "consumer name must be a lowercase DNS label (letters, digits, `-`, max 63)",
+        ));
+    }
+
+    let display_name = body
+        .display_name
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| name.clone());
+
+    let mut labels = BTreeMap::new();
+    labels.insert(CONSUMER_OWNER_LABEL.to_string(), subject.clone());
+    labels.insert(
+        CONSUMER_CREATED_BY_LABEL.to_string(),
+        "self-service".to_string(),
+    );
+
+    let consumer = Consumer {
+        metadata: ObjectMeta {
+            name: Some(name.clone()),
+            labels: Some(labels),
+            ..ObjectMeta::default()
+        },
+        spec: ConsumerSpec {
+            display_name,
+            owner_sub: subject.clone(),
+            owner_email: quota.email.clone(),
+            description: body.description.unwrap_or_default(),
+            oauth_client_id: String::new(),
+        },
+    };
+
+    let created = match consumer_api(&state)
+        .create(&PostParams::default(), &consumer)
+        .await
+    {
+        Ok(created) => created,
+        Err(kube::Error::Api(response)) if response.code == 409 => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "consumer_exists",
+                format!("consumer `{name}` already exists"),
+            ));
+        }
+        Err(err) => return Err(err.into()),
+    };
+
+    // Two replicas can pass the pre-check at the same time. Re-count after the
+    // create and roll back the loser so the fleet converges to the limit.
+    let used_after = owned_consumer_count(&state, &subject).await?;
+    if used_after > quota.limit as usize {
+        let _ = consumer_api(&state)
+            .delete(&name, &DeleteParams::default())
+            .await;
+        return Err(quota_exceeded(&ConsumerQuota {
+            used: used_after.saturating_sub(1),
+            ..quota
+        }));
+    }
+
+    tracing::info!(
+        target: "audit",
+        action = "consumer.self_create",
+        actor = %auth.0.name,
+        subject = %subject,
+        consumer = %name,
+        limit = quota.limit,
+        "consumer created by developer"
+    );
+
+    Ok((StatusCode::CREATED, Json(consumer_summary(&created))))
+}
+
+async fn me_delete_consumer(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(consumer): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    require_owned_consumer(&state, &auth, &consumer).await?;
+    let (credentials, subscriptions) = delete_consumer_core(&state, &consumer, false).await?;
+
+    tracing::info!(
+        target: "audit",
+        action = "consumer.self_delete",
+        actor = %auth.0.name,
+        consumer = %consumer,
+        credentials,
+        subscriptions,
+        "consumer deleted by developer"
+    );
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn me_get_consumer(
@@ -2402,6 +2739,12 @@ fn consumer_summary(consumer: &Consumer) -> Value {
         "ownerEmail": consumer.spec.owner_email,
         "description": consumer.spec.description,
         "oauthClientId": consumer.spec.oauth_client_id,
+        "createdBy": consumer
+            .metadata
+            .labels
+            .as_ref()
+            .and_then(|labels| labels.get(CONSUMER_CREATED_BY_LABEL))
+            .cloned(),
         "createdAt": consumer
             .metadata
             .creation_timestamp

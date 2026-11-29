@@ -1827,7 +1827,12 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
               className={consumer.name === selected ? "active" : ""}
               onClick={() => setSelected(consumer.name)}
             >
-              <span className="name">{consumer.displayName || consumer.name}</span>
+              <span className="name">
+                {consumer.displayName || consumer.name}
+                {consumer.createdBy === "self-service" && (
+                  <span className="badge">self-service</span>
+                )}
+              </span>
               <span className="hash">{consumer.name}</span>
             </li>
           ))}
@@ -1845,6 +1850,9 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
               {detail.consumer.ownerEmail || detail.consumer.ownerSub || "—"}
               {detail.consumer.ownerEmail && detail.consumer.ownerSub && (
                 <> · sub: {detail.consumer.ownerSub}</>
+              )}
+              {detail.consumer.createdBy === "self-service" && (
+                <> · self-service</>
               )}
             </p>
 

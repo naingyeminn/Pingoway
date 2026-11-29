@@ -186,6 +186,11 @@ kubectl -n "$NS" exec -i "$KC_POD" -- "$KC" update "realms/${REALM}" -f - >/dev/
 }
 JSON
 
+echo "==> admin-managed user attributes"
+kubectl -n "$NS" exec -i "$KC_POD" -- "$KC" update users/profile -r "$REALM" -f - >/dev/null <<JSON
+{"unmanagedAttributePolicy": "ADMIN_EDIT"}
+JSON
+
 # Admins get just enough of the Keycloak console to approve users and move
 # them between groups. They are not realm superusers.
 realm_mgmt_id="$(kc get clients -r "$REALM" -q clientId=realm-management \

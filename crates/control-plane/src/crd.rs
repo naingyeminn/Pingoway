@@ -119,6 +119,8 @@ pub struct ConsumerSpec {
 pub const CREDENTIAL_LABEL: &str = "pingoway.dev/credential";
 pub const CREDENTIAL_CONSUMER_LABEL: &str = "pingoway.dev/consumer";
 pub const CREDENTIAL_ID_LABEL: &str = "pingoway.dev/credential-id";
+pub const CONSUMER_OWNER_LABEL: &str = "pingoway.dev/owner-sub";
+pub const CONSUMER_CREATED_BY_LABEL: &str = "pingoway.dev/created-by";
 
 /// Label key used to list revisions for a gateway.
 pub const GATEWAY_LABEL: &str = "pingoway.dev/gateway";

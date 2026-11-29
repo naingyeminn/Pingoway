@@ -1,6 +1,7 @@
 import type {
   ApiProductSummary,
   ConsumerDetail,
+  ConsumerQuota,
   ConsumerSummary,
   CreatedKey,
   CreatedOAuthClient,
@@ -273,7 +274,26 @@ export const api = {
   },
 
   meConsumers() {
-    return request<{ items: ConsumerSummary[] }>("/v1/me/consumers");
+    return request<{ items: ConsumerSummary[]; quota?: ConsumerQuota | null }>(
+      "/v1/me/consumers",
+    );
+  },
+
+  createMyConsumer(input: {
+    name: string;
+    displayName?: string;
+    description?: string;
+  }) {
+    return request<ConsumerSummary>("/v1/me/consumers", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  deleteMyConsumer(name: string) {
+    return request<void>(`/v1/me/consumers/${enc(name)}`, {
+      method: "DELETE",
+    });
   },
 
   meConsumer(name: string) {

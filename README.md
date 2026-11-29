@@ -346,8 +346,8 @@ token is configured.
 | DELETE | `/v1/namespaces/{ns}/consumers/{consumer}/keys/{id}` | revoke a key |
 | POST | `/v1/namespaces/{ns}/consumers/{consumer}/oauth-client` | provision a Keycloak client (secret shown once) |
 | DELETE | `/v1/namespaces/{ns}/consumers/{consumer}/oauth-client` | delete the Keycloak client and revoke its tokens |
-| GET | `/v1/me/consumers` | consumers owned by the caller's `sub` |
-| GET | `/v1/me/consumers/{consumer}` | owned consumer detail |
+| GET/POST | `/v1/me/consumers` | list owned consumers + quota / create a consumer |
+| GET/DELETE | `/v1/me/consumers/{consumer}` | owned consumer detail / delete it and its credentials |
 | POST/DELETE | `/v1/me/consumers/{consumer}/keys[/{id}]` | issue / revoke an owned consumer's key |
 | POST/DELETE | `/v1/me/consumers/{consumer}/oauth-client` | manage an owned consumer's Keycloak client |
 | GET/POST | `/v1/namespaces/{ns}/catalog` | list / create API products |
@@ -441,15 +441,16 @@ make consumer-demo
 ```
 
 The portal’s **Consumers** tab creates consumers, issues/revokes keys, and shows
-each key once. A consumer can carry an owner email, a description, and (under
-**Advanced**) a Keycloak `sub` for future self-service login. The tab also lists
-which routes currently allow the consumer, and warns when a new consumer has no
-route access yet — creating a key does not authorize it on a route.
+each key once. A consumer can carry an owner email, a description, and a
+Keycloak `sub` for self-service login. The tab also lists which routes currently
+allow the consumer, and warns when a new consumer has no route access yet —
+creating a key does not authorize it on a route.
 
-Deleting a consumer removes its credential Secrets and the `Consumer` CR. It
-refuses with `409 consumer_in_use` when a `consumer_auth` policy still lists the
-consumer; `?force=true` deletes anyway. Policies keep the name so the removal
-stays visible in config history, and that consumer simply stops authenticating.
+Deleting a consumer removes its credential Secrets, catalog subscriptions, and
+the `Consumer` CR. It refuses with `409 consumer_in_use` when a `consumer_auth`
+policy still lists the consumer; `?force=true` deletes anyway. Policies keep the
+name so the removal stays visible in config history, and that consumer simply
+stops authenticating.
 
 ```json
 {
@@ -492,11 +493,66 @@ The developer can then issue/revoke API keys and create/delete the OAuth2
 client. `/v1/me` is the only consumer API; a consumer session receives `403` on
 the publisher `/v1/namespaces/...` routes.
 
-`scripts/bff-demo.sh` provisions the consumer client, the `pingoway-consumer`
-realm role, and a demo user `bob` / `bob`, and prints bob's subject for owner
-assignment. The consumer BFF is configured with `PINGOWAY_CONSUMER_BFF_*`
-variables (`ISSUER`, `CLIENT_ID`, `CLIENT_SECRET`, `JWKS`, `TOKEN_ENDPOINT`,
-`REDIRECT_URL`, `SESSION_KEY`, `COOKIE_NAME`, `TTL_SECS`, `SECURE`).
+#### Self-service consumers
+
+Developers can create their own consumers from the portal sidebar or API:
+
+```bash
+POST /v1/me/consumers
+{ "name": "my-app", "displayName": "My app", "description": "…" }
+
+DELETE /v1/me/consumers/my-app
+```
+
+Ownership is always set from the Keycloak `sub`; clients cannot choose another
+owner. Names are globally unique in the namespace and collisions return
+`409 consumer_exists`. The consumer is labelled
+`pingoway.dev/created-by=self-service` so publishers can tell it apart.
+
+The default limit is **5 consumers per developer**, configurable with
+`PINGOWAY_SELF_SERVICE_CONSUMER_LIMIT`. Per-user overrides live in Keycloak:
+
+```text
+Users → select user → Attributes
+pingowayConsumerLimit = 10
+```
+
+- absent: use the control-plane default
+- `0`: disable self-service creation for that user
+- positive integer: custom limit
+
+The control plane reads the attribute from the Keycloak Admin API on each
+create, so changes do not require a new token. The setup scripts grant the
+control-plane service account `view-users` and set the realm user profile to
+`ADMIN_EDIT`, so only admins can change the attribute.
+
+Quota responses:
+
+```text
+409 consumer_quota_exceeded    limit reached
+403 self_service_disabled     per-user limit is 0
+409 consumer_exists           name already taken
+403 subject_required          static token, no Keycloak subject
+503 quota_unavailable         Keycloak lookup failed
+```
+
+`GET /v1/me/consumers` returns the effective quota:
+
+```json
+{ "quota": { "limit": 5, "used": 2, "remaining": 3, "source": "default", "enabled": true } }
+```
+
+`source` is `user` when the Keycloak attribute supplied the limit.
+
+```bash
+./scripts/consumer-self-service-demo.sh
+```
+
+`scripts/bff-demo.sh` provisions the developer BFF client, the `/developers`
+group and `pingoway-developer` realm role, and demo user `bob` / `bob`. The
+consumer BFF is configured with `PINGOWAY_CONSUMER_BFF_*` variables (`ISSUER`,
+`CLIENT_ID`, `CLIENT_SECRET`, `JWKS`, `TOKEN_ENDPOINT`, `REDIRECT_URL`,
+`SESSION_KEY`, `COOKIE_NAME`, `TTL_SECS`, `SECURE`).
 
 ### API catalog and subscriptions
 
@@ -788,6 +844,11 @@ The `/admins` group has only `view-users`, `query-users`, `manage-users`,
 `view-realm`, and `query-groups` on the `realm-management` client. It is not a
 realm superuser. The bootstrap `admin` / `admin` account remains the break-glass
 credential in the master realm.
+
+The realm user profile uses `unmanagedAttributePolicy=ADMIN_EDIT`, so the
+`pingowayConsumerLimit` attribute is visible and editable to admins but not
+editable from the user account console. The control-plane service account also
+has `view-users`, which lets it read that attribute for self-service quotas.
 
 Roles are baked into tokens and the BFF session. After an admin changes a
 user's group, the user clicks **Refresh permissions** in the portal (or signs

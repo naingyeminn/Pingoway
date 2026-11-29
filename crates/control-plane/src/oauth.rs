@@ -27,6 +27,15 @@ pub struct ProvisionedClient {
     pub audience: String,
 }
 
+/// Identity metadata the control plane needs for self-service consumers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeycloakUser {
+    pub email: String,
+    /// Per-user override from the admin-managed `pingowayConsumerLimit`
+    /// attribute. `None` means "use the control-plane default".
+    pub consumer_limit: Option<u32>,
+}
+
 struct CachedToken {
     value: String,
     expires: Instant,
@@ -321,6 +330,42 @@ impl KeycloakAdmin {
             .ok_or_else(|| OAuthError::Keycloak("client secret has no value".into()))
     }
 
+    /// Fetch a realm user by Keycloak subject (the user id). The control plane
+    /// uses this for the admin-managed self-service consumer limit.
+    pub async fn user_by_subject(&self, subject: &str) -> Result<Option<KeycloakUser>, OAuthError> {
+        let token = self.access_token().await?;
+        let url = format!(
+            "{}/admin/realms/{}/users/{}",
+            self.opts.url,
+            self.opts.realm,
+            urlencoding(subject)
+        );
+        let response = self
+            .http
+            .get(&url)
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|err| OAuthError::Keycloak(format!("reading user failed: {err:#}")))?;
+
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(OAuthError::Keycloak(format!(
+                "reading user returned {status}: {body}"
+            )));
+        }
+
+        let user: Value = response
+            .json()
+            .await
+            .map_err(|err| OAuthError::Keycloak(format!("invalid user payload: {err}")))?;
+        Ok(Some(parse_user(&user)))
+    }
+
     pub async fn delete_client(&self, client_id: &str) -> Result<(), OAuthError> {
         let Some(client) = self.client_by_id(client_id).await? else {
             return Ok(());
@@ -358,6 +403,30 @@ impl KeycloakAdmin {
     }
 }
 
+fn parse_user(user: &Value) -> KeycloakUser {
+    let email = user
+        .get("email")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    let consumer_limit = user
+        .get("attributes")
+        .and_then(Value::as_object)
+        .and_then(|attributes| attributes.get("pingowayConsumerLimit"))
+        .and_then(|value| {
+            value
+                .as_str()
+                .or_else(|| value.as_array()?.first()?.as_str())
+        })
+        .and_then(|value| value.trim().parse::<u32>().ok());
+
+    KeycloakUser {
+        email,
+        consumer_limit,
+    }
+}
+
 fn random_secret(length: usize) -> String {
     rand::thread_rng()
         .sample_iter(&Alphanumeric)
@@ -373,6 +442,27 @@ fn urlencoding(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_user_quota_and_email() {
+        let user = json!({
+            "email": "bob@example.com",
+            "attributes": { "pingowayConsumerLimit": ["12"] }
+        });
+        assert_eq!(
+            parse_user(&user),
+            KeycloakUser {
+                email: "bob@example.com".into(),
+                consumer_limit: Some(12),
+            }
+        );
+
+        let default = json!({ "email": "alice@example.com" });
+        assert_eq!(parse_user(&default).consumer_limit, None);
+
+        let invalid = json!({ "attributes": { "pingowayConsumerLimit": ["nope"] } });
+        assert_eq!(parse_user(&invalid).consumer_limit, None);
+    }
 
     #[test]
     fn formats_client_ids_and_endpoints() {

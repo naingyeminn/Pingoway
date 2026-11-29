@@ -29,7 +29,16 @@ export interface ConsumerSummary {
   ownerEmail?: string;
   description?: string;
   oauthClientId?: string;
+  createdBy?: string | null;
   createdAt?: string;
+}
+
+export interface ConsumerQuota {
+  limit: number;
+  used: number;
+  remaining: number;
+  source: "default" | "user";
+  enabled: boolean;
 }
 
 export interface CredentialInfo {
