@@ -21,7 +21,7 @@ CONSUMER_ROLE="${CONSUMER_ROLE:-pingoway-developer}"
 CONSUMER_GROUP="${CONSUMER_GROUP:-developers}"
 CONSUMER_USER="${CONSUMER_USER:-bob}"
 CONSUMER_PASSWORD="${CONSUMER_PASSWORD:-bob}"
-DEFAULT_GROUP="${DEFAULT_GROUP:-/developers}"
+DEFAULT_GROUP="${DEFAULT_GROUP:-/pending}"
 ADMIN_USER_NAME="${ADMIN_USER_NAME:-carol}"
 ADMIN_USER_PASSWORD="${ADMIN_USER_PASSWORD:-carol}"
 API_PUBLIC="${API_PUBLIC:-https://api.pingoway.test}"
@@ -411,7 +411,7 @@ Browser login configured.
   Keycloak:  ${KEYCLOAK_PUBLIC}/admin/pingoway/console · ${ADMIN_USER_NAME} / ${ADMIN_USER_PASSWORD}
 
 New users can self-register from the Keycloak login page and land in the
-"/${CONSUMER_GROUP}" group. Admins can move users between /developers,
+"${DEFAULT_GROUP}" group. Admins can move users between /developers,
 /publishers, and /admins in the Keycloak console. After a role change the user
 clicks "Refresh permissions" or signs out and back in.
 

@@ -894,14 +894,14 @@ Self-registration is enabled in the demo realm:
 registrationAllowed          = true
 registrationEmailAsUsername  = true
 verifyEmail                  = false   # demo only; use SMTP in production
-defaultGroups                = ["/developers"]
+defaultGroups                = ["/pending"]
 ```
 
-A new account therefore lands in `/developers` immediately. To require approval
-before developer access, set `DEFAULT_GROUP=/pending` when running the script:
+A new account therefore lands in `/pending` and must be approved before it can
+use the developer workspace. To grant developer access immediately instead:
 
 ```bash
-DEFAULT_GROUP=/pending ./scripts/keycloak-demo.sh
+DEFAULT_GROUP=/developers ./scripts/keycloak-demo.sh
 ```
 
 Pending users can sign in, but the portal shows an approval screen instead of
@@ -989,7 +989,8 @@ browser login.
 ```
 
 The login page also offers self-registration. New accounts land in the
-`/developers` group by default; see the group section above.
+`/pending` group by default and must be approved in the Pingoway admin console;
+see the group section above.
 
 The flow is verifiable without a browser:
 

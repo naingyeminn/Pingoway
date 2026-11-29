@@ -23,7 +23,7 @@ PENDING_GROUP="${PENDING_GROUP:-pending}"
 PUBLISHER_ROLE="${PUBLISHER_ROLE:-pingoway-publisher}"
 DEVELOPER_ROLE="${DEVELOPER_ROLE:-pingoway-developer}"
 ADMIN_ROLE="${ADMIN_ROLE:-pingoway-admin}"
-DEFAULT_GROUP="${DEFAULT_GROUP:-/${DEVELOPER_GROUP}}"
+DEFAULT_GROUP="${DEFAULT_GROUP:-/pending}"
 # Public issuer (browser) and in-cluster addresses are different: the browser
 # reaches Keycloak through a port-forward, the control plane fetches JWKS over
 # the Service.
@@ -187,9 +187,12 @@ kubectl -n "$NS" exec -i "$KC_POD" -- "$KC" update "realms/${REALM}" -f - >/dev/
 JSON
 
 echo "==> admin-managed user attributes"
-kubectl -n "$NS" exec -i "$KC_POD" -- "$KC" update users/profile -r "$REALM" -f - >/dev/null <<JSON
-{"unmanagedAttributePolicy": "ADMIN_EDIT"}
-JSON
+# Updating the user profile replaces the whole representation, so fetch the
+# current profile and change only the policy. Sending a partial body wipes the
+# default username/email/name attributes and breaks registration.
+profile="$(kc get users/profile -r "$REALM")"
+jq '.unmanagedAttributePolicy = "ADMIN_EDIT"' <<<"$profile" \
+  | kubectl -n "$NS" exec -i "$KC_POD" -- "$KC" update users/profile -r "$REALM" -f - >/dev/null
 
 # Admins get just enough of the Keycloak console to approve users and move
 # them between groups. They are not realm superusers.
