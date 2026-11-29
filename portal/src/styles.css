@@ -70,6 +70,10 @@ button.link {
   text-align: left;
 }
 
+button.link.danger {
+  color: var(--error);
+}
+
 button.add {
   border-style: dashed;
   color: var(--muted);
@@ -233,6 +237,10 @@ textarea:focus {
   color: var(--muted);
 }
 
+.cred-table td:last-child {
+  text-align: right;
+}
+
 .key-value {
   display: block;
   margin: 8px 0;
@@ -281,13 +289,20 @@ textarea:focus {
 }
 
 a.button {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 12px;
   text-align: center;
   text-decoration: none;
+  color: var(--text);
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 7px 12px;
+}
+
+a.button:hover {
+  border-color: var(--accent);
 }
 
 a.button.primary {
@@ -549,8 +564,38 @@ h3 {
 
 .actions {
   display: flex;
+  align-items: center;
   gap: 8px;
   margin-top: 16px;
+  flex-wrap: wrap;
+}
+
+.actions > button.primary,
+.actions > a.button.primary {
+  width: auto;
+  padding: 6px 12px;
+}
+
+/* Compact action group used inside data tables. */
+.row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.row-actions button {
+  white-space: nowrap;
+}
+
+.row-actions button.primary {
+  width: auto;
+  padding: 6px 12px;
+}
+
+.actions-heading {
+  text-align: right;
 }
 
 .notice {
@@ -744,6 +789,20 @@ a.link:hover {
   gap: 6px;
 }
 
+.product-card .actions {
+  margin-top: auto;
+  padding-top: 8px;
+  align-items: stretch;
+}
+
+.product-card .actions > a.button,
+.product-card .actions > button {
+  flex: 1 1 0;
+  width: auto;
+  padding: 7px 12px;
+  font-size: 13px;
+}
+
 .product-head {
   display: flex;
   align-items: baseline;
@@ -760,7 +819,12 @@ a.link:hover {
 }
 
 .catalog-table td {
-  vertical-align: top;
+  vertical-align: middle;
+}
+
+.catalog-table th:last-child,
+.catalog-table td:last-child {
+  text-align: right;
 }
 
 .developer-tabs {

@@ -1304,7 +1304,7 @@ function CatalogPanel({
               <th>State</th>
               <th>Portal</th>
               <th>Subscriptions</th>
-              <th />
+              <th className="actions-heading">Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -1345,7 +1345,7 @@ function CatalogPanel({
                   {product.approvedSubscriptions} approved
                 </td>
                 <td>
-                  <div className="actions">
+                  <div className="row-actions">
                     {product.state === "published" ? (
                       <>
                         <button
@@ -1364,7 +1364,7 @@ function CatalogPanel({
                       </>
                     ) : (
                       <button
-                        className="primary small"
+                        className="primary"
                         disabled={busy || !canPublish}
                         onClick={() => update(product, { state: "published" })}
                       >
@@ -1372,7 +1372,7 @@ function CatalogPanel({
                       </button>
                     )}
                     <button
-                      className="danger small"
+                      className="link danger"
                       disabled={busy || !canPublish}
                       onClick={() => remove(product)}
                     >
@@ -1482,7 +1482,7 @@ function SubscriptionsPanel({
               <th>Product</th>
               <th>Phase</th>
               <th>Request</th>
-              <th />
+              <th className="actions-heading">Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -1507,18 +1507,18 @@ function SubscriptionsPanel({
                 </td>
                 <td className="small">{subscription.message || "—"}</td>
                 <td>
-                  <div className="actions">
+                  <div className="row-actions">
                     {subscription.phase === "pending" && (
                       <>
                         <button
-                          className="primary small"
+                          className="primary"
                           disabled={busy || !canPublish}
                           onClick={() => decide(subscription, "approve")}
                         >
                           Approve
                         </button>
                         <button
-                          className="danger small"
+                          className="danger"
                           disabled={busy || !canPublish}
                           onClick={() => decide(subscription, "reject")}
                         >
@@ -1528,7 +1528,7 @@ function SubscriptionsPanel({
                     )}
                     {subscription.phase === "approved" && (
                       <button
-                        className="danger small"
+                        className="danger"
                         disabled={busy || !canPublish}
                         onClick={() => decide(subscription, "revoke")}
                       >
@@ -2010,7 +2010,7 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
                     <th>ID</th>
                     <th>Prefix</th>
                     <th>Created</th>
-                    <th />
+                    <th className="actions-heading">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2025,7 +2025,7 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
                       </td>
                       <td>
                         <button
-                          className="danger small"
+                          className="link danger"
                           disabled={busy || !canPublish}
                           onClick={() => revoke(credential.id)}
                         >

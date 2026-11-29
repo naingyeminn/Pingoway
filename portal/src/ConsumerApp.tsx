@@ -649,7 +649,7 @@ export default function ConsumerApp() {
                       <th>ID</th>
                       <th>Prefix</th>
                       <th>Created</th>
-                      <th />
+                      <th className="actions-heading">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -664,7 +664,7 @@ export default function ConsumerApp() {
                         </td>
                         <td>
                           <button
-                            className="danger small"
+                            className="link danger"
                             disabled={busy}
                             onClick={() => revokeKey(credential.id)}
                           >
@@ -760,8 +760,8 @@ export default function ConsumerApp() {
                     selected consumer; a publisher approves each request.
                   </p>
                   {!selected && (
-                    <div className="notice error">
-                      Select one of your consumers first.
+                    <div className="notice">
+                      Select one of your consumers first to subscribe.
                     </div>
                   )}
                   <div className="product-grid">
@@ -796,7 +796,7 @@ export default function ConsumerApp() {
                         )}
                         <div className="actions">
                           <a
-                            className="button link"
+                            className="button"
                             href={`/developer/catalog/${encodeURIComponent(product.name)}`}
                             onClick={(event) => {
                               event.preventDefault();
@@ -810,7 +810,7 @@ export default function ConsumerApp() {
                           product.subscription.phase === "revoked" ||
                           product.subscription.phase === "cancelled" ? (
                             <button
-                              className="primary small"
+                              className="primary"
                               disabled={busy || !selected}
                               onClick={() => subscribe(product)}
                             >
@@ -859,7 +859,7 @@ export default function ConsumerApp() {
                       <th>Consumer</th>
                       <th>Phase</th>
                       <th>Updated</th>
-                      <th />
+                      <th className="actions-heading">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -913,7 +913,7 @@ export default function ConsumerApp() {
                           {(subscription.phase === "pending" ||
                             subscription.phase === "approved") && (
                             <button
-                              className="danger small"
+                              className="link danger"
                               disabled={busy}
                               onClick={() => cancelSubscription(subscription)}
                             >
