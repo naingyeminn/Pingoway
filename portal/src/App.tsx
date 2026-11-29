@@ -934,12 +934,23 @@ function RoutesEditor({
                 }
               />
             </Field>
-            <Field label="Path prefix">
+            <Field label="Path / prefix">
               <input
                 value={route.pathPrefix}
+                placeholder="/v1/users/{id}"
                 onChange={(event) => update(index, { pathPrefix: event.target.value })}
               />
             </Field>
+            {!route.pathPrefix.includes("{") && (
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={route.exact}
+                  onChange={(event) => update(index, { exact: event.target.checked })}
+                />
+                exact path (no subpaths)
+              </label>
+            )}
             <Field label="Methods">
               <input
                 value={route.methods.join(", ")}
@@ -1704,8 +1715,9 @@ function OpenApiImporter({
       <summary>Import OpenAPI</summary>
       <div className="card">
         <p className="muted small">
-          Creates draft routes and a draft product. Path templates such as
-          <code> /pets/&#123;id&#125;</code> are routed by their static prefix.
+          Creates draft routes and a draft product. Whole-segment templates such
+          as <code> /pets/&#123;id&#125;</code> match exactly; mixed segments fall
+          back to their static prefix.
         </p>
         <div className="card-grid">
           <Field label="Product name">

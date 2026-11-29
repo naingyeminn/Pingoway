@@ -764,8 +764,9 @@ The developer portal shows the operation table and links to the raw spec.
 
 Limitations:
 
-- OpenAPI path templates such as `/pets/{id}` are collapsed to their static
-  prefix (`/pets`). The gateway does not yet support path parameters.
+- Whole-segment OpenAPI templates such as `/pets/{id}` become exact routes.
+- Mixed segments such as `/files/{name}.json` fall back to their static prefix
+  with a warning.
 - External `$ref` URLs are not resolved.
 - Specs are capped at 512 KiB.
 - Deleting the product removes the stored spec but leaves the generated routes
@@ -1091,16 +1092,35 @@ sets `post.logout.redirect.uris=+`.
 | --- | --- |
 | `id` | unique; used in metrics and errors |
 | `host` | exact host, port stripped; omit to match any host |
-| `pathPrefix` | must start with `/`; matches whole segments |
+| `pathPrefix` | prefix by default; whole `{name}` segments make it an exact template |
+| `exact` | match a no-parameter path exactly instead of as a prefix |
 | `methods` | empty means any |
-| `priority` | tie-breaker within same host and prefix length |
+| `priority` | tie-breaker after path specificity |
 | `upstream` | upstream id |
 | `stripPrefix` | remove the prefix before forwarding |
 | `policies` | policy ids |
 | `timeoutMs` | compiled today; enforcement is on the roadmap |
 
-Ordering is part of the contract: specific hosts first, then longer prefixes,
-then priority. The data plane returns the first match.
+Matching is specificity-aware:
+
+1. exact host before wildcard host;
+2. literal segments before parameter segments before prefix wildcards;
+3. longer matching patterns;
+4. higher `priority`;
+5. route id for deterministic ties.
+
+Examples:
+
+```json
+{ "id": "user",    "pathPrefix": "/v1/users/{id}", "upstream": "app" }
+{ "id": "me",      "pathPrefix": "/v1/users/me",   "exact": true, "upstream": "app" }
+{ "id": "users",   "pathPrefix": "/v1/users",      "upstream": "app" }
+```
+
+`/v1/users/me` selects `me`, `/v1/users/42` selects `user`, and `/v1/users`
+selects `users`. Parameters are whole segments only; mixed segments such as
+`/files/{name}.json` are rejected. `stripPrefix` strips the static prefix before
+the first parameter.
 
 ### Policy config
 
@@ -1180,8 +1200,9 @@ This is a working vertical slice, not a hardened deployment.
 - Credentials are part of the snapshot hash but not of a revision, so adding or
   revoking a key changes the served snapshot without creating a revision.
 - Per-route `timeoutMs` is compiled but not enforced.
-- Exact-host and path-prefix matching only; no wildcard hosts, header matching,
-  or path parameters yet.
+- Path parameters are whole-segment only; no partial-segment, regex, or catch-all
+  parameters.
+- Exact-host and path matching only; no wildcard hosts or header/query matching.
 - Snapshot payload is canonical JSON. That is deliberate for one source of truth;
   swap in protobuf when size or CPU warrants it.
 - Upstream DNS is resolved per request (Pingora's `HttpPeer::new` path). Fine for
@@ -1212,7 +1233,7 @@ This is a working vertical slice, not a hardened deployment.
 ## Roadmap
 
 1. mTLS on the distribution stream and per-pod identity.
-2. Path trie, wildcard hosts, header/query matchers, path parameters.
+2. Path trie, wildcard hosts, partial-segment parameters, and header/query matchers.
 3. OpenAPI reimport/diff and an embedded Swagger/Redoc viewer.
 4. Fleet-global quotas (Redis) and circuit breaking.
 5. Per-route timeouts, retries, and real `least_conn`.

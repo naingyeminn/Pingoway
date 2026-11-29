@@ -173,6 +173,7 @@ export interface RouteSpec {
   id: string;
   host?: string;
   pathPrefix: string;
+  exact: boolean;
   methods: string[];
   priority: number;
   upstream: string;
@@ -310,6 +311,7 @@ export function newRoute(upstream: string): RouteSpec {
   return {
     id: `route-${Math.random().toString(36).slice(2, 7)}`,
     pathPrefix: "/",
+    exact: false,
     methods: [],
     priority: 0,
     upstream,

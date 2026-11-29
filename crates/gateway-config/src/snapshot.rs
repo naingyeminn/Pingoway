@@ -8,7 +8,7 @@ use crate::spec::LbAlgorithm;
 /// snapshots it does not understand instead of guessing.
 ///
 /// v4 adds catalog subscription grants.
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 /// The immutable artifact distributed to data planes.
 ///
@@ -108,7 +108,17 @@ impl CompiledSnapshot {
 pub struct CompiledRoute {
     pub id: String,
     pub host: Option<String>,
+    /// Static prefix (everything before the first parameter).
     pub path_prefix: String,
+    /// Full path template when the route is exact or parameterised.
+    #[serde(default)]
+    pub path_template: Option<String>,
+    /// Segment pattern. Empty for prefix routes; static strings or `{name}`.
+    #[serde(default)]
+    pub path_segments: Vec<String>,
+    /// True when the route matches the exact path instead of a prefix.
+    #[serde(default)]
+    pub exact: bool,
     pub methods: Vec<String>,
     pub priority: i32,
     pub upstream: String,

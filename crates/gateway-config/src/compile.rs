@@ -440,8 +440,10 @@ fn compile_routes(
     // Normalized methods parallel to `bundle.routes`, so collision checks
     // compare apples to apples.
     let mut normalized_methods: Vec<Vec<String>> = Vec::with_capacity(bundle.routes.len());
-    // (host, normalized prefix) -> indexes, for collision detection.
+    // Prefix routes: (host, prefix) -> indexes.
     let mut matchers: HashMap<(Option<String>, String), Vec<usize>> = HashMap::new();
+    // Exact/template routes: (host, pattern with `{}` params) -> indexes.
+    let mut templates: HashMap<(Option<String>, String), Vec<usize>> = HashMap::new();
 
     for (i, route) in bundle.routes.iter().enumerate() {
         let path = format!("routes[{i}]");
@@ -455,15 +457,10 @@ fn compile_routes(
         }
 
         let host = normalize_host(&path, route, errors);
-        let path_prefix = normalize_prefix(&path, &route.path_prefix, errors);
+        let (path_prefix, path_template, path_segments) =
+            normalize_route_path(&path, route, errors);
         let methods = normalize_methods(&path, &route.methods, errors);
-
-        if route.path_prefix.contains('?') || route.path_prefix.contains('#') {
-            errors.push(ValidationError::new(
-                format!("{path}.pathPrefix"),
-                "path prefixes cannot contain a query or fragment",
-            ));
-        }
+        let exact = path_template.is_some();
 
         if !upstreams.contains_key(&route.upstream) {
             errors.push(ValidationError::new(
@@ -490,32 +487,56 @@ fn compile_routes(
             }
         }
 
-        if let Some(same_matcher) = matchers.get(&(host.clone(), path_prefix.clone())) {
-            for other in same_matcher {
-                let other_route = &bundle.routes[*other];
-                if methods_overlap(&methods, &normalized_methods[*other]) {
-                    errors.push(ValidationError::new(
-                        format!("{path}.methods"),
-                        format!(
-                            "overlaps route `{}` on the same host and path prefix; \
-                             make the prefixes or methods disjoint",
-                            other_route.id
-                        ),
-                    ));
-                    break;
+        if exact {
+            let key = (host.clone(), template_key(&path_segments));
+            if let Some(same_pattern) = templates.get(&key) {
+                for other in same_pattern {
+                    let other_route = &bundle.routes[*other];
+                    if methods_overlap(&methods, &normalized_methods[*other]) {
+                        errors.push(ValidationError::new(
+                            format!("{path}.methods"),
+                            format!(
+                                "overlaps route `{}` on the same exact path pattern; \
+                                 make the methods disjoint",
+                                other_route.id
+                            ),
+                        ));
+                        break;
+                    }
                 }
             }
+            templates.entry(key).or_default().push(i);
+        } else {
+            if let Some(same_matcher) = matchers.get(&(host.clone(), path_prefix.clone())) {
+                for other in same_matcher {
+                    let other_route = &bundle.routes[*other];
+                    if methods_overlap(&methods, &normalized_methods[*other]) {
+                        errors.push(ValidationError::new(
+                            format!("{path}.methods"),
+                            format!(
+                                "overlaps route `{}` on the same host and path prefix; \
+                                 make the prefixes or methods disjoint",
+                                other_route.id
+                            ),
+                        ));
+                        break;
+                    }
+                }
+            }
+            matchers
+                .entry((host.clone(), path_prefix.clone()))
+                .or_default()
+                .push(i);
         }
-        matchers
-            .entry((host.clone(), path_prefix.clone()))
-            .or_default()
-            .push(i);
         normalized_methods.push(methods.clone());
 
         routes.push(CompiledRoute {
             id: route.id.clone(),
             host,
             path_prefix,
+            path_template,
+            path_segments,
+            exact,
             methods,
             priority: route.priority,
             upstream: route.upstream.clone(),
@@ -525,18 +546,169 @@ fn compile_routes(
         });
     }
 
-    // Most specific first. The data plane returns the first match, so this sort
-    // is part of the contract, not an optimisation.
+    // Most specific first. The data plane also scores matches, but this order
+    // remains part of the deterministic snapshot hash and the wire contract.
     routes.sort_by(|a, b| {
         b.host
             .is_some()
             .cmp(&a.host.is_some())
-            .then_with(|| b.path_prefix.len().cmp(&a.path_prefix.len()))
+            .then_with(|| route_specificity(b).cmp(&route_specificity(a)))
             .then_with(|| b.priority.cmp(&a.priority))
             .then_with(|| a.id.cmp(&b.id))
     });
 
     routes
+}
+
+/// Parse a prefix or a whole-segment template into its static prefix, optional
+/// template, and segment pattern.
+fn normalize_route_path(
+    path: &str,
+    route: &RouteSpec,
+    errors: &mut Vec<ValidationError>,
+) -> (String, Option<String>, Vec<String>) {
+    let field = format!("{path}.pathPrefix");
+    let raw = route.path_prefix.trim();
+
+    if raw.is_empty() {
+        errors.push(ValidationError::new(&field, "path is required"));
+        return ("/".to_string(), None, Vec::new());
+    }
+    if !raw.starts_with('/') {
+        errors.push(ValidationError::new(&field, "path must start with `/`"));
+    }
+    if raw.contains('?') || raw.contains('#') {
+        errors.push(ValidationError::new(
+            &field,
+            "paths cannot contain a query or fragment",
+        ));
+    }
+
+    let normalized = if raw.len() > 1 {
+        raw.trim_end_matches('/')
+    } else {
+        raw
+    };
+    let stripped = normalized.strip_prefix('/').unwrap_or(normalized);
+    let raw_segments: Vec<&str> = if stripped.is_empty() {
+        Vec::new()
+    } else {
+        stripped.split('/').collect()
+    };
+    if raw_segments.iter().any(|segment| segment.is_empty()) {
+        errors.push(ValidationError::new(
+            &field,
+            "paths cannot contain empty segments",
+        ));
+    }
+
+    let mut params = BTreeSet::new();
+    let mut first_param = None;
+    let mut has_param = false;
+    let mut segments = Vec::with_capacity(raw_segments.len());
+
+    for (index, segment) in raw_segments.iter().enumerate() {
+        if segment.contains('{') || segment.contains('}') {
+            let is_param = segment.starts_with('{')
+                && segment.ends_with('}')
+                && segment.matches('{').count() == 1
+                && segment.matches('}').count() == 1;
+            if !is_param || segment.len() <= 2 {
+                errors.push(ValidationError::new(
+                    format!("{field}.{index}"),
+                    "parameters must be whole path segments named `{name}`",
+                ));
+                segments.push((*segment).to_string());
+                continue;
+            }
+            let name = &segment[1..segment.len() - 1];
+            if !is_param_name(name) {
+                errors.push(ValidationError::new(
+                    format!("{field}.{index}"),
+                    "parameter names must start with a letter or `_` and contain only letters, digits and `_`",
+                ));
+            }
+            if !params.insert(name.to_string()) {
+                errors.push(ValidationError::new(
+                    format!("{field}.{index}"),
+                    format!("duplicate parameter `{name}`"),
+                ));
+            }
+            has_param = true;
+            first_param.get_or_insert(index);
+            segments.push(segment.to_string());
+        } else {
+            segments.push((*segment).to_string());
+        }
+    }
+
+    if has_param {
+        let static_prefix = match first_param {
+            Some(0) | None => "/".to_string(),
+            Some(index) => format!("/{}", raw_segments[..index].join("/")),
+        };
+        (static_prefix, Some(normalized.to_string()), segments)
+    } else if route.exact {
+        (
+            normalized.to_string(),
+            Some(normalized.to_string()),
+            segments,
+        )
+    } else {
+        (normalized.to_string(), None, Vec::new())
+    }
+}
+
+fn is_param_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+fn template_key(segments: &[String]) -> String {
+    segments
+        .iter()
+        .map(|segment| {
+            if segment.starts_with('{') && segment.ends_with('}') {
+                "{}".to_string()
+            } else {
+                segment.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Specificity vector used for deterministic ordering. Exact/template routes
+/// end with `3`; prefix routes end with `0` (the wildcard remainder).
+fn route_specificity(route: &CompiledRoute) -> Vec<u8> {
+    if route.exact {
+        let mut score: Vec<u8> = route
+            .path_segments
+            .iter()
+            .map(|segment| {
+                if segment.starts_with('{') && segment.ends_with('}') {
+                    1
+                } else {
+                    2
+                }
+            })
+            .collect();
+        score.push(3);
+        score
+    } else {
+        let stripped = route.path_prefix.trim_matches('/');
+        let mut score: Vec<u8> = if stripped.is_empty() {
+            Vec::new()
+        } else {
+            stripped.split('/').map(|_| 2).collect()
+        };
+        score.push(0);
+        score
+    }
 }
 
 fn check_id(path: &str, id: &str, errors: &mut Vec<ValidationError>) {
@@ -575,28 +747,6 @@ fn normalize_host(
         ));
     }
     Some(host)
-}
-
-fn normalize_prefix(path: &str, prefix: &str, errors: &mut Vec<ValidationError>) -> String {
-    let prefix = prefix.trim();
-    if prefix.is_empty() {
-        errors.push(ValidationError::new(
-            format!("{path}.pathPrefix"),
-            "path prefix is required",
-        ));
-        return "/".to_string();
-    }
-    if !prefix.starts_with('/') {
-        errors.push(ValidationError::new(
-            format!("{path}.pathPrefix"),
-            "path prefix must start with `/`",
-        ));
-    }
-    if prefix.len() > 1 {
-        prefix.trim_end_matches('/').to_string()
-    } else {
-        prefix.to_string()
-    }
 }
 
 fn normalize_methods(
@@ -683,6 +833,7 @@ mod tests {
             id: id.to_string(),
             host: host.map(ToString::to_string),
             path_prefix: prefix.to_string(),
+            exact: false,
             methods: vec![],
             priority: 0,
             upstream: "app".into(),
@@ -903,6 +1054,71 @@ mod tests {
         assert_eq!(embedded.clients[0].client_id, "a-client");
         assert_eq!(embedded.clients[1].client_id, "z-client");
         assert!(snapshot.verify());
+    }
+
+    #[test]
+    fn compiles_path_templates_and_exact_routes() {
+        let mut b = bundle(vec![
+            route("prefix", None, "/v1/users"),
+            route("param", None, "/v1/users/{id}"),
+            route("literal", None, "/v1/users/me"),
+            route("orders", None, "/v1/users/{id}/orders"),
+        ]);
+        b.routes[2].exact = true;
+
+        let snapshot = compile(&b, "edge", 1, "now").expect("valid templates");
+        let by_id = |id: &str| {
+            snapshot
+                .routes
+                .iter()
+                .find(|route| route.id == id)
+                .expect(id)
+        };
+
+        let param = by_id("param");
+        assert_eq!(param.path_prefix, "/v1/users");
+        assert_eq!(param.path_template.as_deref(), Some("/v1/users/{id}"));
+        assert_eq!(param.path_segments, ["v1", "users", "{id}"]);
+        assert!(param.exact);
+
+        let literal = by_id("literal");
+        assert_eq!(literal.path_prefix, "/v1/users/me");
+        assert!(literal.exact);
+
+        let prefix = by_id("prefix");
+        assert_eq!(prefix.path_prefix, "/v1/users");
+        assert!(!prefix.exact);
+        assert!(prefix.path_segments.is_empty());
+    }
+
+    #[test]
+    fn validates_parameter_syntax_and_equivalent_templates() {
+        let invalid = bundle(vec![route("bad", None, "/files/{name}.json")]);
+        let errors = compile(&invalid, "edge", 1, "now").unwrap_err();
+        assert!(errors.iter().any(|error| error.path.contains("pathPrefix")));
+
+        let duplicate = bundle(vec![route("bad", None, "/a/{id}/{id}")]);
+        let errors = compile(&duplicate, "edge", 1, "now").unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("duplicate parameter")));
+
+        let equivalent = bundle(vec![
+            route("a", None, "/a/{id}"),
+            route("b", None, "/a/{name}"),
+        ]);
+        let errors = compile(&equivalent, "edge", 1, "now").unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("exact path pattern")));
+
+        // Same static prefix, different specificity: allowed.
+        let mixed = bundle(vec![
+            route("prefix", None, "/a"),
+            route("param", None, "/a/{id}"),
+            route("literal", None, "/a/me"),
+        ]);
+        assert!(compile(&mixed, "edge", 1, "now").is_ok());
     }
 
     #[test]

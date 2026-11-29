@@ -14,7 +14,8 @@ pub const MAX_SPEC_BYTES: usize = 512 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteGroup {
-    pub prefix: String,
+    pub path: String,
+    pub exact: bool,
     pub methods: Vec<String>,
 }
 
@@ -97,7 +98,8 @@ pub fn parse_spec(raw: &str) -> Result<ParsedSpec, String> {
         .ok_or_else(|| "missing `paths` object".to_string())?;
 
     let mut operations = Vec::new();
-    let mut groups: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    // key -> (route path, exact, methods)
+    let mut groups: BTreeMap<String, (String, bool, BTreeSet<String>)> = BTreeMap::new();
     let mut warnings = BTreeSet::new();
 
     for (path, item) in paths {
@@ -116,12 +118,34 @@ pub fn parse_spec(raw: &str) -> Result<ParsedSpec, String> {
         }
         let path = join_base(&base_path, path);
 
-        let prefix = static_prefix(&path);
-        if path.contains('{') {
-            warnings.insert(format!(
-                "`{path}` uses path parameters; routed by prefix `{prefix}`"
-            ));
-        }
+        let (route_path, exact, key) = match template_segments(&path) {
+            Some((segments, true)) => {
+                let key = format!(
+                    "template:{}",
+                    segments
+                        .iter()
+                        .map(|segment| {
+                            if segment.starts_with('{') && segment.ends_with('}') {
+                                "{}".to_string()
+                            } else {
+                                segment.clone()
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("/")
+                );
+                (path.clone(), true, key)
+            }
+            Some((_, false)) => (path.clone(), true, format!("exact:{path}")),
+            None => {
+                let prefix = static_prefix(&path);
+                warnings.insert(format!(
+                    "`{path}` uses a parameter inside a segment; routed by static prefix `{prefix}`"
+                ));
+                let key = format!("prefix:{prefix}");
+                (prefix, false, key)
+            }
+        };
 
         for method in [
             "get", "put", "post", "delete", "options", "head", "patch", "trace",
@@ -154,7 +178,11 @@ pub fn parse_spec(raw: &str) -> Result<ParsedSpec, String> {
                     })
                     .unwrap_or_default(),
             });
-            groups.entry(prefix.clone()).or_default().insert(method);
+            groups
+                .entry(key.clone())
+                .or_insert_with(|| (route_path.clone(), exact, BTreeSet::new()))
+                .2
+                .insert(method);
         }
     }
 
@@ -165,8 +193,9 @@ pub fn parse_spec(raw: &str) -> Result<ParsedSpec, String> {
     operations.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.method.cmp(&b.method)));
     let groups = groups
         .into_iter()
-        .map(|(prefix, methods)| RouteGroup {
-            prefix,
+        .map(|(_, (path, exact, methods))| RouteGroup {
+            path,
+            exact,
             methods: methods.into_iter().collect(),
         })
         .collect();
@@ -181,6 +210,44 @@ pub fn parse_spec(raw: &str) -> Result<ParsedSpec, String> {
         groups,
         warnings: warnings.into_iter().collect(),
     })
+}
+
+fn template_segments(path: &str) -> Option<(Vec<String>, bool)> {
+    let stripped = path.strip_prefix('/')?;
+    let trimmed = stripped.trim_end_matches('/');
+    let raw: Vec<&str> = if trimmed.is_empty() {
+        Vec::new()
+    } else {
+        trimmed.split('/').collect()
+    };
+    if raw.iter().any(|segment| segment.is_empty()) {
+        return None;
+    }
+
+    let mut segments = Vec::with_capacity(raw.len());
+    let mut has_param = false;
+    for segment in raw {
+        if segment.contains('{') || segment.contains('}') {
+            if !segment.starts_with('{')
+                || !segment.ends_with('}')
+                || segment.matches('{').count() != 1
+                || segment.matches('}').count() != 1
+            {
+                return None;
+            }
+            let name = &segment[1..segment.len() - 1];
+            let mut chars = name.chars();
+            let first = chars.next()?;
+            if !(first.is_ascii_alphabetic() || first == '_')
+                || !chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            {
+                return None;
+            }
+            has_param = true;
+        }
+        segments.push(segment.to_string());
+    }
+    Some((segments, has_param))
 }
 
 fn static_prefix(path: &str) -> String {
@@ -240,7 +307,7 @@ paths:
 "#;
 
     #[test]
-    fn parses_yaml_and_groups_prefixes() {
+    fn parses_yaml_and_groups_routes() {
         let parsed = parse_spec(SPEC).unwrap();
         assert_eq!(parsed.title, "Weather API");
         assert_eq!(parsed.version, "1.2");
@@ -249,15 +316,35 @@ paths:
         let groups = parsed
             .groups
             .iter()
-            .map(|group| (group.prefix.as_str(), group.methods.clone()))
+            .map(|group| (group.path.as_str(), group.exact, group.methods.clone()))
             .collect::<Vec<_>>();
-        assert!(groups.contains(&("/v1/weather", vec!["GET".to_string()])));
-        assert!(groups.contains(&("/v1/forecast", vec!["GET".to_string()])));
-        assert!(groups.contains(&("/v1/health", vec!["GET".to_string(), "HEAD".to_string()])));
+        assert!(groups.contains(&("/v1/weather", true, vec!["GET".to_string()])));
+        assert!(groups.contains(&("/v1/forecast/{city}", true, vec!["GET".to_string()])));
+        assert!(groups.contains(&(
+            "/v1/health",
+            true,
+            vec!["GET".to_string(), "HEAD".to_string()]
+        )));
+    }
+
+    #[test]
+    fn mixed_parameter_segments_fall_back_to_a_prefix() {
+        let spec = r#"
+openapi: 3.0.3
+info: {title: Files, version: "1"}
+paths:
+  /files/{name}.json:
+    get:
+      summary: File
+"#;
+        let parsed = parse_spec(spec).unwrap();
+        assert_eq!(parsed.groups.len(), 1);
+        assert_eq!(parsed.groups[0].path, "/files");
+        assert!(!parsed.groups[0].exact);
         assert!(parsed
             .warnings
             .iter()
-            .any(|warning| warning.contains("/v1/forecast/{city}")));
+            .any(|warning| warning.contains("/files/{name}.json")));
     }
 
     #[test]

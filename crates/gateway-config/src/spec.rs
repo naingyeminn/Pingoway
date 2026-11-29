@@ -25,7 +25,14 @@ pub struct RouteSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
     /// Path prefix. Must start with `/`. Matches whole segments only.
+    ///
+    /// When a segment is a whole `{name}` parameter, the path is an exact
+    /// template instead of a prefix. Example: `/v1/users/{id}`.
     pub path_prefix: String,
+    /// Match this path exactly instead of as a prefix. Ignored (and implied)
+    /// when the path contains parameters.
+    #[serde(default)]
+    pub exact: bool,
     /// HTTP methods to accept. Empty means every method.
     #[serde(default)]
     pub methods: Vec<String>,

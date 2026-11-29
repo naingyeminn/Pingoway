@@ -2056,7 +2056,8 @@ async fn import_openapi(
         .map(|(index, group)| RouteSpec {
             id: format!("import-{name}-{}", index + 1),
             host: Some(host.clone()),
-            path_prefix: group.prefix.clone(),
+            path_prefix: group.path.clone(),
+            exact: group.exact,
             methods: group.methods.clone(),
             priority: 0,
             upstream: upstream.clone(),
@@ -3800,6 +3801,7 @@ mod tests {
                 id: "r".into(),
                 host: None,
                 path_prefix: "/".into(),
+                exact: false,
                 methods: vec![],
                 priority: 0,
                 upstream: "u".into(),
