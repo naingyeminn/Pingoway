@@ -55,7 +55,7 @@ updated="$(jq --arg consumer "$CONSUMER" '
 curl -s -o /dev/null -w '    save: %{http_code}\n' -X PUT "${AUTH[@]}" \
   --data-binary "$updated" "${API}/v1/namespaces/${NS}/gateways/edge/draft"
 curl -s -o /dev/null -w '    publish: %{http_code}\n' -X POST "${AUTH[@]}" \
-  -d '{"message":"hashed consumer credentials"}' \
+  -d '{"message":"hashed consumer credentials","pruneOldest":true}' \
   "${API}/v1/namespaces/${NS}/gateways/edge/publish"
 kill "$PF" 2>/dev/null || true
 trap - EXIT

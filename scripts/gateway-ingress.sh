@@ -59,7 +59,7 @@ for _ in $(seq 1 30); do
 done
 curl -s -o /dev/null -X POST \
   -H 'authorization: Bearer dev-token' -H 'content-type: application/json' \
-  -d '{"message":"gateway api ingress"}' \
+  -d '{"message":"gateway api ingress","pruneOldest":true}' \
   "http://127.0.0.1:18080/v1/namespaces/${NS}/gateways/edge/publish"
 kill "$PF" 2>/dev/null || true
 trap - EXIT

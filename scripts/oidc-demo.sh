@@ -119,7 +119,7 @@ if [ "${PUBLISH:-0}" = "1" ]; then
   curl -s -o /dev/null -w '%{http_code}\n' -X POST \
     -H "authorization: Bearer ${token}" \
     -H 'content-type: application/json' \
-    -d '{"message":"published via oidc"}' \
+    -d '{"message":"published via oidc","pruneOldest":true}' \
     http://127.0.0.1:18080/v1/namespaces/"${NS}"/gateways/edge/publish
 fi
 

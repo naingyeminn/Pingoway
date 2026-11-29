@@ -95,7 +95,7 @@ csrf="$(echo "$session" | python3 -c 'import json,sys; print(json.load(sys.stdin
 
 code="$(curl -s "${curl_opts[@]}" -b "$tmp/portal.jar" \
   -H "X-CSRF-Token: ${csrf}" -H 'content-type: application/json' \
-  -d '{"message":"https ingress smoke"}' -o /dev/null -w '%{http_code}' \
+  -d '{"message":"https ingress smoke","pruneOldest":true}' -o /dev/null -w '%{http_code}' \
   https://portal.pingoway.test/v1/namespaces/pingoway/gateways/edge/publish)"
 echo "    publish -> ${code}"
 [ "$code" = "200" ] || exit 1

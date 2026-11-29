@@ -453,6 +453,9 @@ The portal asks first. Confirming sends:
 { "message": "…", "pruneOldest": true }
 ```
 
+Automation that should not prompt must send `pruneOldest: true` explicitly;
+the demo scripts do this.
+
 Publishing then:
 
 1. creates the new revision,

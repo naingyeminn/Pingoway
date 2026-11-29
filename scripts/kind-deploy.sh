@@ -93,7 +93,7 @@ echo "==> publish the sample gateway"
 curl -sS -X POST "http://127.0.0.1:18080/v1/namespaces/${NS}/gateways/edge/publish" \
   -H "authorization: Bearer ${TOKEN}" \
   -H 'content-type: application/json' \
-  -d '{"message":"kind deploy"}' >/dev/null
+  -d '{"message":"kind deploy","pruneOldest":true}' >/dev/null
 kill "$CP_PF" 2>/dev/null || true
 trap - EXIT
 sleep 3

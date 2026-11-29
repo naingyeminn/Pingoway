@@ -46,7 +46,7 @@ curl -s "${curl_opts[@]}" -X PUT "${auth[@]}" -H 'content-type: application/json
   --data-binary "$updated" \
   "${PORTAL_URL}/v1/namespaces/${NS}/gateways/edge/draft" >/dev/null
 curl -s "${curl_opts[@]}" -X POST "${auth[@]}" -H 'content-type: application/json' \
-  -d '{"message":"oauth demo"}' \
+  -d '{"message":"oauth demo","pruneOldest":true}' \
   "${PORTAL_URL}/v1/namespaces/${NS}/gateways/edge/publish" >/dev/null
 sleep 3
 

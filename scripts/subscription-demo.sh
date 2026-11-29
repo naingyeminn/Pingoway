@@ -66,7 +66,7 @@ updated="$(jq --arg route "$ROUTE" '
 ' <<<"$bundle")"
 curl -s "${AUTH[@]}" -X PUT --data-binary "$updated" \
   "${API}/v1/namespaces/${NS}/gateways/edge/draft" >/dev/null
-curl -s "${AUTH[@]}" -X POST -d '{"message":"catalog demo route"}' \
+curl -s "${AUTH[@]}" -X POST -d '{"message":"catalog demo route","pruneOldest":true}' \
   "${API}/v1/namespaces/${NS}/gateways/edge/publish" >/dev/null
 
 echo "==> consumer ${CONSUMER} and API key"

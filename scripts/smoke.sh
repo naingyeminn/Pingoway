@@ -38,7 +38,7 @@ curl -sS -X PUT "${API}/v1/namespaces/${NS}/gateways/${GW}/draft" \
 echo "==> publishing"
 revision="$(curl -sS -X POST "${API}/v1/namespaces/${NS}/gateways/${GW}/publish" \
   "${auth[@]}" -H "x-publisher: smoke" \
-  -d '{"message":"smoke test"}' | jq -r '.revision')"
+  -d '{"message":"smoke test","pruneOldest":true}' | jq -r '.revision')"
 echo "published ${revision}"
 
 echo "==> waiting for the data plane to serve it"
