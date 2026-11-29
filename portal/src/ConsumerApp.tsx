@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import {
   ApiError,
   api,
@@ -24,9 +24,15 @@ import { formatRoles } from "./types";
 type Notice = { kind: "idle" | "ok" | "error"; text: string };
 type DeveloperView = "credentials" | "catalog" | "subscriptions";
 
-function directProductPath(): string | null {
-  const match = window.location.pathname.match(/^\/developer\/catalog\/([^/]+)\/?$/);
-  return match ? decodeURIComponent(match[1]) : null;
+const ApiDocs = lazy(() => import("./ApiDocs"));
+
+function directProductPath(): { name: string; docs: boolean } | null {
+  const match = window.location.pathname.match(
+    /^\/developer\/catalog\/([^/]+)(\/docs)?\/?$/,
+  );
+  return match
+    ? { name: decodeURIComponent(match[1]), docs: Boolean(match[2]) }
+    : null;
 }
 
 export default function ConsumerApp() {
@@ -55,6 +61,7 @@ export default function ConsumerApp() {
   const [products, setProducts] = useState<ApiProductSummary[]>([]);
   const [productDetail, setProductDetail] =
     useState<ApiProductSummary | null>(null);
+  const [productDocs, setProductDocs] = useState(false);
   const [subscriptions, setSubscriptions] = useState<SubscriptionSummary[]>(
     [],
   );
@@ -195,10 +202,11 @@ export default function ConsumerApp() {
     }
   }
 
-  async function loadProduct(name: string) {
+  async function loadProduct(name: string, docs = false) {
     try {
       const product = await api.meCatalogProduct(name, selected || undefined);
       setProductDetail(product);
+      setProductDocs(docs && Boolean(product.openapi));
       setView("catalog");
     } catch (err) {
       setProductDetail(null);
@@ -206,20 +214,27 @@ export default function ConsumerApp() {
     }
   }
 
+  function productPath(name: string, docs = false) {
+    return `/developer/catalog/${encodeURIComponent(name)}${docs ? "/docs" : ""}`;
+  }
+
   function openProduct(product: ApiProductSummary) {
-    window.history.pushState(
-      {},
-      "",
-      `/developer/catalog/${encodeURIComponent(product.name)}`,
-    );
+    window.history.pushState({}, "", productPath(product.name));
     setProductDetail(product);
+    setProductDocs(false);
     setView("catalog");
     void loadProduct(product.name);
+  }
+
+  function showProductDocs(product: ApiProductSummary, docs: boolean) {
+    window.history.pushState({}, "", productPath(product.name, docs));
+    setProductDocs(docs);
   }
 
   function closeProduct() {
     window.history.pushState({}, "", "/developer");
     setProductDetail(null);
+    setProductDocs(false);
   }
 
   useEffect(() => {
@@ -271,19 +286,20 @@ export default function ConsumerApp() {
     if (!identity || identity.roles.length === 0) return;
     void loadCatalog();
     void loadSubscriptions();
-    const name = directProductPath();
-    if (name) void loadProduct(name);
+    const target = directProductPath();
+    if (target) void loadProduct(target.name, target.docs);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [identity, selected]);
 
   useEffect(() => {
     const onPopState = () => {
       if (!identity || identity.roles.length === 0) return;
-      const name = directProductPath();
-      if (name) {
-        void loadProduct(name);
+      const target = directProductPath();
+      if (target) {
+        void loadProduct(target.name, target.docs);
       } else {
         setProductDetail(null);
+        setProductDocs(false);
       }
     };
     window.addEventListener("popstate", onPopState);
@@ -868,6 +884,32 @@ export default function ConsumerApp() {
                     {productDetail.title}{" "}
                     <span className="muted small">{productDetail.version}</span>
                   </h3>
+                  {productDetail.openapi && (
+                    <div className="docs-tabs">
+                      <button
+                        className={productDocs ? "" : "active"}
+                        onClick={() => showProductDocs(productDetail, false)}
+                      >
+                        Overview
+                      </button>
+                      <button
+                        className={productDocs ? "active" : ""}
+                        onClick={() => showProductDocs(productDetail, true)}
+                      >
+                        API reference
+                      </button>
+                    </div>
+                  )}
+                  {productDocs && productDetail.openapi ? (
+                    <Suspense
+                      fallback={
+                        <p className="muted small">Loading API reference…</p>
+                      }
+                    >
+                      <ApiDocs product={productDetail.name} developer />
+                    </Suspense>
+                  ) : (
+                    <>
                   <p className="muted small">
                     {productDetail.description || "No description"}
                   </p>
@@ -966,6 +1008,8 @@ export default function ConsumerApp() {
                       </button>
                     </div>
                   ) : null}
+                    </>
+                  )}
                 </>
               ) : (
                 <>

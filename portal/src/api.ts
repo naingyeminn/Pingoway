@@ -106,7 +106,10 @@ export interface SpecSummary {
   routeIds: string[];
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function fetchApi(
+  path: string,
+  init: RequestInit = {},
+): Promise<Response> {
   const headers = new Headers(init.headers);
   const method = (init.method ?? "GET").toUpperCase();
   if (init.body) {
@@ -141,11 +144,25 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw error;
   }
 
+  return response;
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetchApi(path, init);
+
   if (response.status === 204) {
     return undefined as T;
   }
 
   return (await response.json()) as T;
+}
+
+async function requestText(
+  path: string,
+  init: RequestInit = {},
+): Promise<string> {
+  const response = await fetchApi(path, init);
+  return await response.text();
 }
 
 const enc = encodeURIComponent;
@@ -190,6 +207,16 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     });
+  },
+
+  meProductOpenApi(product: string) {
+    return requestText(`/v1/me/catalog/${enc(product)}/openapi`);
+  },
+
+  productOpenApi(namespace: string, product: string) {
+    return requestText(
+      `/v1/namespaces/${enc(namespace)}/catalog/${enc(product)}/openapi`,
+    );
   },
 
   diffOpenApi(

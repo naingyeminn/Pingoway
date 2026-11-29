@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import AdminApp from "./AdminApp";
 import ConsumerApp from "./ConsumerApp";
 import {
@@ -38,6 +38,8 @@ import {
 } from "./types";
 
 const NAMESPACE = import.meta.env.VITE_NAMESPACE ?? "default";
+
+const ApiDocs = lazy(() => import("./ApiDocs"));
 
 type Tab =
   | "routes"
@@ -1315,6 +1317,7 @@ function CatalogPanel({
   const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
   const [busy, setBusy] = useState(false);
   const [reimport, setReimport] = useState<ApiProductSummary | null>(null);
+  const [docsFor, setDocsFor] = useState<ApiProductSummary | null>(null);
   const [name, setName] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -1604,6 +1607,14 @@ function CatalogPanel({
                     {product.openapi && (
                       <button
                         className="link"
+                        onClick={() => setDocsFor(product)}
+                      >
+                        API reference
+                      </button>
+                    )}
+                    {product.openapi && (
+                      <button
+                        className="link"
                         disabled={busy || !canPublish}
                         onClick={() => setReimport(product)}
                       >
@@ -1663,6 +1674,22 @@ function CatalogPanel({
             onImported?.();
           }}
         />
+      )}
+
+      {docsFor && (
+        <div className="card reimport">
+          <div className="spread">
+            <strong>{docsFor.title} · API reference</strong>
+            <button className="link" onClick={() => setDocsFor(null)}>
+              Close
+            </button>
+          </div>
+          <Suspense
+            fallback={<p className="muted small">Loading API reference…</p>}
+          >
+            <ApiDocs product={docsFor.name} namespace={NAMESPACE} />
+          </Suspense>
+        </div>
       )}
 
       {notice.text && <div className={`notice ${notice.kind}`}>{notice.text}</div>}

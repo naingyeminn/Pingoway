@@ -798,7 +798,12 @@ GET /v1/namespaces/{ns}/catalog/{product}/openapi
 GET /v1/me/catalog/{product}/openapi
 ```
 
-The developer portal shows the operation table and links to the raw spec.
+The portal includes an embedded **API reference** (Swagger UI) for imported
+products. Developers switch to it from a product page, or open
+`/developer/catalog/{product}/docs` directly. Publishers can preview the same
+view from the Catalog tab before publishing. It is read-only: *Try it out* is
+disabled because API keys are shown once and are not available to the docs page.
+Raw spec links remain available.
 
 Limitations:
 
@@ -1273,7 +1278,7 @@ This is a working vertical slice, not a hardened deployment.
 
 1. mTLS on the distribution stream and per-pod identity.
 2. Path trie, wildcard hosts, partial-segment parameters, and header/query matchers.
-3. Embedded Swagger/Redoc viewer and schema-level OpenAPI diffing.
+3. Schema-level OpenAPI diffing.
 4. Fleet-global quotas (Redis) and circuit breaking.
 5. Per-route timeouts, retries, and real `least_conn`.
 6. Helm chart and a GitOps-friendly `kubectl apply` path (CRDs already support

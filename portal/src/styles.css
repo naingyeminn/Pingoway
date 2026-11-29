@@ -947,3 +947,51 @@ a.link:hover {
 .diff-change {
   color: var(--warn);
 }
+
+.docs-tabs {
+  display: flex;
+  gap: 8px;
+  margin: 14px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.docs-tabs button {
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--muted);
+  padding: 6px 2px;
+}
+
+.docs-tabs button.active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.api-docs {
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 4px 16px 18px;
+  overflow: hidden;
+}
+
+.api-docs .swagger-ui .topbar {
+  display: none;
+}
+
+.api-docs .swagger-ui .info .title,
+.api-docs .swagger-ui .opblock-tag,
+.api-docs .swagger-ui .model-title {
+  color: #1b1f2a;
+}
+
+.api-docs .swagger-ui .scheme-container {
+  background: #f4f6fa;
+  box-shadow: none;
+}
+
+.api-docs .swagger-ui .info {
+  margin: 16px 0;
+}
