@@ -118,6 +118,8 @@ pub struct Settings {
     pub jwks_cache: JwksCacheMode,
     /// Consumer OAuth2 support, when configured.
     pub oauth: Option<OAuthOptions>,
+    /// Dedicated Keycloak service account for user administration.
+    pub keycloak_user_admin: Option<KeycloakAdminOptions>,
     /// Make `/readyz` return 503 while a configured JWKS has no keys.
     pub require_jwks: bool,
     /// Default number of consumers a developer may own when no Keycloak
@@ -161,6 +163,7 @@ impl Settings {
             jwks,
             jwks_cache,
             oauth: oauth_from_env()?,
+            keycloak_user_admin: keycloak_user_admin_from_env()?,
             require_jwks: env_or("PINGOWAY_REQUIRE_JWKS", "false") == "true",
             self_service_consumer_limit: env_parse("PINGOWAY_SELF_SERVICE_CONSUMER_LIMIT", "5")?,
             revision_limit: env_parse("PINGOWAY_REVISION_LIMIT", "5")?,
@@ -402,6 +405,37 @@ fn oauth_from_env() -> anyhow::Result<Option<OAuthOptions>> {
         client_scope,
         token_endpoint,
         admin,
+    }))
+}
+
+fn keycloak_user_admin_from_env() -> anyhow::Result<Option<KeycloakAdminOptions>> {
+    let client_id = non_empty_var("PINGOWAY_KEYCLOAK_USER_ADMIN_CLIENT_ID");
+    let client_secret = non_empty_var("PINGOWAY_KEYCLOAK_USER_ADMIN_CLIENT_SECRET");
+    if client_id.is_none() && client_secret.is_none() {
+        return Ok(None);
+    }
+
+    let url = non_empty_var("PINGOWAY_KEYCLOAK_USER_ADMIN_URL")
+        .or_else(|| non_empty_var("PINGOWAY_KEYCLOAK_URL"))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "user administration requires PINGOWAY_KEYCLOAK_USER_ADMIN_URL or PINGOWAY_KEYCLOAK_URL"
+            )
+        })?;
+    let client_id = client_id.ok_or_else(|| {
+        anyhow::anyhow!("user administration requires PINGOWAY_KEYCLOAK_USER_ADMIN_CLIENT_ID")
+    })?;
+    let client_secret = client_secret.ok_or_else(|| {
+        anyhow::anyhow!("user administration requires PINGOWAY_KEYCLOAK_USER_ADMIN_CLIENT_SECRET")
+    })?;
+
+    Ok(Some(KeycloakAdminOptions {
+        url: url.trim_end_matches('/').to_string(),
+        realm: non_empty_var("PINGOWAY_KEYCLOAK_USER_ADMIN_REALM")
+            .or_else(|| non_empty_var("PINGOWAY_KEYCLOAK_REALM"))
+            .unwrap_or_else(|| "pingoway".to_string()),
+        client_id,
+        client_secret,
     }))
 }
 

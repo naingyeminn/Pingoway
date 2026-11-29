@@ -41,6 +41,32 @@ export interface ConsumerQuota {
   enabled: boolean;
 }
 
+export interface AdminGroup {
+  id: string;
+  name: string;
+  path: string;
+}
+
+export interface AdminUser {
+  id: string;
+  username: string;
+  email: string;
+  firstName?: string;
+  lastName?: string;
+  enabled: boolean;
+  groups: AdminGroup[];
+  primaryGroup?: string | null;
+  consumerLimit?: number | null;
+  consumerLimitEffective: number;
+  consumersUsed: number;
+}
+
+export interface AdminUsersResponse {
+  items: AdminUser[];
+  groups: AdminGroup[];
+  defaultConsumerLimit: number;
+}
+
 export interface CredentialInfo {
   id: string;
   prefix: string;

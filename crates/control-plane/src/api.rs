@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use chrono::Utc;
 use gateway_config::{compile_with_auth, CompiledSnapshot, SpecBundle};
@@ -111,6 +111,9 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
             "/v1/namespaces/{ns}/subscriptions/{subscription}/revoke",
             post(revoke_subscription),
         )
+        .route("/v1/admin/users", get(admin_list_users))
+        .route("/v1/admin/users/{user}", patch(admin_update_user))
+        .route("/v1/admin/groups", get(admin_list_groups))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::auth::require_token,
@@ -1236,6 +1239,9 @@ fn oauth_api_error(err: crate::oauth::OAuthError) -> ApiError {
             "oauth_client_exists",
             format!("Keycloak client `{client_id}` already exists"),
         ),
+        crate::oauth::OAuthError::NotFound(message) => {
+            ApiError::not_found(format!("Keycloak: {message}"))
+        }
         crate::oauth::OAuthError::Keycloak(message) => {
             ApiError::new(StatusCode::BAD_GATEWAY, "keycloak", message)
         }
@@ -2602,6 +2608,198 @@ async fn me_cancel_subscription(
         "subscription cancelled"
     );
     Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------
+// Admin (Keycloak users, groups, quotas)
+// ---------------------------------------------------------------------------
+
+const MANAGED_GROUPS: [&str; 4] = ["pending", "developers", "publishers", "admins"];
+
+#[derive(Debug, Default, Deserialize)]
+struct AdminUsersQuery {
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+fn admin_error(err: crate::oauth::OAuthError) -> ApiError {
+    match err {
+        crate::oauth::OAuthError::NotFound(message) => ApiError::not_found(message),
+        crate::oauth::OAuthError::Exists(message) => {
+            ApiError::new(StatusCode::CONFLICT, "exists", message)
+        }
+        crate::oauth::OAuthError::Keycloak(message) => {
+            ApiError::new(StatusCode::BAD_GATEWAY, "keycloak", message)
+        }
+    }
+}
+
+fn admin_required(state: &AppState) -> Result<&crate::oauth::KeycloakUserAdmin, ApiError> {
+    state.user_admin.as_deref().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "admin_not_configured",
+            "Keycloak user administration is not configured on this control plane",
+        )
+    })
+}
+
+async fn admin_list_users(
+    State(state): State<AppState>,
+    auth: Auth,
+    Query(query): Query<AdminUsersQuery>,
+) -> Result<Json<Value>, ApiError> {
+    auth.require(Role::Admin)?;
+    let admin = admin_required(&state)?;
+
+    let groups = admin.list_groups().await.map_err(admin_error)?;
+    let users = admin
+        .list_users(query.q.as_deref(), query.limit.unwrap_or(100))
+        .await
+        .map_err(admin_error)?;
+
+    let consumers = consumer_api(&state).list(&ListParams::default()).await?;
+    let mut used: BTreeMap<String, usize> = BTreeMap::new();
+    for consumer in consumers.items {
+        *used
+            .entry(consumer.spec.owner_sub.trim().to_string())
+            .or_default() += 1;
+    }
+
+    let items: Vec<Value> = users
+        .iter()
+        .map(|user| {
+            let primary_group = user
+                .groups
+                .iter()
+                .find(|group| MANAGED_GROUPS.contains(&group.name.as_str()))
+                .map(|group| group.name.clone());
+            json!({
+                "id": user.id,
+                "username": user.username,
+                "email": user.email,
+                "firstName": user.first_name,
+                "lastName": user.last_name,
+                "enabled": user.enabled,
+                "groups": user.groups,
+                "primaryGroup": primary_group,
+                "consumerLimit": user.consumer_limit,
+                "consumerLimitEffective": user.consumer_limit.unwrap_or(state.settings.self_service_consumer_limit),
+                "consumersUsed": used.get(&user.id).copied().unwrap_or(0),
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({
+        "items": items,
+        "groups": groups,
+        "defaultConsumerLimit": state.settings.self_service_consumer_limit,
+    })))
+}
+
+async fn admin_list_groups(
+    State(state): State<AppState>,
+    auth: Auth,
+) -> Result<Json<Value>, ApiError> {
+    auth.require(Role::Admin)?;
+    let admin = admin_required(&state)?;
+    Ok(Json(json!({
+        "items": admin.list_groups().await.map_err(admin_error)?,
+    })))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AdminUpdateUserRequest {
+    #[serde(default)]
+    group: Option<String>,
+    #[serde(default)]
+    consumer_limit: Option<u32>,
+    #[serde(default)]
+    clear_consumer_limit: bool,
+    #[serde(default)]
+    enabled: Option<bool>,
+}
+
+async fn admin_update_user(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(user): Path<String>,
+    Json(body): Json<AdminUpdateUserRequest>,
+) -> Result<Json<Value>, ApiError> {
+    auth.require(Role::Admin)?;
+    let admin = admin_required(&state)?;
+
+    if body.group.is_none()
+        && body.consumer_limit.is_none()
+        && !body.clear_consumer_limit
+        && body.enabled.is_none()
+    {
+        return Err(ApiError::bad_request("nothing to update"));
+    }
+    if body.clear_consumer_limit && body.consumer_limit.is_some() {
+        return Err(ApiError::bad_request(
+            "set consumerLimit or clearConsumerLimit, not both",
+        ));
+    }
+
+    let groups = admin.list_groups().await.map_err(admin_error)?;
+    let managed: Vec<_> = groups
+        .iter()
+        .filter(|group| MANAGED_GROUPS.contains(&group.name.as_str()))
+        .cloned()
+        .collect();
+
+    if let Some(name) = body.group.as_deref() {
+        let target = managed
+            .iter()
+            .find(|group| group.name == name)
+            .ok_or_else(|| {
+                ApiError::bad_request(format!(
+                    "group `{name}` is not one of {}",
+                    MANAGED_GROUPS.join(", ")
+                ))
+            })?;
+        admin
+            .set_user_group(&user, target, &managed)
+            .await
+            .map_err(admin_error)?;
+    }
+
+    if body.clear_consumer_limit {
+        admin
+            .set_consumer_limit(&user, None)
+            .await
+            .map_err(admin_error)?;
+    } else if let Some(limit) = body.consumer_limit {
+        admin
+            .set_consumer_limit(&user, Some(limit))
+            .await
+            .map_err(admin_error)?;
+    }
+
+    if let Some(enabled) = body.enabled {
+        admin
+            .set_enabled(&user, enabled)
+            .await
+            .map_err(admin_error)?;
+    }
+
+    tracing::info!(
+        target: "audit",
+        action = "admin.user_update",
+        actor = %auth.0.name,
+        roles = %auth.0.roles_csv(),
+        user = %user,
+        group = ?body.group,
+        consumer_limit = ?body.consumer_limit,
+        clear_consumer_limit = body.clear_consumer_limit,
+        enabled = ?body.enabled,
+        "admin updated user"
+    );
+    Ok(Json(json!({ "updated": true })))
 }
 
 // ---------------------------------------------------------------------------

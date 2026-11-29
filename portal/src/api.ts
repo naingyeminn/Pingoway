@@ -1,4 +1,5 @@
 import type {
+  AdminUsersResponse,
   ApiProductSummary,
   ConsumerDetail,
   ConsumerQuota,
@@ -310,6 +311,26 @@ export const api = {
     return request<{ items: ConsumerSummary[]; quota?: ConsumerQuota | null }>(
       "/v1/me/consumers",
     );
+  },
+
+  adminUsers(search = "") {
+    const query = search ? `?q=${enc(search)}` : "";
+    return request<AdminUsersResponse>(`/v1/admin/users${query}`);
+  },
+
+  adminUpdateUser(
+    id: string,
+    input: {
+      group?: string;
+      consumerLimit?: number;
+      clearConsumerLimit?: boolean;
+      enabled?: boolean;
+    },
+  ) {
+    return request<{ updated: boolean }>(`/v1/admin/users/${enc(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
   },
 
   createMyConsumer(input: {

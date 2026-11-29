@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import AdminApp from "./AdminApp";
 import ConsumerApp from "./ConsumerApp";
 import {
   ApiError,
@@ -529,6 +530,11 @@ function PublisherApp() {
           <a className="link" href="/developer">
             Developer console
           </a>
+          {identity?.roles.includes("admin") && (
+            <a className="link" href="/admin">
+              Admin
+            </a>
+          )}
         </div>
         <div className="meta">
           <span className="pill">namespace: {NAMESPACE}</span>
@@ -2260,6 +2266,9 @@ function describeError(err: unknown): string {
 }
 
 export default function App() {
+  if (window.location.pathname.startsWith("/admin")) {
+    return <AdminApp />;
+  }
   return window.location.pathname.startsWith("/developer") ? (
     <ConsumerApp />
   ) : (

@@ -1,0 +1,401 @@
+import { useEffect, useState } from "react";
+import { ApiError, api, getSession, loginUrl, logout } from "./api";
+import type { AdminGroup, AdminUser, SessionInfo } from "./types";
+
+type Notice = { kind: "idle" | "ok" | "error"; text: string };
+
+const MANAGED_GROUPS = ["pending", "developers", "publishers", "admins"];
+
+export default function AdminApp() {
+  const [authState, setAuthState] = useState<"loading" | "anonymous" | "session" | "disabled">(
+    "loading",
+  );
+  const [session, setSession] = useState<SessionInfo | null>(null);
+  const [users, setUsers] = useState<AdminUser[]>([]);
+  const [groups, setGroups] = useState<AdminGroup[]>([]);
+  const [defaultLimit, setDefaultLimit] = useState(5);
+  const [search, setSearch] = useState("");
+  const [selectedId, setSelectedId] = useState("");
+  const [groupDraft, setGroupDraft] = useState("");
+  const [quotaDraft, setQuotaDraft] = useState("");
+  const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
+  const [busy, setBusy] = useState(false);
+
+  const selected = users.find((user) => user.id === selectedId) ?? null;
+  const isAdmin = session?.roles.includes("admin") ?? false;
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const result = await getSession("publisher");
+        if (result.state === "session") {
+          setSession(result.session);
+          setAuthState("session");
+        } else if (result.state === "disabled") {
+          setAuthState("disabled");
+        } else {
+          setAuthState("anonymous");
+        }
+      } catch (err) {
+        setNotice({ kind: "error", text: describeError(err) });
+        setAuthState("anonymous");
+      }
+    })();
+  }, []);
+
+  async function refresh(query = search) {
+    if (!isAdmin) return;
+    try {
+      const result = await api.adminUsers(query);
+      setUsers(result.items);
+      setGroups(result.groups);
+      setDefaultLimit(result.defaultConsumerLimit);
+      setSelectedId((current) => current || result.items[0]?.id || "");
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    }
+  }
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    const timer = window.setTimeout(() => {
+      void refresh(search);
+    }, 250);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAdmin, search]);
+
+  useEffect(() => {
+    if (!selected) {
+      setGroupDraft("");
+      setQuotaDraft("");
+      return;
+    }
+    setGroupDraft(selected.primaryGroup ?? "");
+    setQuotaDraft(
+      selected.consumerLimit === null || selected.consumerLimit === undefined
+        ? ""
+        : String(selected.consumerLimit),
+    );
+  }, [selected]);
+
+  async function update(
+    input: {
+      group?: string;
+      consumerLimit?: number;
+      clearConsumerLimit?: boolean;
+      enabled?: boolean;
+    },
+    message: string,
+  ) {
+    if (!selected) return;
+    setBusy(true);
+    try {
+      await api.adminUpdateUser(selected.id, input);
+      setNotice({ kind: "ok", text: message });
+      await refresh(search);
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveGroup() {
+    if (!groupDraft) {
+      setNotice({ kind: "error", text: "Choose a group." });
+      return;
+    }
+    await update(
+      { group: groupDraft },
+      `Moved ${selected?.username} to /${groupDraft}. They must click Refresh permissions or sign in again for the role to take effect.`,
+    );
+  }
+
+  async function saveQuota(clear = false) {
+    if (!clear && quotaDraft.trim() === "") {
+      setNotice({ kind: "error", text: "Enter a limit, or use default." });
+      return;
+    }
+    const limit = Number(quotaDraft);
+    if (!clear && (!Number.isInteger(limit) || limit < 0)) {
+      setNotice({ kind: "error", text: "Limit must be a whole number, 0 or greater." });
+      return;
+    }
+    await update(
+      clear ? { clearConsumerLimit: true } : { consumerLimit: limit },
+      clear
+        ? "Consumer limit reset to the default."
+        : `Consumer limit set to ${limit === 0 ? "disabled" : limit}.`,
+    );
+  }
+
+  async function toggleEnabled() {
+    if (!selected) return;
+    await update(
+      { enabled: !selected.enabled },
+      selected.enabled
+        ? `${selected.username} disabled.`
+        : `${selected.username} enabled.`,
+    );
+  }
+
+  async function signOut() {
+    try {
+      const { logoutUrl } = await logout("publisher");
+      if (logoutUrl) {
+        window.location.assign(logoutUrl);
+        return;
+      }
+    } catch {
+      // Local reload below.
+    }
+    window.location.reload();
+  }
+
+  if (authState === "loading") {
+    return <div className="login-screen muted">Loading…</div>;
+  }
+
+  if (authState === "disabled") {
+    return (
+      <div className="login-screen">
+        <div className="login-card">
+          <div className="brand">
+            Pingoway <span>admin</span>
+          </div>
+          <p className="muted">
+            The admin console needs browser login to be configured on the
+            control plane.
+          </p>
+          <a className="link" href="/">
+            Publisher console
+          </a>
+        </div>
+      </div>
+    );
+  }
+
+  if (!session) {
+    return (
+      <div className="login-screen">
+        <div className="login-card">
+          <div className="brand">
+            Pingoway <span>admin</span>
+          </div>
+          <p className="muted">
+            Sign in as an administrator to manage users, groups, and consumer
+            limits.
+          </p>
+          <a className="button primary" href={loginUrl("publisher", "/admin")}>
+            Sign in with Keycloak
+          </a>
+          <a className="link" href="/">
+            Publisher console
+          </a>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isAdmin) {
+    return (
+      <div className="login-screen">
+        <div className="login-card">
+          <div className="brand">
+            Pingoway <span>admin</span>
+          </div>
+          <p className="muted">
+            {session.name} does not have the <code>admin</code> role.
+          </p>
+          <a className="button primary" href="/">
+            Publisher console
+          </a>
+          <button className="link" onClick={signOut}>
+            Sign out
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand-group">
+          <div className="brand">
+            Pingoway <span>admin</span>
+          </div>
+          <a className="link" href="/">
+            Publisher console
+          </a>
+          <a className="link" href="/developer">
+            Developer console
+          </a>
+        </div>
+        <div className="meta">
+          <span className="pill">
+            {session.name} · {session.roles.join(", ")}
+          </span>
+          <button className="link" onClick={signOut}>
+            Sign out
+          </button>
+        </div>
+      </header>
+
+      <main className="developer-layout">
+        <aside className="sidebar">
+          <h2>
+            Users
+            <span className="quota-pill">{users.length}</span>
+          </h2>
+          <input
+            value={search}
+            placeholder="search username or email"
+            onChange={(event) => setSearch(event.target.value)}
+          />
+          <ul className="gateway-list admin-user-list">
+            {users.map((user) => (
+              <li
+                key={user.id}
+                className={user.id === selectedId ? "active" : ""}
+                onClick={() => setSelectedId(user.id)}
+              >
+                <span className="name">{user.username}</span>
+                <span
+                  className={`phase ${
+                    user.enabled
+                      ? user.primaryGroup === "pending"
+                        ? "phase-pending"
+                        : "phase-ready"
+                      : "phase-invalid"
+                  }`}
+                >
+                  {user.enabled ? user.primaryGroup || "no group" : "disabled"}
+                </span>
+                <span className="hash">{user.email || user.id}</span>
+              </li>
+            ))}
+          </ul>
+          {users.length === 0 && <p className="muted small">No matching users.</p>}
+        </aside>
+
+        <section className="developer-detail">
+          <div className="developer-content">
+            {notice.text && (
+              <div className={`notice ${notice.kind}`}>{notice.text}</div>
+            )}
+            {!selected ? (
+              <p className="muted">Select a user.</p>
+            ) : (
+              <>
+                <h3>
+                  {selected.firstName || selected.lastName
+                    ? `${selected.firstName} ${selected.lastName}`.trim()
+                    : selected.username}
+                </h3>
+                <p className="muted small">
+                  {selected.email || "no email"} · <code>{selected.username}</code> · sub{" "}
+                  <code>{selected.id}</code>
+                </p>
+                <p className="muted small">
+                  Groups:{" "}
+                  {selected.groups.length === 0
+                    ? "none"
+                    : selected.groups.map((group) => group.name).join(", ")}
+                </p>
+
+                <div className="card">
+                  <h3>Role group</h3>
+                  <p className="muted small">
+                    Users can be in one managed group from this console. Moving
+                    them removes them from the other managed groups.
+                  </p>
+                  <div className="actions">
+                    <select
+                      value={groupDraft}
+                      onChange={(event) => setGroupDraft(event.target.value)}
+                    >
+                      <option value="">unassigned</option>
+                      {groups
+                        .filter((group) =>
+                          MANAGED_GROUPS.includes(group.name),
+                        )
+                        .map((group) => (
+                          <option key={group.id} value={group.name}>
+                            {group.path}
+                          </option>
+                        ))}
+                    </select>
+                    <button onClick={saveGroup} disabled={busy || !groupDraft}>
+                      Save group
+                    </button>
+                  </div>
+                  <p className="muted small">
+                    Role changes require the user to click Refresh permissions or
+                    sign in again.
+                  </p>
+                </div>
+
+                <div className="card">
+                  <h3>Consumer limit</h3>
+                  <p className="muted small">
+                    {selected.consumersUsed} owned ·{" "}
+                    {selected.consumerLimitEffective === 0
+                      ? "self-service disabled"
+                      : `limit ${selected.consumerLimitEffective}`}
+                    {selected.consumerLimit !== null &&
+                    selected.consumerLimit !== undefined ? (
+                      <> · custom override</>
+                    ) : (
+                      <> · using default {defaultLimit}</>
+                    )}
+                  </p>
+                  <div className="actions">
+                    <input
+                      type="number"
+                      min={0}
+                      value={quotaDraft}
+                      placeholder={`default ${defaultLimit}`}
+                      onChange={(event) => setQuotaDraft(event.target.value)}
+                    />
+                    <button onClick={() => saveQuota(false)} disabled={busy}>
+                      Save limit
+                    </button>
+                    <button className="link" onClick={() => saveQuota(true)} disabled={busy}>
+                      Use default
+                    </button>
+                  </div>
+                  <p className="muted small">0 disables self-service creation.</p>
+                </div>
+
+                <div className="card">
+                  <h3>Account state</h3>
+                  <p className="muted small">
+                    Disabling an account blocks future logins but does not delete
+                    owned consumers or credentials.
+                  </p>
+                  <button
+                    className={selected.enabled ? "danger" : ""}
+                    onClick={toggleEnabled}
+                    disabled={busy}
+                  >
+                    {selected.enabled ? "Disable account" : "Enable account"}
+                  </button>
+                </div>
+
+              </>
+            )}
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+}
+
+function describeError(err: unknown): string {
+  if (err instanceof ApiError) {
+    return `${err.status} ${err.code ?? ""}: ${err.message}`.trim();
+  }
+  return err instanceof Error ? err.message : String(err);
+}

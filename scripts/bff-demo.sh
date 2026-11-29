@@ -13,6 +13,7 @@ NS="${NS:-pingoway}"
 REALM="${REALM:-pingoway}"
 CLIENT="${CLIENT:-pingoway-publishers}"
 ADMIN_CLIENT="${ADMIN_CLIENT:-pingoway-control-plane}"
+USER_ADMIN_CLIENT="${USER_ADMIN_CLIENT:-pingoway-user-admin}"
 OAUTH_AUDIENCE="${OAUTH_AUDIENCE:-pingoway-api}"
 OAUTH_CLIENT_SCOPE="${OAUTH_CLIENT_SCOPE:-$OAUTH_AUDIENCE}"
 CONSUMER_CLIENT="${CONSUMER_CLIENT:-pingoway-consumers}"
@@ -169,6 +170,36 @@ if [ -n "$admin_scope_id" ]; then
   kc update "clients/${admin_id}/default-client-scopes/${admin_scope_id}" -r "$REALM" >/dev/null 2>&1 || true
 fi
 
+echo "==> user admin client ${USER_ADMIN_CLIENT}"
+user_admin_secret="$(openssl rand -hex 32)"
+user_admin_id="$(kc get clients -r "$REALM" -q clientId="$USER_ADMIN_CLIENT" --fields id --format csv --noquotes | tail -1 | tr -d '\r')"
+if [ -z "$user_admin_id" ]; then
+  kc create clients -r "$REALM" \
+    -s clientId="$USER_ADMIN_CLIENT" \
+    -s enabled=true \
+    -s publicClient=false \
+    -s serviceAccountsEnabled=true \
+    -s standardFlowEnabled=false \
+    -s directAccessGrantsEnabled=false \
+    -s "secret=${user_admin_secret}" >/dev/null
+else
+  kc update "clients/${user_admin_id}" -r "$REALM" \
+    -s enabled=true \
+    -s publicClient=false \
+    -s serviceAccountsEnabled=true \
+    -s standardFlowEnabled=false \
+    -s directAccessGrantsEnabled=false \
+    -s "secret=${user_admin_secret}" >/dev/null
+fi
+user_admin_id="$(kc get clients -r "$REALM" -q clientId="$USER_ADMIN_CLIENT" --fields id --format csv --noquotes | tail -1 | tr -d '\r')"
+user_admin_user="service-account-${USER_ADMIN_CLIENT}"
+for role in manage-users view-users query-users view-realm query-groups; do
+  kc add-roles -r "$REALM" --uusername "$user_admin_user" --cclientid realm-management --rolename "$role" >/dev/null 2>&1 || true
+done
+if [ -n "$admin_scope_id" ]; then
+  kc update "clients/${user_admin_id}/default-client-scopes/${admin_scope_id}" -r "$REALM" >/dev/null 2>&1 || true
+fi
+
 echo "==> audience client scope ${OAUTH_CLIENT_SCOPE}"
 scope_id="$(kc get client-scopes -r "$REALM" --fields id,name --format csv --noquotes 2>/dev/null \
   | awk -F, -v name="$OAUTH_CLIENT_SCOPE" '$2 == name {print $1}' | tr -d '\r' | head -1)"
@@ -289,6 +320,9 @@ kubectl -n "$NS" create secret generic control-plane-bff \
 kubectl -n "$NS" create secret generic control-plane-oauth \
   --from-literal=client-secret="$admin_secret" \
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+kubectl -n "$NS" create secret generic control-plane-user-admin \
+  --from-literal=client-secret="$user_admin_secret" \
+  --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 consumer_session_key="$(openssl rand -hex 64)"
 kubectl -n "$NS" create secret generic control-plane-consumer-bff \
   --from-literal=client-secret="$consumer_secret" \
@@ -313,6 +347,10 @@ kubectl -n "$NS" patch deployment control-plane --type=strategic -p "$(cat <<JSO
   {"name":"PINGOWAY_KEYCLOAK_REALM","value":"${REALM}"},
   {"name":"PINGOWAY_KEYCLOAK_CLIENT_ID","value":"${ADMIN_CLIENT}"},
   {"name":"PINGOWAY_KEYCLOAK_CLIENT_SECRET","valueFrom":{"secretKeyRef":{"name":"control-plane-oauth","key":"client-secret"}}},
+  {"name":"PINGOWAY_KEYCLOAK_USER_ADMIN_URL","value":"${KEYCLOAK_INTERNAL}"},
+  {"name":"PINGOWAY_KEYCLOAK_USER_ADMIN_REALM","value":"${REALM}"},
+  {"name":"PINGOWAY_KEYCLOAK_USER_ADMIN_CLIENT_ID","value":"${USER_ADMIN_CLIENT}"},
+  {"name":"PINGOWAY_KEYCLOAK_USER_ADMIN_CLIENT_SECRET","valueFrom":{"secretKeyRef":{"name":"control-plane-user-admin","key":"client-secret"}}},
   {"name":"PINGOWAY_OAUTH_ISSUER","value":"${KEYCLOAK_PUBLIC}/realms/${REALM}"},
   {"name":"PINGOWAY_OAUTH_JWKS","value":"${KEYCLOAK_INTERNAL}/realms/${REALM}/protocol/openid-connect/certs"},
   {"name":"PINGOWAY_OAUTH_AUDIENCE","value":"${OAUTH_AUDIENCE}"},
@@ -369,7 +407,8 @@ Browser login configured.
   Open: ${PORTAL_URL}
   Publisher: alice / alice
   Developer: ${PORTAL_URL}/developer · ${CONSUMER_USER} / ${CONSUMER_PASSWORD}
-  Admin:     ${KEYCLOAK_PUBLIC}/admin/pingoway/console · ${ADMIN_USER_NAME} / ${ADMIN_USER_PASSWORD}
+  Admin:     ${PORTAL_URL}/admin · ${ADMIN_USER_NAME} / ${ADMIN_USER_PASSWORD}
+  Keycloak:  ${KEYCLOAK_PUBLIC}/admin/pingoway/console · ${ADMIN_USER_NAME} / ${ADMIN_USER_PASSWORD}
 
 New users can self-register from the Keycloak login page and land in the
 "/${CONSUMER_GROUP}" group. Admins can move users between /developers,
@@ -377,7 +416,7 @@ New users can self-register from the Keycloak login page and land in the
 clicks "Refresh permissions" or signs out and back in.
 
 Developers can create up to 5 consumers by default. Override a user's limit in
-Keycloak with the admin-managed attribute `pingowayConsumerLimit` (0 disables
+Keycloak with the admin-managed attribute pingowayConsumerLimit (0 disables
 self-service creation).
 
 Assign a consumer to the developer by setting its owner subject to:

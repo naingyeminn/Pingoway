@@ -503,6 +503,11 @@ export default function ConsumerApp() {
           <a className="link" href="/">
             Publisher console
           </a>
+          {identity.roles.includes("admin") && (
+            <a className="link" href="/admin">
+              Admin
+            </a>
+          )}
         </div>
         <div className="meta">
           <span className="pill">

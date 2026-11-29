@@ -1,11 +1,13 @@
 //! Keycloak Admin API access for consumer OAuth2 clients.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use rand::distributions::Alphanumeric;
 use rand::Rng;
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::config::{KeycloakAdminOptions, OAuthOptions};
@@ -14,6 +16,8 @@ use crate::config::{KeycloakAdminOptions, OAuthOptions};
 pub enum OAuthError {
     #[error("OAuth2 client `{0}` already exists")]
     Exists(String),
+    #[error("not found: {0}")]
+    NotFound(String),
     #[error("Keycloak: {0}")]
     Keycloak(String),
 }
@@ -427,6 +431,399 @@ fn parse_user(user: &Value) -> KeycloakUser {
     }
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminGroup {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminUser {
+    pub id: String,
+    pub username: String,
+    pub email: String,
+    pub first_name: String,
+    pub last_name: String,
+    pub enabled: bool,
+    pub groups: Vec<AdminGroup>,
+    pub consumer_limit: Option<u32>,
+}
+
+/// Keycloak Admin API access scoped to user administration.
+///
+/// This is deliberately a separate service account from the OAuth-client
+/// provisioner: managing users and managing clients should not share a token.
+pub struct KeycloakUserAdmin {
+    opts: KeycloakAdminOptions,
+    http: reqwest::Client,
+    token: Mutex<Option<CachedToken>>,
+}
+
+impl KeycloakUserAdmin {
+    pub fn new(opts: KeycloakAdminOptions) -> anyhow::Result<Self> {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .context("building Keycloak user admin client")?;
+        Ok(Self {
+            opts,
+            http,
+            token: Mutex::new(None),
+        })
+    }
+
+    async fn access_token(&self) -> Result<String, OAuthError> {
+        if let Some(cached) = self
+            .token
+            .lock()
+            .expect("keycloak token mutex poisoned")
+            .as_ref()
+        {
+            if Instant::now() + Duration::from_secs(30) < cached.expires {
+                return Ok(cached.value.clone());
+            }
+        }
+
+        let url = format!(
+            "{}/realms/{}/protocol/openid-connect/token",
+            self.opts.url, self.opts.realm
+        );
+        let response = self
+            .http
+            .post(&url)
+            .form(&[
+                ("grant_type", "client_credentials"),
+                ("client_id", self.opts.client_id.as_str()),
+                ("client_secret", self.opts.client_secret.as_str()),
+            ])
+            .send()
+            .await
+            .map_err(|err| OAuthError::Keycloak(format!("token request failed: {err:#}")))?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(OAuthError::Keycloak(format!(
+                "token request returned {status}: {body}"
+            )));
+        }
+
+        let payload: Value = response
+            .json()
+            .await
+            .map_err(|err| OAuthError::Keycloak(format!("invalid token response: {err}")))?;
+        let token = payload
+            .get("access_token")
+            .and_then(Value::as_str)
+            .ok_or_else(|| OAuthError::Keycloak("token response has no access_token".into()))?
+            .to_string();
+        let expires_in = payload
+            .get("expires_in")
+            .and_then(Value::as_u64)
+            .unwrap_or(60);
+
+        *self.token.lock().expect("keycloak token mutex poisoned") = Some(CachedToken {
+            value: token.clone(),
+            expires: Instant::now() + Duration::from_secs(expires_in),
+        });
+        Ok(token)
+    }
+
+    fn admin_url(&self, path: &str) -> String {
+        format!("{}/admin/realms/{}{}", self.opts.url, self.opts.realm, path)
+    }
+
+    async fn get_json(&self, path: &str) -> Result<Value, OAuthError> {
+        let token = self.access_token().await?;
+        let response = self
+            .http
+            .get(self.admin_url(path))
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|err| OAuthError::Keycloak(format!("GET {path} failed: {err:#}")))?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Err(OAuthError::NotFound(path.to_string()));
+        }
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(OAuthError::Keycloak(format!(
+                "GET {path} returned {status}: {body}"
+            )));
+        }
+        response
+            .json()
+            .await
+            .map_err(|err| OAuthError::Keycloak(format!("invalid JSON from {path}: {err}")))
+    }
+
+    async fn put(&self, path: &str, body: Value) -> Result<(), OAuthError> {
+        let token = self.access_token().await?;
+        let response = self
+            .http
+            .put(self.admin_url(path))
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|err| OAuthError::Keycloak(format!("PUT {path} failed: {err:#}")))?;
+        check_response(response, path, "PUT").await
+    }
+
+    async fn put_empty(&self, path: &str) -> Result<(), OAuthError> {
+        let token = self.access_token().await?;
+        let response = self
+            .http
+            .put(self.admin_url(path))
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|err| OAuthError::Keycloak(format!("PUT {path} failed: {err:#}")))?;
+        check_response(response, path, "PUT").await
+    }
+
+    async fn delete(&self, path: &str) -> Result<(), OAuthError> {
+        let token = self.access_token().await?;
+        let response = self
+            .http
+            .delete(self.admin_url(path))
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|err| OAuthError::Keycloak(format!("DELETE {path} failed: {err:#}")))?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(OAuthError::Keycloak(format!(
+                "DELETE {path} returned {status}: {body}"
+            )));
+        }
+        Ok(())
+    }
+
+    pub async fn list_groups(&self) -> Result<Vec<AdminGroup>, OAuthError> {
+        let payload = self.get_json("/groups?max=100").await?;
+        let mut groups = Vec::new();
+        flatten_groups(
+            payload.as_array().map(Vec::as_slice).unwrap_or(&[]),
+            &mut groups,
+        );
+        groups.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(groups)
+    }
+
+    pub async fn list_users(
+        &self,
+        search: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<AdminUser>, OAuthError> {
+        let groups = self.list_groups().await?;
+        let mut memberships: HashMap<String, Vec<AdminGroup>> = HashMap::new();
+        for group in &groups {
+            let url = format!("/groups/{}/members?max=1000", urlencoding(&group.id));
+            let payload = self.get_json(&url).await?;
+            for member in payload.as_array().into_iter().flatten() {
+                if let Some(id) = member.get("id").and_then(Value::as_str) {
+                    memberships
+                        .entry(id.to_string())
+                        .or_default()
+                        .push(group.clone());
+                }
+            }
+        }
+
+        let mut path = format!("/users?max={}", limit.clamp(1, 200));
+        if let Some(query) = search.filter(|query| !query.trim().is_empty()) {
+            path.push_str("&search=");
+            path.push_str(&urlencoding(query.trim()));
+        }
+        let payload = self.get_json(&path).await?;
+
+        let mut users = payload
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|user| {
+                let id = user.get("id").and_then(Value::as_str)?.to_string();
+                let consumer_limit = user
+                    .get("attributes")
+                    .and_then(Value::as_object)
+                    .and_then(|attributes| attributes.get("pingowayConsumerLimit"))
+                    .and_then(|value| {
+                        value
+                            .as_str()
+                            .or_else(|| value.as_array()?.first()?.as_str())
+                    })
+                    .and_then(|value| value.trim().parse::<u32>().ok());
+
+                Some(AdminUser {
+                    groups: memberships.get(&id).cloned().unwrap_or_default(),
+                    id,
+                    username: user
+                        .get("username")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    email: user
+                        .get("email")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    first_name: user
+                        .get("firstName")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    last_name: user
+                        .get("lastName")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    enabled: user
+                        .get("enabled")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    consumer_limit,
+                })
+            })
+            .collect::<Vec<_>>();
+        users.sort_by(|a, b| a.username.cmp(&b.username));
+        users.retain(|user| !user.username.starts_with("service-account-"));
+        Ok(users)
+    }
+
+    /// Put the user in `target` and remove them from the other managed groups.
+    /// Unrelated groups are left alone.
+    pub async fn set_user_group(
+        &self,
+        user_id: &str,
+        target: &AdminGroup,
+        managed: &[AdminGroup],
+    ) -> Result<(), OAuthError> {
+        let current_payload = self
+            .get_json(&format!("/users/{}/groups", urlencoding(user_id)))
+            .await?;
+        let current: Vec<String> = current_payload
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|group| group.get("id").and_then(Value::as_str).map(str::to_string))
+            .collect();
+
+        for group in managed {
+            if group.id != target.id && current.iter().any(|id| id == &group.id) {
+                self.delete(&format!(
+                    "/users/{}/groups/{}",
+                    urlencoding(user_id),
+                    urlencoding(&group.id)
+                ))
+                .await?;
+            }
+        }
+        if !current.iter().any(|id| id == &target.id) {
+            self.put_empty(&format!(
+                "/users/{}/groups/{}",
+                urlencoding(user_id),
+                urlencoding(&target.id)
+            ))
+            .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn set_consumer_limit(
+        &self,
+        user_id: &str,
+        limit: Option<u32>,
+    ) -> Result<(), OAuthError> {
+        let path = format!("/users/{}", urlencoding(user_id));
+        let mut user = self.get_json(&path).await?;
+        let object = user
+            .as_object_mut()
+            .ok_or_else(|| OAuthError::Keycloak("invalid user payload".into()))?;
+        let attributes = object.entry("attributes").or_insert_with(|| json!({}));
+        if !attributes.is_object() {
+            *attributes = json!({});
+        }
+        let attributes = attributes
+            .as_object_mut()
+            .expect("attributes was just normalized to an object");
+        match limit {
+            Some(limit) => {
+                attributes.insert(
+                    "pingowayConsumerLimit".to_string(),
+                    json!([limit.to_string()]),
+                );
+            }
+            None => {
+                attributes.remove("pingowayConsumerLimit");
+            }
+        }
+        self.put(&path, user).await
+    }
+
+    pub async fn set_enabled(&self, user_id: &str, enabled: bool) -> Result<(), OAuthError> {
+        let path = format!("/users/{}", urlencoding(user_id));
+        let mut user = self.get_json(&path).await?;
+        let object = user
+            .as_object_mut()
+            .ok_or_else(|| OAuthError::Keycloak("invalid user payload".into()))?;
+        object.insert("enabled".to_string(), json!(enabled));
+        self.put(&path, user).await
+    }
+}
+
+async fn check_response(
+    response: reqwest::Response,
+    path: &str,
+    method: &str,
+) -> Result<(), OAuthError> {
+    let status = response.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Err(OAuthError::NotFound(path.to_string()));
+    }
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        return Err(OAuthError::Keycloak(format!(
+            "{method} {path} returned {status}: {body}"
+        )));
+    }
+    Ok(())
+}
+
+fn flatten_groups(groups: &[Value], out: &mut Vec<AdminGroup>) {
+    for group in groups {
+        let Some(id) = group.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let name = group
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let path = group
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("/{name}"));
+        out.push(AdminGroup {
+            id: id.to_string(),
+            name,
+            path,
+        });
+        if let Some(children) = group.get("subGroups").and_then(Value::as_array) {
+            flatten_groups(children, out);
+        }
+    }
+}
+
 fn random_secret(length: usize) -> String {
     rand::thread_rng()
         .sample_iter(&Alphanumeric)
@@ -442,6 +839,24 @@ fn urlencoding(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flattens_nested_groups() {
+        let payload = json!([
+            {
+                "id": "1",
+                "name": "developers",
+                "path": "/developers",
+                "subGroups": [
+                    { "id": "2", "name": "backend", "path": "/developers/backend" }
+                ]
+            }
+        ]);
+        let mut groups = Vec::new();
+        flatten_groups(payload.as_array().unwrap(), &mut groups);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[1].path, "/developers/backend");
+    }
 
     #[test]
     fn parses_user_quota_and_email() {

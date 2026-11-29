@@ -359,6 +359,9 @@ token is configured.
 | GET | `/v1/me/catalog/{product}` | direct-link detail for any published product |
 | GET/POST | `/v1/me/subscriptions` | own subscriptions / request access |
 | DELETE | `/v1/me/subscriptions/{name}` | cancel a pending or approved subscription |
+| GET | `/v1/admin/users` | list Keycloak users, groups, quotas, and ownership |
+| GET | `/v1/admin/groups` | managed Keycloak groups |
+| PATCH | `/v1/admin/users/{id}` | assign group, set/clear consumer limit, enable/disable |
 
 Validation failures return `422` with every problem at once:
 
@@ -921,6 +924,46 @@ approval screen and in the header.
 
 Production should enable SMTP + email verification, require OTP for `/admins`,
 and keep registration invitation-only if the portal is not public.
+
+#### Pingoway admin console
+
+Administrators can manage users without opening the Keycloak console:
+
+```text
+https://portal.pingoway.test/admin
+carol / carol
+```
+
+The page lists Keycloak users with their managed group, enabled state, owned
+consumers, and effective consumer limit. It can:
+
+- move a user between `/pending`, `/developers`, `/publishers`, and `/admins`
+- set a per-user `pingowayConsumerLimit`, or clear it to use the default
+- disable or enable an account
+- search by username or email
+
+Role changes still require the user to click **Refresh permissions** or sign in
+again. Consumer-limit changes apply immediately because the control plane reads
+the Keycloak attribute at creation time.
+
+The admin page uses a dedicated Keycloak service account, separate from the
+OAuth-client provisioner:
+
+| Variable | Purpose |
+| --- | --- |
+| `PINGOWAY_KEYCLOAK_USER_ADMIN_URL` | Keycloak base URL; falls back to `PINGOWAY_KEYCLOAK_URL` |
+| `PINGOWAY_KEYCLOAK_USER_ADMIN_REALM` | realm; falls back to `PINGOWAY_KEYCLOAK_REALM` |
+| `PINGOWAY_KEYCLOAK_USER_ADMIN_CLIENT_ID` | `pingoway-user-admin` |
+| `PINGOWAY_KEYCLOAK_USER_ADMIN_CLIENT_SECRET` | service-account secret |
+
+`scripts/bff-demo.sh` creates that client and grants only `manage-users`,
+`view-users`, `query-users`, `view-realm`, and `query-groups`. If the variables
+are missing, `/v1/admin` returns `503 admin_not_configured`; the rest of the
+control plane keeps working.
+
+The admin console uses the publisher BFF session. Static bearer tokens with the
+`admin` role can call the `/v1/admin` API, but the browser page itself requires
+browser login.
 
 ### Browser login (BFF)
 

@@ -16,7 +16,7 @@ use gateway_jwks::{JwksCache, JwksOptions, JwksStore};
 
 use crate::config::{JwksCacheMode, Settings};
 use crate::jwks::ConfigMapStore;
-use crate::oauth::KeycloakAdmin;
+use crate::oauth::{KeycloakAdmin, KeycloakUserAdmin};
 
 /// In-memory view of the last snapshot published per gateway.
 ///
@@ -74,6 +74,8 @@ pub struct AppState {
     pub consumer_bff: Option<Arc<Bff>>,
     /// Keycloak Admin API access for consumer OAuth2 clients.
     pub keycloak: Option<Arc<KeycloakAdmin>>,
+    /// Dedicated Keycloak Admin API access for user administration.
+    pub user_admin: Option<Arc<KeycloakUserAdmin>>,
     pub registry: Arc<SnapshotRegistry>,
     /// In-memory read model for catalog products and subscriptions.
     pub catalog: Arc<CatalogStore>,
@@ -166,6 +168,10 @@ impl AppState {
             Some(options) => KeycloakAdmin::new(options.clone())?.map(Arc::new),
             None => None,
         };
+        let user_admin = match settings.keycloak_user_admin.as_ref() {
+            Some(options) => Some(Arc::new(KeycloakUserAdmin::new(options.clone())?)),
+            None => None,
+        };
 
         Ok(Self {
             kube,
@@ -174,6 +180,7 @@ impl AppState {
             bff,
             consumer_bff,
             keycloak,
+            user_admin,
             registry: Arc::new(SnapshotRegistry::default()),
             catalog: Arc::new(CatalogStore::default()),
             notify: Arc::new(Notify::new()),
