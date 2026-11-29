@@ -1,0 +1,271 @@
+//! Minimal OpenAPI 3.x import.
+//!
+//! The gateway routes on host + path prefix + method, so path templates such as
+//! `/pets/{id}` are collapsed to their static prefix. The full operations are
+//! kept as product metadata for the developer portal.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::Value;
+
+use crate::crd::ApiOperation;
+
+pub const MAX_SPEC_BYTES: usize = 512 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteGroup {
+    pub prefix: String,
+    pub methods: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedSpec {
+    pub title: String,
+    pub version: String,
+    pub description: String,
+    pub docs_url: String,
+    pub host: Option<String>,
+    pub operations: Vec<ApiOperation>,
+    pub groups: Vec<RouteGroup>,
+    pub warnings: Vec<String>,
+}
+
+pub fn parse_spec(raw: &str) -> Result<ParsedSpec, String> {
+    if raw.trim().is_empty() {
+        return Err("spec is empty".to_string());
+    }
+    if raw.len() > MAX_SPEC_BYTES {
+        return Err(format!(
+            "spec is larger than the {MAX_SPEC_BYTES} byte limit"
+        ));
+    }
+
+    let value: Value = serde_json::from_str(raw)
+        .or_else(|_| serde_yaml::from_str(raw))
+        .map_err(|err| format!("could not parse JSON or YAML: {err}"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "OpenAPI document must be an object".to_string())?;
+
+    let version_field = object
+        .get("openapi")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "missing `openapi` version field".to_string())?;
+    if !version_field.starts_with("3.") {
+        return Err(format!(
+            "only OpenAPI 3.x is supported, got `{version_field}`"
+        ));
+    }
+
+    let info = object.get("info").and_then(Value::as_object);
+    let title = info
+        .and_then(|info| info.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or("Untitled API")
+        .to_string();
+    let version = info
+        .and_then(|info| info.get("version"))
+        .and_then(Value::as_str)
+        .unwrap_or("v1")
+        .to_string();
+    let description = info
+        .and_then(|info| info.get("description"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let docs_url = object
+        .get("externalDocs")
+        .and_then(Value::as_object)
+        .and_then(|docs| docs.get("url"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    let server = object
+        .get("servers")
+        .and_then(Value::as_array)
+        .and_then(|servers| servers.first())
+        .and_then(|server| server.get("url"))
+        .and_then(Value::as_str)
+        .and_then(server_from_url);
+    let host = server.as_ref().map(|(host, _)| host.clone());
+    let base_path = server.map(|(_, base)| base).unwrap_or_default();
+
+    let paths = object
+        .get("paths")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "missing `paths` object".to_string())?;
+
+    let mut operations = Vec::new();
+    let mut groups: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut warnings = BTreeSet::new();
+
+    for (path, item) in paths {
+        if !path.starts_with('/') {
+            warnings.insert(format!("ignored non-absolute path `{path}`"));
+            continue;
+        }
+        let Some(item) = item.as_object() else {
+            continue;
+        };
+        if item.contains_key("$ref") {
+            warnings.insert(format!(
+                "ignored `{path}`: path-level $ref is not supported"
+            ));
+            continue;
+        }
+        let path = join_base(&base_path, path);
+
+        let prefix = static_prefix(&path);
+        if path.contains('{') {
+            warnings.insert(format!(
+                "`{path}` uses path parameters; routed by prefix `{prefix}`"
+            ));
+        }
+
+        for method in [
+            "get", "put", "post", "delete", "options", "head", "patch", "trace",
+        ] {
+            let Some(operation) = item.get(method).and_then(Value::as_object) else {
+                continue;
+            };
+            let method = method.to_ascii_uppercase();
+            operations.push(ApiOperation {
+                method: method.clone(),
+                path: path.clone(),
+                operation_id: operation
+                    .get("operationId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                summary: operation
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                tags: operation
+                    .get("tags")
+                    .and_then(Value::as_array)
+                    .map(|tags| {
+                        tags.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            });
+            groups.entry(prefix.clone()).or_default().insert(method);
+        }
+    }
+
+    if operations.is_empty() {
+        return Err("spec contains no supported operations".to_string());
+    }
+
+    operations.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.method.cmp(&b.method)));
+    let groups = groups
+        .into_iter()
+        .map(|(prefix, methods)| RouteGroup {
+            prefix,
+            methods: methods.into_iter().collect(),
+        })
+        .collect();
+
+    Ok(ParsedSpec {
+        title,
+        version,
+        description,
+        docs_url,
+        host,
+        operations,
+        groups,
+        warnings: warnings.into_iter().collect(),
+    })
+}
+
+fn static_prefix(path: &str) -> String {
+    let head = path.split('{').next().unwrap_or(path);
+    let trimmed = head.trim_end_matches('/');
+    if trimmed.is_empty() {
+        "/".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn server_from_url(value: &str) -> Option<(String, String)> {
+    let parsed = url::Url::parse(value).ok()?;
+    let host = parsed.host_str()?.to_string();
+    let base = parsed.path().trim_end_matches('/').to_string();
+    Some((host, base))
+}
+
+fn join_base(base: &str, path: &str) -> String {
+    let base = base.trim_end_matches('/');
+    if base.is_empty() {
+        path.to_string()
+    } else {
+        format!("{base}{path}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SPEC: &str = r#"
+openapi: 3.0.3
+info:
+  title: Weather API
+  version: "1.2"
+  description: Conditions and forecasts
+externalDocs:
+  url: https://docs.example.com/weather
+servers:
+  - url: https://api.example.com/v1
+paths:
+  /weather:
+    get:
+      operationId: getWeather
+      summary: Current conditions
+      tags: [weather]
+  /forecast/{city}:
+    get:
+      summary: Forecast
+  /health:
+    get:
+      summary: Health
+    head:
+      summary: Health head
+"#;
+
+    #[test]
+    fn parses_yaml_and_groups_prefixes() {
+        let parsed = parse_spec(SPEC).unwrap();
+        assert_eq!(parsed.title, "Weather API");
+        assert_eq!(parsed.version, "1.2");
+        assert_eq!(parsed.host.as_deref(), Some("api.example.com"));
+        assert_eq!(parsed.operations.len(), 4);
+        let groups = parsed
+            .groups
+            .iter()
+            .map(|group| (group.prefix.as_str(), group.methods.clone()))
+            .collect::<Vec<_>>();
+        assert!(groups.contains(&("/v1/weather", vec!["GET".to_string()])));
+        assert!(groups.contains(&("/v1/forecast", vec!["GET".to_string()])));
+        assert!(groups.contains(&("/v1/health", vec!["GET".to_string(), "HEAD".to_string()])));
+        assert!(parsed
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("/v1/forecast/{city}")));
+    }
+
+    #[test]
+    fn parses_json_and_rejects_swagger_2() {
+        let json = r#"{"openapi":"3.1.0","info":{"title":"Pets","version":"1"},"paths":{"/pets":{"get":{"summary":"List"}}}}"#;
+        assert_eq!(parse_spec(json).unwrap().title, "Pets");
+
+        let swagger = r#"{"swagger":"2.0","info":{"title":"Old"},"paths":{}}"#;
+        assert!(parse_spec(swagger).is_err());
+    }
+}

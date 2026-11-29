@@ -71,6 +71,7 @@ impl SubscriptionCounts {
         }
     }
 
+    #[cfg(test)]
     pub fn total(&self) -> usize {
         self.pending + self.approved + self.rejected + self.revoked + self.cancelled
     }

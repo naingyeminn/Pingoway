@@ -6,6 +6,7 @@ import {
   getToken,
   loginUrl,
   logout,
+  myProductOpenApiUrl,
   setToken,
 } from "./api";
 import type {
@@ -906,7 +907,49 @@ export default function ConsumerApp() {
                         )}
                       </li>
                     )}
+                    {productDetail.openapi && (
+                      <li>
+                        OpenAPI:{" "}
+                        <a
+                          className="link"
+                          href={myProductOpenApiUrl(productDetail.name)}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          raw spec
+                        </a>{" "}
+                        · {productDetail.operationCount ?? 0} operations
+                      </li>
+                    )}
                   </ul>
+                  {productDetail.operations &&
+                    productDetail.operations.length > 0 && (
+                      <>
+                        <h3>Operations</h3>
+                        <table className="cred-table">
+                          <thead>
+                            <tr>
+                              <th>Method</th>
+                              <th>Path</th>
+                              <th>Summary</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {productDetail.operations.map((operation) => (
+                              <tr
+                                key={`${operation.method}-${operation.path}`}
+                              >
+                                <td className="mono">{operation.method}</td>
+                                <td className="mono">{operation.path}</td>
+                                <td className="small">
+                                  {operation.summary || "—"}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </>
+                    )}
                   {!productDetail.subscription ||
                   productDetail.subscription.phase === "rejected" ||
                   productDetail.subscription.phase === "revoked" ||
@@ -955,6 +998,11 @@ export default function ConsumerApp() {
                         <p className="small mono">
                           {product.routes.join(", ")}
                         </p>
+                        {product.openapi && (
+                          <p className="muted small">
+                            {product.operationCount ?? 0} operations · OpenAPI
+                          </p>
+                        )}
                         {product.docsUrl && (
                           <a
                             className="link small"

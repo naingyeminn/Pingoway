@@ -71,3 +71,34 @@ spec:
                 listed:
                   type: boolean
                   default: false
+                operations:
+                  type: array
+                  maxItems: 1000
+                  items:
+                    type: object
+                    required: ["method", "path"]
+                    properties:
+                      method:
+                        type: string
+                        maxLength: 16
+                      path:
+                        type: string
+                        maxLength: 1024
+                      operationId:
+                        type: string
+                        maxLength: 256
+                      summary:
+                        type: string
+                        maxLength: 1024
+                      tags:
+                        type: array
+                        maxItems: 32
+                        items:
+                          type: string
+                          maxLength: 128
+                openapiConfigMap:
+                  type: string
+                  maxLength: 253
+                openapiHash:
+                  type: string
+                  maxLength: 64

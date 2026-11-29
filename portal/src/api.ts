@@ -43,6 +43,21 @@ export function loginUrl(
   return returnTo ? `${base}?returnTo=${encodeURIComponent(returnTo)}` : base;
 }
 
+export function productOpenApiUrl(
+  namespace: string,
+  product: string,
+  developer = false,
+): string {
+  if (developer) {
+    return `${BASE}/v1/me/catalog/${encodeURIComponent(product)}/openapi`;
+  }
+  return `${BASE}/v1/namespaces/${encodeURIComponent(namespace)}/catalog/${encodeURIComponent(product)}/openapi`;
+}
+
+export function myProductOpenApiUrl(product: string): string {
+  return productOpenApiUrl("", product, true);
+}
+
 export type SessionResult =
   | { state: "session"; session: SessionInfo }
   | { state: "anonymous" }
@@ -136,6 +151,30 @@ const enc = encodeURIComponent;
 export const api = {
   whoami() {
     return request<Identity>("/v1/whoami");
+  },
+
+  importOpenApi(
+    namespace: string,
+    input: {
+      gateway: string;
+      upstream: string;
+      name: string;
+      title?: string;
+      host?: string;
+      policies?: string[];
+      listed?: boolean;
+      spec: string;
+    },
+  ) {
+    return request<{
+      product: ApiProductSummary;
+      routes: string[];
+      operations: number;
+      warnings: string[];
+    }>(`/v1/namespaces/${enc(namespace)}/catalog/import-openapi`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
   },
 
   readyz() {

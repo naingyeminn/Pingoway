@@ -352,12 +352,15 @@ token is configured.
 | POST/DELETE | `/v1/me/consumers/{consumer}/keys[/{id}]` | issue / revoke an owned consumer's key |
 | POST/DELETE | `/v1/me/consumers/{consumer}/oauth-client` | manage an owned consumer's Keycloak client |
 | GET/POST | `/v1/namespaces/{ns}/catalog` | list / create API products |
+| POST | `/v1/namespaces/{ns}/catalog/import-openapi` | import an OpenAPI 3 spec into draft routes and a draft product |
+| GET | `/v1/namespaces/{ns}/catalog/{product}/openapi` | raw imported OpenAPI document |
 | GET/PATCH/DELETE | `/v1/namespaces/{ns}/catalog/{product}` | product detail, publish/unlist, delete (`?force=true` cascades subscriptions) |
 | GET | `/v1/namespaces/{ns}/subscriptions` | subscription queue (`phase`, `gateway`, `product`, `consumer`) |
 | GET | `/v1/namespaces/{ns}/subscriptions/summary` | pending/approved/rejected/revoked/cancelled counts |
 | POST | `/v1/namespaces/{ns}/subscriptions/{name}/approve\|reject\|revoke` | decide a request |
 | GET | `/v1/me/catalog` | published + listed products (`?consumer=` adds your status) |
 | GET | `/v1/me/catalog/{product}` | direct-link detail for any published product |
+| GET | `/v1/me/catalog/{product}/openapi` | raw OpenAPI document for a published product |
 | GET/POST | `/v1/me/subscriptions` | own subscriptions / request access |
 | DELETE | `/v1/me/subscriptions/{name}` | cancel a pending or approved subscription |
 | GET | `/v1/admin/users` | list Keycloak users, groups, quotas, and ownership (`offset`, `limit`, `q`) |
@@ -716,6 +719,58 @@ sequence **or an older catalog/credential generation at the same sequence**, so
 a revocation propagates without a publish step and cannot be rolled back by a
 lagging control-plane replica. Grants are filtered to routes that exist in the
 active revision.
+
+### OpenAPI import
+
+Publishers can import an OpenAPI 3.x JSON or YAML document into a draft:
+
+```http
+POST /v1/namespaces/{ns}/catalog/import-openapi
+{
+  "gateway": "edge",
+  "upstream": "example-app",
+  "name": "weather-api",
+  "host": "api.pingoway.test",
+  "policies": ["catalog-auth"],
+  "listed": true,
+  "spec": "openapi: 3.0.3\n…"
+}
+```
+
+The import:
+
+- parses `info`, `servers`, `externalDocs`, paths, methods, operation IDs, summaries, and tags;
+- derives a static path prefix for each path and groups operations by prefix;
+- adds draft routes to the selected gateway;
+- creates a draft `ApiProduct` with operation metadata;
+- stores the raw document in a ConfigMap named `pingoway-openapi-<product>`;
+- validates/compiles the generated bundle before saving.
+
+It never publishes automatically. The publisher reviews the generated routes and
+publishes the gateway revision and product explicitly.
+
+```bash
+./scripts/openapi-demo.sh
+```
+
+The raw document is available at:
+
+```text
+GET /v1/namespaces/{ns}/catalog/{product}/openapi
+GET /v1/me/catalog/{product}/openapi
+```
+
+The developer portal shows the operation table and links to the raw spec.
+
+Limitations:
+
+- OpenAPI path templates such as `/pets/{id}` are collapsed to their static
+  prefix (`/pets`). The gateway does not yet support path parameters.
+- External `$ref` URLs are not resolved.
+- Specs are capped at 512 KiB.
+- Deleting the product removes the stored spec but leaves the generated routes
+  in the gateway draft; remove or republish them explicitly.
+- Reimport/diff and full Swagger/Redoc rendering are not implemented yet.
 
 ### OAuth2 client credentials
 
@@ -1158,7 +1213,7 @@ This is a working vertical slice, not a hardened deployment.
 
 1. mTLS on the distribution stream and per-pod identity.
 2. Path trie, wildcard hosts, header/query matchers, path parameters.
-3. OpenAPI import that generates routes and policies.
+3. OpenAPI reimport/diff and an embedded Swagger/Redoc viewer.
 4. Fleet-global quotas (Redis) and circuit breaking.
 5. Per-route timeouts, retries, and real `least_conn`.
 6. Helm chart and a GitOps-friendly `kubectl apply` path (CRDs already support

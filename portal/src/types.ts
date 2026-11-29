@@ -260,9 +260,20 @@ export interface ApiProductSummary {
   subscriptionCount: number;
   pendingSubscriptions: number;
   approvedSubscriptions: number;
+  operationCount?: number;
+  openapi?: boolean;
+  operations?: ApiOperation[];
   portalPath?: string;
   createdAt?: string;
   subscription?: MySubscription | null;
+}
+
+export interface ApiOperation {
+  method: string;
+  path: string;
+  operationId?: string;
+  summary?: string;
+  tags?: string[];
 }
 
 export interface SubscriptionSummary {

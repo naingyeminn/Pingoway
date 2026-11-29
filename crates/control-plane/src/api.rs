@@ -1,13 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
+use axum::response::Response;
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use chrono::Utc;
-use gateway_config::{compile_with_auth, CompiledSnapshot, SpecBundle};
-use k8s_openapi::api::core::v1::Secret;
+use gateway_config::{compile_with_auth, CompiledSnapshot, RouteSpec, SpecBundle};
+use k8s_openapi::api::core::v1::{ConfigMap, Secret};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::ByteString;
 use kube::api::{DeleteParams, ListParams, Patch, PatchParams, PostParams};
@@ -93,10 +95,18 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
             get(list_catalog).post(create_product),
         )
         .route(
+            "/v1/namespaces/{ns}/catalog/import-openapi",
+            post(import_openapi),
+        )
+        .route(
             "/v1/namespaces/{ns}/catalog/{product}",
             get(get_product)
                 .patch(update_product)
                 .delete(delete_product),
+        )
+        .route(
+            "/v1/namespaces/{ns}/catalog/{product}/openapi",
+            get(get_product_openapi),
         )
         .route("/v1/namespaces/{ns}/subscriptions", get(list_subscriptions))
         .route(
@@ -148,6 +158,10 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
         )
         .route("/v1/me/catalog", get(me_catalog))
         .route("/v1/me/catalog/{product}", get(me_catalog_product))
+        .route(
+            "/v1/me/catalog/{product}/openapi",
+            get(me_get_product_openapi),
+        )
         .route(
             "/v1/me/subscriptions",
             get(me_subscriptions).post(me_create_subscription),
@@ -951,6 +965,10 @@ fn consumer_api(state: &AppState) -> kube::Api<Consumer> {
 }
 
 fn credential_api(state: &AppState) -> kube::Api<Secret> {
+    kube::Api::namespaced(state.kube.clone(), &state.settings.namespace)
+}
+
+fn configmap_api(state: &AppState) -> kube::Api<ConfigMap> {
     kube::Api::namespaced(state.kube.clone(), &state.settings.namespace)
 }
 
@@ -1855,6 +1873,8 @@ fn product_summary(product: &ApiProduct, state: &AppState) -> Value {
         "subscriptionCount": subscriptions.len(),
         "pendingSubscriptions": count(SubscriptionPhase::Pending),
         "approvedSubscriptions": count(SubscriptionPhase::Approved),
+        "operationCount": product.spec.operations.len(),
+        "openapi": !product.spec.openapi_config_map.trim().is_empty(),
         "portalPath": format!("/developer/catalog/{name}"),
         "createdAt": product
             .metadata
@@ -1927,6 +1947,321 @@ async fn list_catalog(
     })))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportOpenApiRequest {
+    gateway: String,
+    upstream: String,
+    name: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    host: Option<String>,
+    #[serde(default)]
+    policies: Vec<String>,
+    #[serde(default)]
+    listed: bool,
+    spec: String,
+}
+
+async fn import_openapi(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(ns): Path<String>,
+    Json(body): Json<ImportOpenApiRequest>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Publisher)?;
+
+    if body.spec.len() > crate::openapi::MAX_SPEC_BYTES {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "spec_too_large",
+            format!(
+                "OpenAPI spec exceeds the {} byte limit",
+                crate::openapi::MAX_SPEC_BYTES
+            ),
+        ));
+    }
+
+    let name = body.name.trim().to_string();
+    if !is_dns_label(&name) {
+        return Err(ApiError::bad_request(
+            "product name must be a lowercase DNS label (letters, digits, `-`, max 63)",
+        ));
+    }
+
+    if state.product_api().get(&name).await.is_ok() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "product_exists",
+            format!("product `{name}` already exists"),
+        ));
+    }
+
+    let config_map_name = format!("pingoway-openapi-{name}");
+    if configmap_api(&state).get(&config_map_name).await.is_ok() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "openapi_exists",
+            format!("OpenAPI ConfigMap `{config_map_name}` already exists"),
+        ));
+    }
+
+    let parsed = crate::openapi::parse_spec(&body.spec)
+        .map_err(|message| ApiError::bad_request(format!("invalid OpenAPI spec: {message}")))?;
+    let host = body
+        .host
+        .as_deref()
+        .map(str::trim)
+        .filter(|host| !host.is_empty())
+        .map(str::to_string)
+        .or(parsed.host.clone())
+        .ok_or_else(|| {
+            ApiError::bad_request("OpenAPI spec has no absolute server URL; pass `host` explicitly")
+        })?;
+
+    let gateway_name = body.gateway.trim().to_string();
+    let gateway = state
+        .gateway_api()
+        .get(&gateway_name)
+        .await
+        .map_err(|_| ApiError::not_found(format!("gateway `{gateway_name}` not found")))?;
+    let upstream = body.upstream.trim().to_string();
+    if !gateway
+        .spec
+        .bundle
+        .upstreams
+        .iter()
+        .any(|known| known.id == upstream)
+    {
+        return Err(ApiError::bad_request(format!(
+            "gateway `{gateway_name}` has no upstream `{upstream}`"
+        )));
+    }
+
+    let mut policies: Vec<String> = body
+        .policies
+        .iter()
+        .map(|policy| policy.trim().to_string())
+        .filter(|policy| !policy.is_empty())
+        .collect();
+    policies.sort();
+    policies.dedup();
+
+    let routes: Vec<RouteSpec> = parsed
+        .groups
+        .iter()
+        .enumerate()
+        .map(|(index, group)| RouteSpec {
+            id: format!("import-{name}-{}", index + 1),
+            host: Some(host.clone()),
+            path_prefix: group.prefix.clone(),
+            methods: group.methods.clone(),
+            priority: 0,
+            upstream: upstream.clone(),
+            strip_prefix: false,
+            policies: policies.clone(),
+            timeout_ms: None,
+        })
+        .collect();
+    let route_ids: Vec<String> = routes.iter().map(|route| route.id.clone()).collect();
+
+    let mut bundle = gateway.spec.bundle.clone();
+    let route_ids_set: BTreeSet<&str> = bundle
+        .routes
+        .iter()
+        .map(|route| route.id.as_str())
+        .collect();
+    if let Some(collision) = route_ids
+        .iter()
+        .find(|route| route_ids_set.contains(route.as_str()))
+    {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "route_exists",
+            format!("route `{collision}` already exists on gateway `{gateway_name}`"),
+        ));
+    }
+    bundle.routes.extend(routes.clone());
+
+    compile_for_validation(&state, &bundle, &gateway_name, 0, &Utc::now().to_rfc3339()).await?;
+
+    let hash = blake3::hash(body.spec.as_bytes()).to_hex().to_string();
+    let mut labels = BTreeMap::new();
+    labels.insert("pingoway.dev/product".to_string(), name.clone());
+    labels.insert("pingoway.dev/openapi".to_string(), "true".to_string());
+    let config_map = ConfigMap {
+        metadata: ObjectMeta {
+            name: Some(config_map_name.clone()),
+            labels: Some(labels),
+            ..ObjectMeta::default()
+        },
+        data: Some(BTreeMap::from([("spec".to_string(), body.spec.clone())])),
+        ..ConfigMap::default()
+    };
+    configmap_api(&state)
+        .create(&PostParams::default(), &config_map)
+        .await?;
+
+    if let Err(err) = state
+        .gateway_api()
+        .patch(
+            &gateway_name,
+            &PatchParams::default(),
+            &Patch::Merge(&json!({ "spec": { "bundle": bundle } })),
+        )
+        .await
+    {
+        let _ = configmap_api(&state)
+            .delete(&config_map_name, &DeleteParams::default())
+            .await;
+        return Err(err.into());
+    }
+
+    let title = body
+        .title
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or(parsed.title);
+    let product = ApiProduct {
+        metadata: ObjectMeta {
+            name: Some(name.clone()),
+            ..ObjectMeta::default()
+        },
+        spec: ApiProductSpec {
+            title,
+            description: parsed.description,
+            version: parsed.version,
+            gateway: gateway_name.clone(),
+            routes: route_ids.clone(),
+            docs_url: parsed.docs_url,
+            state: ProductState::Draft,
+            listed: body.listed,
+            operations: parsed.operations,
+            openapi_config_map: config_map_name.clone(),
+            openapi_hash: hash.clone(),
+        },
+    };
+
+    let created = match state
+        .product_api()
+        .create(&PostParams::default(), &product)
+        .await
+    {
+        Ok(created) => created,
+        Err(err) => {
+            let _ = state
+                .gateway_api()
+                .patch(
+                    &gateway_name,
+                    &PatchParams::default(),
+                    &Patch::Merge(&json!({ "spec": { "bundle": gateway.spec.bundle } })),
+                )
+                .await;
+            let _ = configmap_api(&state)
+                .delete(&config_map_name, &DeleteParams::default())
+                .await;
+            return Err(err.into());
+        }
+    };
+
+    state.catalog.upsert_product(created.clone());
+    state.trigger_reconcile();
+    tracing::info!(
+        target: "audit",
+        action = "catalog.import_openapi",
+        actor = %auth.0.name,
+        product = %name,
+        gateway = %gateway_name,
+        operations = created.spec.operations.len(),
+        routes = route_ids.len(),
+        hash = %hash,
+        "imported OpenAPI product"
+    );
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "product": product_summary(&created, &state),
+            "routes": route_ids,
+            "operations": created.spec.operations.len(),
+            "warnings": parsed.warnings,
+        })),
+    ))
+}
+
+async fn get_product_openapi(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, product)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Viewer)?;
+    openapi_response(&state, &product).await
+}
+
+async fn me_get_product_openapi(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(product): Path<String>,
+) -> Result<Response, ApiError> {
+    auth.require(Role::Consumer)?;
+    let item = state
+        .catalog
+        .product(&product)
+        .filter(|product| product.spec.state == ProductState::Published)
+        .ok_or_else(|| ApiError::not_found(format!("product `{product}` not found")))?;
+    openapi_response_for(&state, &item).await
+}
+
+async fn openapi_response(state: &AppState, product: &str) -> Result<Response, ApiError> {
+    let item = state
+        .catalog
+        .product(product)
+        .ok_or_else(|| ApiError::not_found(format!("product `{product}` not found")))?;
+    openapi_response_for(state, &item).await
+}
+
+async fn openapi_response_for(
+    state: &AppState,
+    product: &ApiProduct,
+) -> Result<Response, ApiError> {
+    let name = product
+        .metadata
+        .name
+        .as_deref()
+        .ok_or_else(|| ApiError::not_found("product has no name"))?;
+    if product.spec.openapi_config_map.trim().is_empty() {
+        return Err(ApiError::not_found(format!(
+            "product `{name}` has no OpenAPI spec"
+        )));
+    }
+    let config_map = configmap_api(state)
+        .get(product.spec.openapi_config_map.trim())
+        .await?;
+    let spec = config_map
+        .data
+        .and_then(|data| data.get("spec").cloned())
+        .ok_or_else(|| ApiError::not_found("OpenAPI ConfigMap has no `spec` key"))?;
+    let content_type = if spec.trim_start().starts_with('{') {
+        "application/json"
+    } else {
+        "application/yaml"
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(Body::from(spec))
+        .map_err(|err| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "response",
+                err.to_string(),
+            )
+        })
+}
+
 async fn get_product(
     State(state): State<AppState>,
     auth: Auth,
@@ -1938,7 +2273,9 @@ async fn get_product(
         .catalog
         .product(&product)
         .ok_or_else(|| ApiError::not_found(format!("product `{product}` not found")))?;
-    Ok(Json(product_summary(&product, &state)))
+    let mut summary = product_summary(&product, &state);
+    summary["operations"] = json!(product.spec.operations);
+    Ok(Json(summary))
 }
 
 async fn create_product(
@@ -1982,6 +2319,9 @@ async fn create_product(
             docs_url: body.docs_url.unwrap_or_default(),
             state: product_state,
             listed: body.listed.unwrap_or(false),
+            operations: Vec::new(),
+            openapi_config_map: String::new(),
+            openapi_hash: String::new(),
         },
     };
 
@@ -2123,7 +2463,7 @@ async fn delete_product(
     ensure_namespace(&state, &ns)?;
     auth.require(Role::Publisher)?;
 
-    state.product_api().get(&product).await?;
+    let item = state.product_api().get(&product).await?;
 
     // Write paths use the API server directly so a stale index cannot hide a
     // subscription and silently cascade in the wrong direction.
@@ -2168,6 +2508,14 @@ async fn delete_product(
         .product_api()
         .delete(&product, &DeleteParams::default())
         .await?;
+    if !item.spec.openapi_config_map.trim().is_empty() {
+        let _ = configmap_api(&state)
+            .delete(
+                item.spec.openapi_config_map.trim(),
+                &DeleteParams::default(),
+            )
+            .await;
+    }
     state.catalog.remove_product(&product);
     state.trigger_reconcile();
 
@@ -2456,6 +2804,7 @@ async fn me_catalog_product(
     });
 
     let mut summary = product_summary(&product, &state);
+    summary["operations"] = json!(product.spec.operations);
     summary["subscription"] = my_subscription(subscription.as_ref());
     Ok(Json(summary))
 }

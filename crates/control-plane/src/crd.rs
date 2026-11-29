@@ -166,6 +166,28 @@ pub struct ApiProductSpec {
     /// reachable by direct link; this is not an authorization boundary.
     #[serde(default)]
     pub listed: bool,
+    /// Operations imported from an OpenAPI document, for developer docs.
+    #[serde(default)]
+    pub operations: Vec<ApiOperation>,
+    /// ConfigMap holding the raw OpenAPI spec, when one was imported.
+    #[serde(default)]
+    pub openapi_config_map: String,
+    /// blake3 hash of the imported spec.
+    #[serde(default)]
+    pub openapi_hash: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiOperation {
+    pub method: String,
+    pub path: String,
+    #[serde(default)]
+    pub operation_id: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 fn default_version() -> String {
@@ -183,6 +205,9 @@ impl Default for ApiProductSpec {
             docs_url: String::new(),
             state: ProductState::Draft,
             listed: false,
+            operations: Vec::new(),
+            openapi_config_map: String::new(),
+            openapi_hash: String::new(),
         }
     }
 }
