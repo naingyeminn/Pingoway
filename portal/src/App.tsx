@@ -55,12 +55,45 @@ type Tab =
   | "subscriptions";
 type Notice = { kind: "idle" | "ok" | "error"; text: string };
 
+const PUBLISHER_TABS: Tab[] = [
+  "routes",
+  "upstreams",
+  "policies",
+  "consumers",
+  "catalog",
+  "subscriptions",
+];
+
+function readPublisherLocation(): { gateway?: string; tab?: Tab } {
+  const params = new URLSearchParams(window.location.search);
+  const raw = params.get("tab");
+  const tab = PUBLISHER_TABS.includes(raw as Tab) ? (raw as Tab) : undefined;
+  const gateway = params.get("gateway")?.trim() || undefined;
+  return { gateway, tab };
+}
+
+function publisherUrl(gateway: string, tab: Tab): string {
+  const params = new URLSearchParams(window.location.search);
+  params.delete("login_error");
+  if (gateway) params.set("gateway", gateway);
+  else params.delete("gateway");
+  if (tab === "routes") params.delete("tab");
+  else params.set("tab", tab);
+  const query = params.toString();
+  return `${window.location.pathname}${query ? `?${query}` : ""}`;
+}
+
 function PublisherApp() {
   const [gateways, setGateways] = useState<GatewaySummary[]>([]);
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(
+    () => readPublisherLocation().gateway ?? "",
+  );
   const [detail, setDetail] = useState<GatewayDetail | null>(null);
   const [bundle, setBundle] = useState<SpecBundle>(emptyBundle());
-  const [tab, setTab] = useState<Tab>("routes");
+  const [tab, setTab] = useState<Tab>(
+    () => readPublisherLocation().tab ?? "routes",
+  );
+  const [gatewaysLoaded, setGatewaysLoaded] = useState(false);
   const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
   const [busy, setBusy] = useState(false);
   const [tokenValue, setTokenValue] = useState(getToken());
@@ -168,10 +201,22 @@ function PublisherApp() {
       const { items } = await api.listGateways(NAMESPACE);
       setUnauthorized(false);
       setGateways(items);
-      setSelected((current) => current || items[0]?.name || "");
+      setSelected((current) =>
+        items.some((item) => item.name === current)
+          ? current
+          : (items[0]?.name ?? ""),
+      );
+      setGatewaysLoaded(true);
     } catch (err) {
       report(err);
     }
+  }
+
+  function navigate(gateway: string, nextTab: Tab) {
+    if (gateway === selected && nextTab === tab) return;
+    setSelected(gateway);
+    setTab(nextTab);
+    window.history.pushState({}, "", publisherUrl(gateway, nextTab));
   }
 
   async function load(name: string) {
@@ -234,10 +279,40 @@ function PublisherApp() {
   }, []);
 
   useEffect(() => {
-    if (window.location.search.includes("login_error")) {
-      window.history.replaceState({}, "", window.location.pathname);
-    }
+    if (!window.location.search.includes("login_error")) return;
+    const params = new URLSearchParams(window.location.search);
+    params.delete("login_error");
+    const query = params.toString();
+    window.history.replaceState(
+      {},
+      "",
+      `${window.location.pathname}${query ? `?${query}` : ""}`,
+    );
   }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const location = readPublisherLocation();
+      setTab(location.tab ?? "routes");
+      if (
+        location.gateway &&
+        gateways.some((item) => item.name === location.gateway)
+      ) {
+        setSelected(location.gateway);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [gateways]);
+
+  useEffect(() => {
+    if (!selected) return;
+    const current = readPublisherLocation();
+    const currentTab = current.tab ?? "routes";
+    if (current.gateway !== selected || currentTab !== tab) {
+      window.history.replaceState({}, "", publisherUrl(selected, tab));
+    }
+  }, [selected, tab]);
 
   useEffect(() => {
     let active = true;
@@ -273,9 +348,10 @@ function PublisherApp() {
   }, [tokenValue, forceToken, authState]);
 
   useEffect(() => {
+    if (!gatewaysLoaded) return;
     void load(selected);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected]);
+  }, [selected, gatewaysLoaded]);
 
   async function refreshSubscriptionCounts() {
     if (!selected) return;
@@ -490,7 +566,7 @@ function PublisherApp() {
     setBusy(true);
     try {
       await api.createGateway(NAMESPACE, newName.trim(), emptyBundle());
-      setSelected(newName.trim());
+      navigate(newName.trim(), tab);
       setNotice({ kind: "ok", text: `Gateway ${newName} created.` });
       await refresh();
     } catch (err) {
@@ -686,7 +762,7 @@ function PublisherApp() {
               <li
                 key={gateway.name}
                 className={gateway.name === selected ? "active" : ""}
-                onClick={() => setSelected(gateway.name)}
+                onClick={() => navigate(gateway.name, tab)}
               >
                 <span className="name">{gateway.name}</span>
                 <span className={`phase phase-${(gateway.status.phase ?? "unknown").toLowerCase()}`}>
@@ -753,7 +829,7 @@ function PublisherApp() {
                   <button
                     key={name}
                     className={tab === name ? "active" : ""}
-                    onClick={() => setTab(name)}
+                    onClick={() => navigate(selected, name)}
                   >
                     {name}
                     {(name === "routes" ||
