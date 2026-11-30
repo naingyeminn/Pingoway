@@ -23,12 +23,19 @@ function parseSpec(raw: string): Record<string, unknown> {
 }
 
 export default function ApiDocs({ product, namespace, developer }: Props) {
-  const [document, setDocument] = useState<Record<string, unknown> | null>(null);
+  const [spec, setSpec] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState("");
+
+  // Swagger UI ships a complete dark theme behind `html.dark-mode`. Scope it to
+  // the lifetime of the viewer so the rest of the portal is unaffected.
+  useEffect(() => {
+    document.documentElement.classList.add("dark-mode");
+    return () => document.documentElement.classList.remove("dark-mode");
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
-    setDocument(null);
+    setSpec(null);
     setError("");
 
     const load =
@@ -39,7 +46,7 @@ export default function ApiDocs({ product, namespace, developer }: Props) {
     load
       .then((raw) => {
         if (cancelled) return;
-        setDocument(parseSpec(raw));
+        setSpec(parseSpec(raw));
       })
       .catch((err) => {
         if (cancelled) return;
@@ -59,14 +66,14 @@ export default function ApiDocs({ product, namespace, developer }: Props) {
     );
   }
 
-  if (!document) {
+  if (!spec) {
     return <p className="muted">Loading API reference…</p>;
   }
 
   // `validatorUrl` is supported at runtime but missing from the published
   // type definitions, so the whole option bag is cast.
   const options = {
-    spec: document,
+    spec,
     layout: "BaseLayout",
     docExpansion: "list",
     defaultModelsExpandDepth: -1,
@@ -77,6 +84,7 @@ export default function ApiDocs({ product, namespace, developer }: Props) {
     filter: true,
     displayOperationId: false,
     persistAuthorization: false,
+    syntaxHighlight: { activated: true, theme: "agate" },
   } as unknown as ComponentProps<typeof SwaggerUI>;
 
   return (

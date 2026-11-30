@@ -970,28 +970,87 @@ a.link:hover {
 }
 
 .api-docs {
-  background: #fff;
+  background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 4px 16px 18px;
   overflow: hidden;
 }
 
-.api-docs .swagger-ui .topbar {
+html.dark-mode .api-docs .swagger-ui {
+  background: var(--panel);
+  color: var(--text);
+  font-family: inherit;
+}
+
+html.dark-mode .api-docs .swagger-ui .topbar {
   display: none;
 }
 
-.api-docs .swagger-ui .info .title,
-.api-docs .swagger-ui .opblock-tag,
-.api-docs .swagger-ui .model-title {
-  color: #1b1f2a;
+html.dark-mode .api-docs .swagger-ui .info {
+  margin: 16px 0;
 }
 
-.api-docs .swagger-ui .scheme-container {
-  background: #f4f6fa;
+html.dark-mode .api-docs .swagger-ui .info .title {
+  color: var(--text);
+  font-size: 22px;
+}
+
+html.dark-mode .api-docs .swagger-ui .info .title small {
+  background: var(--panel-2);
+}
+
+html.dark-mode .api-docs .swagger-ui .info .title small.version-stamp {
+  background: rgba(110, 168, 254, 0.18);
+  color: var(--accent);
+}
+
+html.dark-mode .api-docs .swagger-ui .info p,
+html.dark-mode .api-docs .swagger-ui .info li,
+html.dark-mode .api-docs .swagger-ui .info table,
+html.dark-mode .api-docs .swagger-ui .opblock-tag,
+html.dark-mode .api-docs .swagger-ui .model-title,
+html.dark-mode .api-docs .swagger-ui table thead tr td,
+html.dark-mode .api-docs .swagger-ui table thead tr th {
+  color: var(--text);
+}
+
+html.dark-mode .api-docs .swagger-ui .info a,
+html.dark-mode .api-docs .swagger-ui .opblock-tag a.link {
+  color: var(--accent);
+}
+
+html.dark-mode .api-docs .swagger-ui .opblock-tag {
+  border-color: var(--border);
+  font-size: 18px;
+}
+
+html.dark-mode .api-docs .swagger-ui section.models,
+html.dark-mode .api-docs .swagger-ui section.models h4 {
+  border-color: var(--border);
+}
+
+html.dark-mode .api-docs .swagger-ui .opblock-tag small {
+  color: var(--muted);
+}
+
+html.dark-mode .api-docs .swagger-ui .scheme-container {
+  background: var(--panel-2);
   box-shadow: none;
 }
 
-.api-docs .swagger-ui .info {
-  margin: 16px 0;
+html.dark-mode .api-docs .swagger-ui .model-box,
+html.dark-mode .api-docs .swagger-ui section.models .model-container {
+  background: var(--panel-2);
+}
+
+html.dark-mode .api-docs .swagger-ui input,
+html.dark-mode .api-docs .swagger-ui select {
+  background: var(--panel-2);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+html.dark-mode .api-docs .swagger-ui .filter .operation-filter-input {
+  background: var(--panel-2);
 }
