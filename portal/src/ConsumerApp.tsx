@@ -35,6 +35,34 @@ function directProductPath(): { name: string; docs: boolean } | null {
     : null;
 }
 
+const DEVELOPER_VIEWS: DeveloperView[] = [
+  "credentials",
+  "catalog",
+  "subscriptions",
+];
+
+function readDeveloperQuery(): {
+  view?: DeveloperView;
+  consumer?: string;
+} {
+  const params = new URLSearchParams(window.location.search);
+  const raw = params.get("view");
+  const path = window.location.pathname.replace(/\/+$/, "");
+  const pathView: DeveloperView | undefined =
+    path === "/developer/catalog"
+      ? "catalog"
+      : path === "/developer/subscriptions"
+        ? "subscriptions"
+        : path === "/developer/credentials"
+          ? "credentials"
+          : undefined;
+  const view = DEVELOPER_VIEWS.includes(raw as DeveloperView)
+    ? (raw as DeveloperView)
+    : pathView;
+  const consumer = params.get("consumer")?.trim() || undefined;
+  return { view, consumer };
+}
+
 export default function ConsumerApp() {
   const [authState, setAuthState] = useState<"loading" | "bff" | "token">(
     "loading",
@@ -42,7 +70,10 @@ export default function ConsumerApp() {
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [tokenValue, setTokenValue] = useState(getToken());
   const [consumers, setConsumers] = useState<ConsumerSummary[]>([]);
-  const [selected, setSelected] = useState("");
+  const [consumersLoaded, setConsumersLoaded] = useState(false);
+  const [selected, setSelected] = useState(
+    () => readDeveloperQuery().consumer ?? "",
+  );
   const [detail, setDetail] = useState<ConsumerDetail | null>(null);
   const [createdKey, setCreatedKey] = useState<CreatedKey | null>(null);
   const [createdOAuth, setCreatedOAuth] =
@@ -56,7 +87,9 @@ export default function ConsumerApp() {
   const [displayDraft, setDisplayDraft] = useState("");
   const [descriptionDraft, setDescriptionDraft] = useState("");
   const [view, setView] = useState<DeveloperView>(() =>
-    directProductPath() ? "catalog" : "credentials",
+    directProductPath()
+      ? "catalog"
+      : (readDeveloperQuery().view ?? "credentials"),
   );
   const [products, setProducts] = useState<ApiProductSummary[]>([]);
   const [productDetail, setProductDetail] =
@@ -87,7 +120,12 @@ export default function ConsumerApp() {
       const result = await api.meConsumers();
       setConsumers(result.items);
       setQuota(result.quota ?? null);
-      setSelected((current) => current || result.items[0]?.name || "");
+      setSelected((current) =>
+        result.items.some((consumer) => consumer.name === current)
+          ? current
+          : (result.items[0]?.name ?? ""),
+      );
+      setConsumersLoaded(true);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setIdentity(null);
@@ -216,8 +254,34 @@ export default function ConsumerApp() {
     }
   }
 
+  function withConsumer(path: string): string {
+    const params = new URLSearchParams();
+    if (selected) params.set("consumer", selected);
+    const query = params.toString();
+    return `${path}${query ? `?${query}` : ""}`;
+  }
+
+  function viewPath(next: DeveloperView): string {
+    const params = new URLSearchParams();
+    if (next !== "credentials") params.set("view", next);
+    if (selected) params.set("consumer", selected);
+    const query = params.toString();
+    return `/developer${query ? `?${query}` : ""}`;
+  }
+
   function productPath(name: string, docs = false) {
-    return `/developer/catalog/${encodeURIComponent(name)}${docs ? "/docs" : ""}`;
+    return withConsumer(
+      `/developer/catalog/${encodeURIComponent(name)}${docs ? "/docs" : ""}`,
+    );
+  }
+
+  function navigateView(next: DeveloperView) {
+    if (next === view && !productDetail) return;
+    setView(next);
+    setProductDetail(null);
+    setProductDocs(false);
+    setSpecOpen(false);
+    window.history.pushState({}, "", viewPath(next));
   }
 
   function openProduct(product: ApiProductSummary) {
@@ -234,7 +298,7 @@ export default function ConsumerApp() {
   }
 
   function closeProduct() {
-    window.history.pushState({}, "", "/developer");
+    window.history.pushState({}, "", viewPath("catalog"));
     setProductDetail(null);
     setProductDocs(false);
     setSpecOpen(false);
@@ -281,18 +345,88 @@ export default function ConsumerApp() {
   }, [authState, tokenValue]);
 
   useEffect(() => {
+    if (!consumersLoaded) return;
     void loadDetail(selected);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected]);
+  }, [selected, consumersLoaded]);
 
   useEffect(() => {
-    if (!identity || identity.roles.length === 0) return;
+    if (!identity || identity.roles.length === 0 || !consumersLoaded) return;
     void loadCatalog();
     void loadSubscriptions();
     const target = directProductPath();
     if (target) void loadProduct(target.name, target.docs);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [identity, selected]);
+  }, [identity, selected, consumersLoaded]);
+
+  useEffect(() => {
+    if (!consumersLoaded) return;
+    const params = new URLSearchParams(window.location.search);
+    const current = params.get("consumer") ?? "";
+    if (current === selected) return;
+    if (selected) params.set("consumer", selected);
+    else params.delete("consumer");
+    const query = params.toString();
+    window.history.replaceState(
+      {},
+      "",
+      `${window.location.pathname}${query ? `?${query}` : ""}`,
+    );
+  }, [selected, consumersLoaded]);
+
+  useEffect(() => {
+    const path = window.location.pathname.replace(/\/+$/, "");
+    const knownPath =
+      path === "/developer" ||
+      path === "/developer/credentials" ||
+      path === "/developer/catalog" ||
+      path === "/developer/subscriptions" ||
+      /^\/developer\/catalog\/[^/]+(\/docs)?$/.test(path);
+
+    const params = new URLSearchParams(window.location.search);
+    const aliasView: DeveloperView | undefined =
+      path === "/developer/catalog"
+        ? "catalog"
+        : path === "/developer/subscriptions"
+          ? "subscriptions"
+          : path === "/developer/credentials"
+            ? "credentials"
+            : undefined;
+    if (aliasView) {
+      params.delete("view");
+      if (aliasView !== "credentials") params.set("view", aliasView);
+      const query = params.toString();
+      window.history.replaceState(
+        {},
+        "",
+        `/developer${query ? `?${query}` : ""}`,
+      );
+      return;
+    }
+
+    if (!knownPath) {
+      params.delete("view");
+      const query = params.toString();
+      window.history.replaceState(
+        {},
+        "",
+        `/developer${query ? `?${query}` : ""}`,
+      );
+      return;
+    }
+
+    const raw = params.get("view");
+    if (raw === null) return;
+    const valid = DEVELOPER_VIEWS.includes(raw as DeveloperView);
+    if (valid && !directProductPath()) return;
+    params.delete("view");
+    const query = params.toString();
+    window.history.replaceState(
+      {},
+      "",
+      `${window.location.pathname}${query ? `?${query}` : ""}`,
+    );
+  }, []);
 
   useEffect(() => {
     const onPopState = () => {
@@ -300,15 +434,24 @@ export default function ConsumerApp() {
       const target = directProductPath();
       if (target) {
         void loadProduct(target.name, target.docs);
-      } else {
-        setProductDetail(null);
-        setProductDocs(false);
+        return;
+      }
+      const query = readDeveloperQuery();
+      setView(query.view ?? "credentials");
+      setProductDetail(null);
+      setProductDocs(false);
+      setSpecOpen(false);
+      if (
+        query.consumer &&
+        consumers.some((consumer) => consumer.name === query.consumer)
+      ) {
+        setSelected(query.consumer);
       }
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [identity, selected]);
+  }, [identity, consumers]);
 
   async function subscribe(product: ApiProductSummary) {
     if (!selected) {
@@ -667,10 +810,7 @@ export default function ConsumerApp() {
               <button
                 key={value}
                 className={view === value ? "active" : ""}
-                onClick={() => {
-                  setView(value);
-                  if (value !== "catalog") setProductDetail(null);
-                }}
+                onClick={() => navigateView(value)}
               >
                 {label}
               </button>
@@ -1148,11 +1288,7 @@ export default function ConsumerApp() {
                               const name = subscription.product;
                               setView("catalog");
                               void loadProduct(name);
-                              window.history.pushState(
-                                {},
-                                "",
-                                `/developer/catalog/${encodeURIComponent(name)}`,
-                              );
+                              window.history.pushState({}, "", productPath(name));
                             }}
                           >
                             details

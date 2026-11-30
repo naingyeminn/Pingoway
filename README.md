@@ -558,6 +558,15 @@ uses a second Keycloak BFF client (`pingoway-consumers`) and a separate
 encrypted cookie, and only shows consumers whose `spec.ownerSub` equals the
 Keycloak `sub`.
 
+The active view and selected consumer live in the URL, so reloads and shared
+links keep their place:
+
+```text
+/developer?view=subscriptions&consumer=bob
+/developer/catalog/{product}
+/developer/catalog/{product}/docs
+```
+
 Publishers assign ownership in the Consumers tab (Owner subject) or via:
 
 ```bash
