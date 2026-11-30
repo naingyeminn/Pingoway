@@ -14,6 +14,7 @@ import {
 import {
   emptyBundle,
   formatRoles,
+  HTTP_METHODS,
   newPolicy,
   newRoute,
   newUpstream,
@@ -72,6 +73,7 @@ function PublisherApp() {
   const [message, setMessage] = useState("");
   const [newName, setNewName] = useState("edge");
   const [dirty, setDirty] = useState(false);
+  const [routeErrors, setRouteErrors] = useState<Record<number, string[]>>({});
   const [limitDraft, setLimitDraft] = useState("5");
   const [subscriptionCounts, setSubscriptionCounts] =
     useState<SubscriptionCounts>({
@@ -121,12 +123,28 @@ function PublisherApp() {
     if (unauthorized && session) {
       setSession(null);
     }
+    if (err instanceof ApiError) {
+      const details = err.details as
+        | { errors?: Array<{ path: string; message: string }> }
+        | undefined;
+      if (details?.errors?.length) {
+        const mapped: Record<number, string[]> = {};
+        for (const issue of details.errors) {
+          const match = issue.path.match(/^routes\[(\d+)\]/);
+          if (!match) continue;
+          const index = Number(match[1]);
+          (mapped[index] ??= []).push(issue.message);
+        }
+        setRouteErrors(mapped);
+      }
+    }
     setNotice({ kind: "error", text: describeError(err) });
   }
 
   function edit(next: SpecBundle) {
     setBundle(next);
     setDirty(true);
+    setRouteErrors({});
     setNotice({ kind: "idle", text: "" });
   }
 
@@ -284,6 +302,7 @@ function PublisherApp() {
     setBusy(true);
     try {
       const result = await api.validate(NAMESPACE, selected, bundle);
+      setRouteErrors({});
       setNotice({
         kind: "ok",
         text: `Valid: ${result.summary.routes} routes, ${result.summary.upstreams} upstreams, ${result.summary.policies} policies.`,
@@ -742,7 +761,14 @@ function PublisherApp() {
                 ))}
               </nav>
 
-              {tab === "routes" && <RoutesEditor bundle={bundle} onChange={edit} />}
+              {tab === "routes" && (
+                <RoutesEditor
+                  key={selected}
+                  bundle={bundle}
+                  onChange={edit}
+                  routeErrors={routeErrors}
+                />
+              )}
               {tab === "upstreams" && (
                 <UpstreamsEditor bundle={bundle} onChange={edit} gateway={selected} />
               )}
@@ -903,130 +929,483 @@ function PublisherApp() {
 // Editors
 // ---------------------------------------------------------------------------
 
+function routeHost(route: RouteSpec): string {
+  return route.host?.trim() ?? "";
+}
+
+function routeHostLabel(host: string): string {
+  return host || "any host";
+}
+
+function routeMatches(route: RouteSpec, needle: string): boolean {
+  if (!needle) return true;
+  return [
+    route.id,
+    route.host ?? "",
+    route.pathPrefix,
+    route.upstream,
+    route.methods.join(" "),
+    route.policies.join(" "),
+  ]
+    .join(" ")
+    .toLowerCase()
+    .includes(needle);
+}
+
 function RoutesEditor({
   bundle,
   onChange,
+  routeErrors,
 }: {
   bundle: SpecBundle;
   onChange: (bundle: SpecBundle) => void;
+  routeErrors: Record<number, string[]>;
 }) {
+  const [query, setQuery] = useState("");
+  const [hostFilter, setHostFilter] = useState("all");
+  const [expanded, setExpanded] = useState<number | null>(
+    bundle.routes.length === 1 ? 0 : null,
+  );
+
   const update = (index: number, patch: Partial<RouteSpec>) => {
     onChange({
       ...bundle,
-      routes: bundle.routes.map((route, i) => (i === index ? { ...route, ...patch } : route)),
+      routes: bundle.routes.map((route, i) =>
+        i === index ? { ...route, ...patch } : route,
+      ),
+    });
+  };
+
+  const remove = (index: number) => {
+    const route = bundle.routes[index];
+    if (
+      !window.confirm(
+        `Remove route \`${route.id || route.pathPrefix}\`? This only changes the draft.`,
+      )
+    ) {
+      return;
+    }
+    onChange({
+      ...bundle,
+      routes: bundle.routes.filter((_, i) => i !== index),
+    });
+    setExpanded(null);
+  };
+
+  const add = () => {
+    const index = bundle.routes.length;
+    onChange({
+      ...bundle,
+      routes: [...bundle.routes, newRoute(bundle.upstreams[0]?.id ?? "")],
+    });
+    setQuery("");
+    setHostFilter("all");
+    setExpanded(index);
+    setTimeout(() => {
+      document
+        .getElementById(`route-card-${index}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 0);
+  };
+
+  const hosts = Array.from(new Set(bundle.routes.map(routeHost))).sort((a, b) => {
+    if (a === b) return 0;
+    if (!a) return 1;
+    if (!b) return -1;
+    return a.localeCompare(b);
+  });
+
+  const needle = query.trim().toLowerCase();
+  const idCounts = new Map<string, number>();
+  for (const route of bundle.routes) {
+    const id = route.id.trim();
+    if (id) idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
+  }
+
+  const visible = bundle.routes
+    .map((route, index) => ({ route, index }))
+    .filter(({ route, index }) => {
+      if (hostFilter !== "all" && routeHost(route) !== hostFilter) return false;
+      // Keep the route being edited visible even if it stops matching.
+      return index === expanded || routeMatches(route, needle);
+    });
+
+  const groups: Array<{
+    host: string;
+    items: Array<{ route: RouteSpec; index: number }>;
+  }> = [];
+  for (const item of visible) {
+    const host = routeHost(item.route);
+    let group = groups.find((candidate) => candidate.host === host);
+    if (!group) {
+      group = { host, items: [] };
+      groups.push(group);
+    }
+    group.items.push(item);
+  }
+  groups.sort((a, b) => {
+    if (!a.host) return 1;
+    if (!b.host) return -1;
+    return a.host.localeCompare(b.host);
+  });
+
+  const firstError = Object.keys(routeErrors)
+    .map(Number)
+    .filter((index) => Number.isInteger(index) && index >= 0)
+    .sort((a, b) => a - b)[0];
+
+  useEffect(() => {
+    if (firstError === undefined) return;
+    setExpanded(firstError);
+    setQuery("");
+    setHostFilter("all");
+    setTimeout(() => {
+      document
+        .getElementById(`route-card-${firstError}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 0);
+  }, [firstError, routeErrors]);
+
+  return (
+    <div className="stack routes-editor">
+      <div className="routes-toolbar">
+        <input
+          type="search"
+          className="route-search"
+          value={query}
+          placeholder="Search id, path, host, method, upstream…"
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        <select
+          value={hostFilter}
+          onChange={(event) => setHostFilter(event.target.value)}
+        >
+          <option value="all">all hosts</option>
+          {hosts.map((host) => (
+            <option key={host || "any"} value={host}>
+              {routeHostLabel(host)}
+            </option>
+          ))}
+        </select>
+        <span className="muted small">
+          {visible.length} of {bundle.routes.length}
+        </span>
+        <button className="primary" onClick={add}>
+          + Add route
+        </button>
+      </div>
+
+      {bundle.routes.length === 0 ? (
+        <div className="route-empty">
+          <p>No routes yet.</p>
+          <p className="muted small">
+            Add one manually, or import an OpenAPI document from the Catalog tab.
+          </p>
+          <button className="primary" onClick={add}>
+            + Add route
+          </button>
+        </div>
+      ) : visible.length === 0 ? (
+        <p className="muted">No routes match this filter.</p>
+      ) : (
+        groups.map((group) => (
+          <section className="route-group" key={group.host || "any"}>
+            <div className="route-group-head">
+              <h3>{routeHostLabel(group.host)}</h3>
+              <span className="count">{group.items.length}</span>
+            </div>
+            {group.items.map(({ route, index }) => (
+              <RouteCard
+                key={index}
+                route={route}
+                index={index}
+                open={expanded === index}
+                upstreams={bundle.upstreams}
+                policies={bundle.policies}
+                errors={routeErrors[index] ?? []}
+                duplicateId={
+                  route.id.trim().length > 0 &&
+                  (idCounts.get(route.id.trim()) ?? 0) > 1
+                }
+                onToggle={() =>
+                  setExpanded((current) => (current === index ? null : index))
+                }
+                onUpdate={(patch) => update(index, patch)}
+                onRemove={() => remove(index)}
+              />
+            ))}
+          </section>
+        ))
+      )}
+    </div>
+  );
+}
+
+function RouteCard({
+  route,
+  index,
+  open,
+  upstreams,
+  policies,
+  errors,
+  duplicateId,
+  onToggle,
+  onUpdate,
+  onRemove,
+}: {
+  route: RouteSpec;
+  index: number;
+  open: boolean;
+  upstreams: UpstreamSpec[];
+  policies: PolicySpec[];
+  errors: string[];
+  duplicateId: boolean;
+  onToggle: () => void;
+  onUpdate: (patch: Partial<RouteSpec>) => void;
+  onRemove: () => void;
+}) {
+  const knownUpstream = upstreams.some((upstream) => upstream.id === route.upstream);
+  const unknownPolicies = route.policies.filter(
+    (id) => !policies.some((policy) => policy.id === id),
+  );
+
+  const togglePolicy = (id: string) => {
+    onUpdate({
+      policies: route.policies.includes(id)
+        ? route.policies.filter((policy) => policy !== id)
+        : [...route.policies, id].sort(),
+    });
+  };
+
+  const toggleMethod = (method: string) => {
+    onUpdate({
+      methods: route.methods.includes(method)
+        ? route.methods.filter((item) => item !== method)
+        : [...route.methods, method].sort(),
     });
   };
 
   return (
-    <div className="stack">
-      {bundle.routes.map((route, index) => (
-        <div className="card" key={`${route.id}-${index}`}>
-          <div className="card-grid">
-            <Field label="ID">
-              <input
-                value={route.id}
-                onChange={(event) => update(index, { id: event.target.value })}
-              />
-            </Field>
-            <Field label="Host">
-              <input
-                value={route.host ?? ""}
-                placeholder="any host"
-                onChange={(event) =>
-                  update(index, { host: event.target.value || undefined })
-                }
-              />
-            </Field>
-            <Field label="Path / prefix">
-              <input
-                value={route.pathPrefix}
-                placeholder="/v1/users/{id}"
-                onChange={(event) => update(index, { pathPrefix: event.target.value })}
-              />
-            </Field>
-            {!route.pathPrefix.includes("{") && (
+    <div
+      className={`route-card ${open ? "open" : ""}`}
+      id={`route-card-${index}`}
+    >
+      <div className="route-summary">
+        <button
+          type="button"
+          className="route-toggle"
+          aria-expanded={open}
+          aria-controls={`route-body-${index}`}
+          onClick={onToggle}
+        >
+          <span className="route-chevron">›</span>
+          <span className="route-line">
+            <span className="route-line-top">
+              <span className="methods">
+                {route.methods.length === 0 ? (
+                  <span className="method method-any">ANY</span>
+                ) : (
+                  route.methods.map((method) => (
+                    <span
+                      key={method}
+                      className={
+                        HTTP_METHODS.includes(
+                          method as (typeof HTTP_METHODS)[number],
+                        )
+                          ? `method method-${method.toLowerCase()}`
+                          : "method method-other"
+                      }
+                    >
+                      {method}
+                    </span>
+                  ))
+                )}
+              </span>
+              <span className="route-path">{route.pathPrefix || "/"}</span>
+            </span>
+            <span className="route-meta">
+              <span className="mono">{route.id || "no id"}</span>
+              <span>{route.upstream || "no upstream"}</span>
+              <span>
+                {route.policies.length}{" "}
+                {route.policies.length === 1 ? "policy" : "policies"}
+              </span>
+              {route.priority !== 0 && <span>priority {route.priority}</span>}
+              {route.exact && <span className="route-badge">exact</span>}
+              {route.stripPrefix && <span className="route-badge">strip prefix</span>}
+              {duplicateId && (
+                <span className="route-badge danger">duplicate id</span>
+              )}
+              {!knownUpstream && (
+                <span className="route-badge danger">unknown upstream</span>
+              )}
+              {unknownPolicies.length > 0 && (
+                <span className="route-badge warn">unknown policy</span>
+              )}
+              {errors.length > 0 && (
+                <span className="route-badge danger">
+                  {errors.length} {errors.length === 1 ? "error" : "errors"}
+                </span>
+              )}
+            </span>
+          </span>
+        </button>
+        <div className="route-actions">
+          <button className="link danger" type="button" onClick={onRemove}>
+            Remove
+          </button>
+        </div>
+      </div>
+
+      {open && (
+        <div className="route-body" id={`route-body-${index}`}>
+          {errors.length > 0 && (
+            <div className="route-errors">
+              {errors.map((message) => (
+                <div key={message}>{message}</div>
+              ))}
+            </div>
+          )}
+
+          <div className="route-section">
+            <span className="route-section-label">Match</span>
+            <div className="card-grid">
+              <Field label="ID">
+                <input
+                  value={route.id}
+                  onChange={(event) => onUpdate({ id: event.target.value })}
+                />
+              </Field>
+              <Field label="Host">
+                <input
+                  value={route.host ?? ""}
+                  placeholder="any host"
+                  onChange={(event) =>
+                    onUpdate({ host: event.target.value || undefined })
+                  }
+                />
+              </Field>
+              <Field label="Path / prefix">
+                <input
+                  value={route.pathPrefix}
+                  placeholder="/v1/users/{id}"
+                  onChange={(event) =>
+                    onUpdate({ pathPrefix: event.target.value })
+                  }
+                />
+              </Field>
+              {!route.pathPrefix.includes("{") && (
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={route.exact}
+                    onChange={(event) =>
+                      onUpdate({ exact: event.target.checked })
+                    }
+                  />
+                  exact path (no subpaths)
+                </label>
+              )}
+            </div>
+            <div className="route-match-row">
+              <div className="field">
+                <span>Methods</span>
+                <div className="method-picker">
+                  {HTTP_METHODS.map((method) => (
+                    <button
+                      key={method}
+                      type="button"
+                      className={route.methods.includes(method) ? "on" : ""}
+                      onClick={() => toggleMethod(method)}
+                    >
+                      {method}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <Field label="Priority">
+                <input
+                  type="number"
+                  value={route.priority}
+                  onChange={(event) =>
+                    onUpdate({ priority: Number(event.target.value) || 0 })
+                  }
+                />
+              </Field>
+            </div>
+            <p className="muted small">
+              No method selected means every method matches.
+            </p>
+          </div>
+
+          <div className="route-section">
+            <span className="route-section-label">Forward</span>
+            <div className="card-grid">
+              <Field label="Upstream">
+                <select
+                  value={route.upstream}
+                  onChange={(event) =>
+                    onUpdate({ upstream: event.target.value })
+                  }
+                >
+                  {upstreams.map((upstream) => (
+                    <option key={upstream.id} value={upstream.id}>
+                      {upstream.id}
+                    </option>
+                  ))}
+                  {upstreams.length === 0 && (
+                    <option value="">define an upstream first</option>
+                  )}
+                </select>
+              </Field>
               <label className="check">
                 <input
                   type="checkbox"
-                  checked={route.exact}
-                  onChange={(event) => update(index, { exact: event.target.checked })}
+                  checked={route.stripPrefix}
+                  onChange={(event) =>
+                    onUpdate({ stripPrefix: event.target.checked })
+                  }
                 />
-                exact path (no subpaths)
+                strip prefix upstream
               </label>
-            )}
-            <Field label="Methods">
-              <input
-                value={route.methods.join(", ")}
-                placeholder="any method"
-                onChange={(event) =>
-                  update(index, {
-                    methods: splitList(event.target.value).map((m) => m.toUpperCase()),
-                  })
-                }
-              />
-            </Field>
-            <Field label="Upstream">
-              <select
-                value={route.upstream}
-                onChange={(event) => update(index, { upstream: event.target.value })}
-              >
-                {bundle.upstreams.map((upstream) => (
-                  <option key={upstream.id} value={upstream.id}>
-                    {upstream.id}
-                  </option>
-                ))}
-                {bundle.upstreams.length === 0 && <option value="">define an upstream first</option>}
-              </select>
-            </Field>
-            <Field label="Policies">
-              <input
-                value={route.policies.join(", ")}
-                placeholder="policy ids"
-                onChange={(event) =>
-                  update(index, { policies: splitList(event.target.value) })
-                }
-              />
-            </Field>
-            <Field label="Priority">
-              <input
-                type="number"
-                value={route.priority}
-                onChange={(event) =>
-                  update(index, { priority: Number(event.target.value) || 0 })
-                }
-              />
-            </Field>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={route.stripPrefix}
-                onChange={(event) => update(index, { stripPrefix: event.target.checked })}
-              />
-              strip prefix upstream
-            </label>
+            </div>
           </div>
-          <button
-            className="danger"
-            onClick={() =>
-              onChange({ ...bundle, routes: bundle.routes.filter((_, i) => i !== index) })
-            }
-          >
-            Remove route
-          </button>
-        </div>
-      ))}
 
-      <button
-        className="add"
-        onClick={() =>
-          onChange({
-            ...bundle,
-            routes: [...bundle.routes, newRoute(bundle.upstreams[0]?.id ?? "")],
-          })
-        }
-      >
-        + Add route
-      </button>
+          <div className="route-section">
+            <span className="route-section-label">Policies</span>
+            {policies.length === 0 && unknownPolicies.length === 0 ? (
+              <p className="muted small">
+                No policies defined. Add them in the Policies tab.
+              </p>
+            ) : (
+              <div className="policy-picker">
+                {policies.map((policy) => (
+                  <label key={policy.id}>
+                    <input
+                      type="checkbox"
+                      checked={route.policies.includes(policy.id)}
+                      onChange={() => togglePolicy(policy.id)}
+                    />
+                    <span className="mono">{policy.id}</span>
+                    <span className="kind">{policy.kind}</span>
+                  </label>
+                ))}
+                {unknownPolicies.map((id) => (
+                  <label key={id}>
+                    <input
+                      type="checkbox"
+                      checked
+                      onChange={() => togglePolicy(id)}
+                    />
+                    <span className="mono">{id}</span>
+                    <span className="kind warn">undefined</span>
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

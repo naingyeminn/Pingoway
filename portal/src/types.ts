@@ -182,6 +182,17 @@ export interface RouteSpec {
   timeoutMs?: number;
 }
 
+export const HTTP_METHODS = [
+  "GET",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "HEAD",
+  "OPTIONS",
+  "TRACE",
+] as const;
+
 export interface PolicySpec {
   id: string;
   kind: PolicyKind;
