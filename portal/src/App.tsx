@@ -12,12 +12,15 @@ import {
   setToken,
 } from "./api";
 import {
+  defaultPolicyConfig,
   emptyBundle,
   formatRoles,
   HTTP_METHODS,
   newPolicy,
   newRoute,
   newUpstream,
+  POLICY_KINDS,
+  policyKindInfo,
   type ApiProductSummary,
   type ConsumerDetail,
   type ConsumerSummary,
@@ -26,6 +29,7 @@ import {
   type GatewayDetail,
   type GatewaySummary,
   type Identity,
+  type PolicyKind,
   type PolicySpec,
   type Readiness,
   type RouteSpec,
@@ -74,6 +78,7 @@ function PublisherApp() {
   const [newName, setNewName] = useState("edge");
   const [dirty, setDirty] = useState(false);
   const [routeErrors, setRouteErrors] = useState<Record<number, string[]>>({});
+  const [policyErrors, setPolicyErrors] = useState<Record<number, string[]>>({});
   const [limitDraft, setLimitDraft] = useState("5");
   const [subscriptionCounts, setSubscriptionCounts] =
     useState<SubscriptionCounts>({
@@ -128,14 +133,23 @@ function PublisherApp() {
         | { errors?: Array<{ path: string; message: string }> }
         | undefined;
       if (details?.errors?.length) {
-        const mapped: Record<number, string[]> = {};
+        const routes: Record<number, string[]> = {};
+        const policies: Record<number, string[]> = {};
         for (const issue of details.errors) {
-          const match = issue.path.match(/^routes\[(\d+)\]/);
-          if (!match) continue;
-          const index = Number(match[1]);
-          (mapped[index] ??= []).push(issue.message);
+          const routeMatch = issue.path.match(/^routes\[(\d+)\]/);
+          if (routeMatch) {
+            const index = Number(routeMatch[1]);
+            (routes[index] ??= []).push(issue.message);
+            continue;
+          }
+          const policyMatch = issue.path.match(/^policies\[(\d+)\]/);
+          if (policyMatch) {
+            const index = Number(policyMatch[1]);
+            (policies[index] ??= []).push(issue.message);
+          }
         }
-        setRouteErrors(mapped);
+        setRouteErrors(routes);
+        setPolicyErrors(policies);
       }
     }
     setNotice({ kind: "error", text: describeError(err) });
@@ -145,6 +159,7 @@ function PublisherApp() {
     setBundle(next);
     setDirty(true);
     setRouteErrors({});
+    setPolicyErrors({});
     setNotice({ kind: "idle", text: "" });
   }
 
@@ -303,6 +318,7 @@ function PublisherApp() {
     try {
       const result = await api.validate(NAMESPACE, selected, bundle);
       setRouteErrors({});
+      setPolicyErrors({});
       setNotice({
         kind: "ok",
         text: `Valid: ${result.summary.routes} routes, ${result.summary.upstreams} upstreams, ${result.summary.policies} policies.`,
@@ -772,7 +788,14 @@ function PublisherApp() {
               {tab === "upstreams" && (
                 <UpstreamsEditor bundle={bundle} onChange={edit} gateway={selected} />
               )}
-              {tab === "policies" && <PoliciesEditor bundle={bundle} onChange={edit} />}
+              {tab === "policies" && (
+                <PoliciesEditor
+                  key={selected}
+                  bundle={bundle}
+                  onChange={edit}
+                  policyErrors={policyErrors}
+                />
+              )}
               {tab === "consumers" && <ConsumersPanel canPublish={canPublish} />}
               {tab === "catalog" && (
                 <CatalogPanel
@@ -1068,10 +1091,10 @@ function RoutesEditor({
 
   return (
     <div className="stack routes-editor">
-      <div className="routes-toolbar">
+      <div className="record-toolbar">
         <input
           type="search"
-          className="route-search"
+          className="record-search"
           value={query}
           placeholder="Search id, path, host, method, upstream…"
           onChange={(event) => setQuery(event.target.value)}
@@ -1096,7 +1119,7 @@ function RoutesEditor({
       </div>
 
       {bundle.routes.length === 0 ? (
-        <div className="route-empty">
+        <div className="record-empty">
           <p>No routes yet.</p>
           <p className="muted small">
             Add one manually, or import an OpenAPI document from the Catalog tab.
@@ -1109,8 +1132,8 @@ function RoutesEditor({
         <p className="muted">No routes match this filter.</p>
       ) : (
         groups.map((group) => (
-          <section className="route-group" key={group.host || "any"}>
-            <div className="route-group-head">
+          <section className="record-group" key={group.host || "any"}>
+            <div className="record-group-head">
               <h3>{routeHostLabel(group.host)}</h3>
               <span className="count">{group.items.length}</span>
             </div>
@@ -1187,20 +1210,20 @@ function RouteCard({
 
   return (
     <div
-      className={`route-card ${open ? "open" : ""}`}
+      className={`record-card ${open ? "open" : ""}`}
       id={`route-card-${index}`}
     >
-      <div className="route-summary">
+      <div className="record-summary">
         <button
           type="button"
-          className="route-toggle"
+          className="record-toggle"
           aria-expanded={open}
           aria-controls={`route-body-${index}`}
           onClick={onToggle}
         >
-          <span className="route-chevron">›</span>
-          <span className="route-line">
-            <span className="route-line-top">
+          <span className="record-chevron">›</span>
+          <span className="record-line">
+            <span className="record-line-top">
               <span className="methods">
                 {route.methods.length === 0 ? (
                   <span className="method method-any">ANY</span>
@@ -1223,7 +1246,7 @@ function RouteCard({
               </span>
               <span className="route-path">{route.pathPrefix || "/"}</span>
             </span>
-            <span className="route-meta">
+            <span className="record-meta">
               <span className="mono">{route.id || "no id"}</span>
               <span>{route.upstream || "no upstream"}</span>
               <span>
@@ -1231,26 +1254,26 @@ function RouteCard({
                 {route.policies.length === 1 ? "policy" : "policies"}
               </span>
               {route.priority !== 0 && <span>priority {route.priority}</span>}
-              {route.exact && <span className="route-badge">exact</span>}
-              {route.stripPrefix && <span className="route-badge">strip prefix</span>}
+              {route.exact && <span className="record-badge">exact</span>}
+              {route.stripPrefix && <span className="record-badge">strip prefix</span>}
               {duplicateId && (
-                <span className="route-badge danger">duplicate id</span>
+                <span className="record-badge danger">duplicate id</span>
               )}
               {!knownUpstream && (
-                <span className="route-badge danger">unknown upstream</span>
+                <span className="record-badge danger">unknown upstream</span>
               )}
               {unknownPolicies.length > 0 && (
-                <span className="route-badge warn">unknown policy</span>
+                <span className="record-badge warn">unknown policy</span>
               )}
               {errors.length > 0 && (
-                <span className="route-badge danger">
+                <span className="record-badge danger">
                   {errors.length} {errors.length === 1 ? "error" : "errors"}
                 </span>
               )}
             </span>
           </span>
         </button>
-        <div className="route-actions">
+        <div className="record-actions">
           <button className="link danger" type="button" onClick={onRemove}>
             Remove
           </button>
@@ -1258,17 +1281,17 @@ function RouteCard({
       </div>
 
       {open && (
-        <div className="route-body" id={`route-body-${index}`}>
+        <div className="record-body" id={`route-body-${index}`}>
           {errors.length > 0 && (
-            <div className="route-errors">
+            <div className="record-errors">
               {errors.map((message) => (
                 <div key={message}>{message}</div>
               ))}
             </div>
           )}
 
-          <div className="route-section">
-            <span className="route-section-label">Match</span>
+          <div className="record-section">
+            <span className="record-section-label">Match</span>
             <div className="card-grid">
               <Field label="ID">
                 <input
@@ -1338,8 +1361,8 @@ function RouteCard({
             </p>
           </div>
 
-          <div className="route-section">
-            <span className="route-section-label">Forward</span>
+          <div className="record-section">
+            <span className="record-section-label">Forward</span>
             <div className="card-grid">
               <Field label="Upstream">
                 <select
@@ -1371,8 +1394,8 @@ function RouteCard({
             </div>
           </div>
 
-          <div className="route-section">
-            <span className="route-section-label">Policies</span>
+          <div className="record-section">
+            <span className="record-section-label">Policies</span>
             {policies.length === 0 && unknownPolicies.length === 0 ? (
               <p className="muted small">
                 No policies defined. Add them in the Policies tab.
@@ -1603,7 +1626,157 @@ function UpstreamsEditor({
   );
 }
 
-function PoliciesEditor({
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function asStringArray(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : [];
+}
+
+function policyMatches(policy: PolicySpec, needle: string): boolean {
+  if (!needle) return true;
+  return [policy.id, policy.kind, JSON.stringify(policy.config)]
+    .join(" ")
+    .toLowerCase()
+    .includes(needle);
+}
+
+function policySummary(policy: PolicySpec): string {
+  const config = isRecordValue(policy.config) ? policy.config : {};
+  switch (policy.kind) {
+    case "rate_limit": {
+      const rps = typeof config.rps === "number" ? config.rps : 0;
+      return `${rps} rps`;
+    }
+    case "cors":
+      return `allow ${
+        typeof config.allowOrigin === "string" ? config.allowOrigin : "*"
+      }`;
+    case "header_transform": {
+      const set = isRecordValue(config.responseSet) ? config.responseSet : {};
+      const names = Object.keys(set);
+      if (names.length === 0) return "no response headers";
+      const shown = names.slice(0, 3).join(", ");
+      return `${names.length} header${names.length === 1 ? "" : "s"} · ${shown}${
+        names.length > 3 ? "…" : ""
+      }`;
+    }
+    case "consumer_auth": {
+      const methods = asStringArray(config.methods);
+      const bits = [methods.length ? methods.join(" + ") : "api_key"];
+      if (config.subscriptions === true) bits.push("subscriptions");
+      const consumers = asStringArray(config.consumers);
+      if (consumers.length) {
+        bits.push(
+          `${consumers.length} consumer${consumers.length === 1 ? "" : "s"}`,
+        );
+      } else if (config.subscriptions !== true) {
+        bits.push("any authenticated consumer");
+      }
+      const scopes = asStringArray(config.scopes);
+      if (scopes.length) {
+        bits.push(`${scopes.length} scope${scopes.length === 1 ? "" : "s"}`);
+      }
+      return bits.join(" · ");
+    }
+    case "api_key": {
+      const keys = asStringArray(config.keys);
+      const header =
+        typeof config.header === "string" && config.header
+          ? config.header
+          : "x-api-key";
+      return `${keys.length} key${keys.length === 1 ? "" : "s"} · header ${header}`;
+    }
+    default:
+      return "unknown kind";
+  }
+}
+
+function ListInput({
+  label,
+  values,
+  placeholder,
+  onChange,
+}: {
+  label: string;
+  values: string[];
+  placeholder?: string;
+  onChange: (values: string[]) => void;
+}) {
+  const [text, setText] = useState(values.join(", "));
+
+  useEffect(() => {
+    setText(values.join(", "));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [values.join(", ")]);
+
+  return (
+    <Field label={label}>
+      <input
+        value={text}
+        placeholder={placeholder}
+        onChange={(event) => setText(event.target.value)}
+        onBlur={() => onChange(splitList(text))}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") event.currentTarget.blur();
+        }}
+      />
+    </Field>
+  );
+}
+
+function PolicyConfigJson({
+  config,
+  onApply,
+}: {
+  config: Record<string, unknown>;
+  onApply: (config: Record<string, unknown>) => void;
+}) {
+  const serialized = JSON.stringify(config, null, 2);
+  const [raw, setRaw] = useState(serialized);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    setRaw(serialized);
+    setError("");
+  }, [serialized]);
+
+  const apply = () => {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!isRecordValue(parsed)) {
+        throw new Error("config must be a JSON object");
+      }
+      onApply(parsed);
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  return (
+    <details className="advanced policy-json">
+      <summary>Advanced config JSON</summary>
+      <textarea
+        className="policy-json-editor"
+        spellCheck={false}
+        value={raw}
+        onChange={(event) => setRaw(event.target.value)}
+      />
+      {error && <div className="notice error">{error}</div>}
+      <div className="actions">
+        <button type="button" onClick={apply}>
+          Apply config JSON
+        </button>
+      </div>
+    </details>
+  );
+}
+
+function PoliciesJsonEditor({
   bundle,
   onChange,
 }: {
@@ -1612,65 +1785,699 @@ function PoliciesEditor({
 }) {
   const serialized = JSON.stringify(bundle.policies, null, 2);
   const [raw, setRaw] = useState(serialized);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     setRaw(serialized);
-    setError(null);
+    setError("");
   }, [serialized]);
 
   const apply = () => {
     try {
-      const parsed = JSON.parse(raw) as PolicySpec[];
+      const parsed: unknown = JSON.parse(raw);
       if (!Array.isArray(parsed)) throw new Error("policies must be a JSON array");
-      onChange({ ...bundle, policies: parsed });
-      setError(null);
+      onChange({ ...bundle, policies: parsed as PolicySpec[] });
+      setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
   };
 
   return (
-    <div className="stack">
+    <details className="advanced policy-json">
+      <summary>Edit all policies as JSON</summary>
       <p className="muted small">
-        Policies are referenced by id from routes. Config is free-form JSON validated by
-        the compiler; the examples below show the accepted shapes.
+        Applying this replaces the whole policy list. Per-policy forms above stay
+        in sync.
       </p>
-
-      <details className="examples">
-        <summary>Policy examples</summary>
-        <pre>{`[
-  { "id": "partner-keys", "kind": "api_key",
-    "config": { "header": "x-api-key", "keys": ["k_live_abc"] } },
-  { "id": "partner-auth", "kind": "consumer_auth",
-    "config": { "consumers": ["acme"], "methods": ["api_key"] } },
-  { "id": "burst", "kind": "rate_limit",
-    "config": { "rps": 50 } },
-  { "id": "cors", "kind": "cors",
-    "config": { "allowOrigin": "https://app.example.com" } },
-  { "id": "branding", "kind": "header_transform",
-    "config": { "responseSet": { "x-served-by": "pingoway" } } }
-]`}</pre>
-      </details>
-
       <textarea
-        className="policy-editor"
+        className="policy-json-editor"
         spellCheck={false}
         value={raw}
         onChange={(event) => setRaw(event.target.value)}
       />
-
       {error && <div className="notice error">{error}</div>}
-
       <div className="actions">
-        <button onClick={apply}>Apply JSON</button>
-        <button
-          className="add"
-          onClick={() => onChange({ ...bundle, policies: [...bundle.policies, newPolicy()] })}
-        >
-          + Add starter policy
+        <button type="button" onClick={apply}>
+          Apply all policies
         </button>
       </div>
+    </details>
+  );
+}
+
+function PolicyCard({
+  policy,
+  index,
+  open,
+  usage,
+  duplicateId,
+  errors,
+  onToggle,
+  onUpdate,
+  onRemove,
+}: {
+  policy: PolicySpec;
+  index: number;
+  open: boolean;
+  usage: string[];
+  duplicateId: boolean;
+  errors: string[];
+  onToggle: () => void;
+  onUpdate: (patch: Partial<PolicySpec>) => void;
+  onRemove: () => void;
+}) {
+  const info = policyKindInfo(policy.kind);
+  const config = isRecordValue(policy.config) ? policy.config : {};
+
+  const patchConfig = (patch: Record<string, unknown>) => {
+    const next: Record<string, unknown> = { ...config };
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined || value === "") {
+        delete next[key];
+      } else {
+        next[key] = value;
+      }
+    }
+    onUpdate({ config: next });
+  };
+
+  const changeKind = (kind: PolicyKind) => {
+    if (kind === policy.kind) return;
+    if (
+      !window.confirm(
+        "Changing the policy kind resets its configuration. Continue?",
+      )
+    ) {
+      return;
+    }
+    onUpdate({ kind, config: defaultPolicyConfig(kind) });
+  };
+
+  const responseSet = isRecordValue(config.responseSet)
+    ? config.responseSet
+    : {};
+  const headerRows = Object.entries(responseSet).map(
+    ([name, value]) => [name, String(value)] as [string, string],
+  );
+
+  const writeHeaders = (rows: Array<[string, string]>) => {
+    const next: Record<string, string> = {};
+    for (const [name, value] of rows) next[name] = value;
+    patchConfig({ responseSet: next });
+  };
+
+  const renameHeader = (row: number, name: string) => {
+    writeHeaders(
+      headerRows.map((entry, i) =>
+        i === row ? [name, entry[1]] : entry,
+      ),
+    );
+  };
+
+  const setHeaderValue = (row: number, value: string) => {
+    writeHeaders(
+      headerRows.map((entry, i) =>
+        i === row ? [entry[0], value] : entry,
+      ),
+    );
+  };
+
+  const addHeader = () => {
+    let name = "x-header";
+    let suffix = 2;
+    while (responseSet[name] !== undefined) {
+      name = `x-header-${suffix}`;
+      suffix += 1;
+    }
+    writeHeaders([...headerRows, [name, ""]]);
+  };
+
+  const removeHeader = (row: number) => {
+    writeHeaders(headerRows.filter((_, i) => i !== row));
+  };
+
+  const keys = asStringArray(config.keys);
+  const setKeys = (next: string[]) => patchConfig({ keys: next });
+
+  const methods = asStringArray(config.methods);
+  const effectiveMethods = methods.length ? methods : ["api_key"];
+  const toggleMethod = (method: string) => {
+    const selected = effectiveMethods.includes(method);
+    if (selected && effectiveMethods.length === 1) return;
+    const next = selected
+      ? effectiveMethods.filter((item) => item !== method)
+      : [...effectiveMethods, method].sort();
+    patchConfig({ methods: next });
+  };
+
+  const renderConfig = () => {
+    switch (policy.kind) {
+      case "rate_limit":
+        return (
+          <div className="card-grid">
+            <Field label="Requests per second">
+              <input
+                type="number"
+                min={1}
+                value={typeof config.rps === "number" ? config.rps : 0}
+                onChange={(event) =>
+                  patchConfig({ rps: Number(event.target.value) || 0 })
+                }
+              />
+            </Field>
+          </div>
+        );
+      case "cors":
+        return (
+          <>
+            <div className="card-grid">
+              <Field label="Allow origin">
+                <input
+                  value={
+                    typeof config.allowOrigin === "string"
+                      ? config.allowOrigin
+                      : ""
+                  }
+                  placeholder="*"
+                  onChange={(event) =>
+                    patchConfig({ allowOrigin: event.target.value })
+                  }
+                />
+              </Field>
+            </div>
+            <p className="muted small">Leave blank to allow any origin.</p>
+          </>
+        );
+      case "header_transform":
+        return (
+          <>
+            <div className="config-rows">
+              {headerRows.length === 0 ? (
+                <p className="muted small">No response headers yet.</p>
+              ) : (
+                headerRows.map(([name, value], row) => (
+                  <div className="config-row" key={row}>
+                    <input
+                      value={name}
+                      placeholder="header name"
+                      onChange={(event) => renameHeader(row, event.target.value)}
+                    />
+                    <input
+                      value={value}
+                      placeholder="value"
+                      onChange={(event) =>
+                        setHeaderValue(row, event.target.value)
+                      }
+                    />
+                    <button
+                      className="link danger"
+                      type="button"
+                      onClick={() => removeHeader(row)}
+                      aria-label={`Remove ${name || "header"}`}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="actions">
+              <button className="link" type="button" onClick={addHeader}>
+                + header
+              </button>
+            </div>
+          </>
+        );
+      case "api_key":
+        return (
+          <>
+            <div className="card-grid">
+              <Field label="Header">
+                <input
+                  value={typeof config.header === "string" ? config.header : ""}
+                  placeholder="x-api-key"
+                  onChange={(event) =>
+                    patchConfig({ header: event.target.value })
+                  }
+                />
+              </Field>
+            </div>
+            <div className="config-rows">
+              {keys.length === 0 ? (
+                <p className="muted small">
+                  No keys yet. Validation needs at least one.
+                </p>
+              ) : (
+                keys.map((key, row) => (
+                  <div className="config-row single" key={row}>
+                    <input
+                      value={key}
+                      placeholder="k_live_…"
+                      onChange={(event) =>
+                        setKeys(
+                          keys.map((item, i) =>
+                            i === row ? event.target.value : item,
+                          ),
+                        )
+                      }
+                    />
+                    <button
+                      className="link danger"
+                      type="button"
+                      onClick={() =>
+                        setKeys(keys.filter((_, i) => i !== row))
+                      }
+                      aria-label="Remove key"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="actions">
+              <button
+                className="link"
+                type="button"
+                onClick={() => setKeys([...keys, ""])}
+              >
+                + key
+              </button>
+            </div>
+            <p className="muted small">
+              Keys are stored in plaintext in the draft and every published
+              revision. Prefer consumer auth.
+            </p>
+          </>
+        );
+      case "consumer_auth":
+        return (
+          <>
+            <div className="card-grid">
+              <div className="field">
+                <span>Methods</span>
+                <div className="policy-methods">
+                  {["api_key", "oauth2"].map((method) => (
+                    <label className="check" key={method}>
+                      <input
+                        type="checkbox"
+                        checked={effectiveMethods.includes(method)}
+                        disabled={
+                          effectiveMethods.includes(method) &&
+                          effectiveMethods.length === 1
+                        }
+                        onChange={() => toggleMethod(method)}
+                      />
+                      {method}
+                    </label>
+                  ))}
+                </div>
+              </div>
+              <Field label="Header">
+                <input
+                  value={typeof config.header === "string" ? config.header : ""}
+                  placeholder="x-api-key"
+                  onChange={(event) =>
+                    patchConfig({ header: event.target.value })
+                  }
+                />
+              </Field>
+            </div>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={config.subscriptions === true}
+                onChange={(event) =>
+                  patchConfig({
+                    subscriptions: event.target.checked || undefined,
+                  })
+                }
+              />
+              require an approved catalog subscription
+            </label>
+            <div className="card-grid">
+              <ListInput
+                label="Consumers"
+                values={asStringArray(config.consumers)}
+                placeholder="acme, globex (blank = any)"
+                onChange={(values) =>
+                  patchConfig({ consumers: values.length ? values : undefined })
+                }
+              />
+              <ListInput
+                label="OAuth scopes"
+                values={asStringArray(config.scopes)}
+                placeholder="orders:read, orders:write"
+                onChange={(values) =>
+                  patchConfig({ scopes: values.length ? values : undefined })
+                }
+              />
+            </div>
+            <p className="muted small">
+              {asStringArray(config.consumers).length === 0 &&
+              config.subscriptions !== true
+                ? "Any authenticated consumer can use this policy."
+                : "Only listed consumers and approved subscriptions can use this policy."}
+            </p>
+          </>
+        );
+      default:
+        return (
+          <p className="muted small">
+            Unknown policy kind. Use the JSON editor below to inspect its config.
+          </p>
+        );
+    }
+  };
+
+  return (
+    <div
+      className={`record-card ${open ? "open" : ""}`}
+      id={`policy-card-${index}`}
+    >
+      <div className="record-summary">
+        <button
+          type="button"
+          className="record-toggle"
+          aria-expanded={open}
+          aria-controls={`policy-body-${index}`}
+          onClick={onToggle}
+        >
+          <span className="record-chevron">›</span>
+          <span className="record-line">
+            <span className="record-line-top">
+              <span className={`policy-kind kind-${policy.kind}`}>
+                {info.label}
+              </span>
+              <span className="policy-id mono">{policy.id || "no id"}</span>
+            </span>
+            <span className="policy-summary">{policySummary(policy)}</span>
+            <span className="record-meta">
+              <span>
+                {usage.length} {usage.length === 1 ? "route" : "routes"}
+              </span>
+              {info.legacy && <span className="record-badge warn">legacy</span>}
+              {duplicateId && (
+                <span className="record-badge danger">duplicate id</span>
+              )}
+              {errors.length > 0 && (
+                <span className="record-badge danger">
+                  {errors.length} {errors.length === 1 ? "error" : "errors"}
+                </span>
+              )}
+            </span>
+          </span>
+        </button>
+        <div className="record-actions">
+          <button className="link danger" type="button" onClick={onRemove}>
+            Delete
+          </button>
+        </div>
+      </div>
+
+      {open && (
+        <div className="record-body" id={`policy-body-${index}`}>
+          {errors.length > 0 && (
+            <div className="record-errors">
+              {errors.map((message) => (
+                <div key={message}>{message}</div>
+              ))}
+            </div>
+          )}
+
+          <div className="record-section">
+            <span className="record-section-label">Identity</span>
+            <div className="card-grid">
+              <Field label="ID">
+                <input
+                  value={policy.id}
+                  onChange={(event) => onUpdate({ id: event.target.value })}
+                />
+              </Field>
+              <Field label="Kind">
+                <select
+                  value={policy.kind}
+                  onChange={(event) =>
+                    changeKind(event.target.value as PolicyKind)
+                  }
+                >
+                  {POLICY_KINDS.map((kind) => (
+                    <option key={kind.kind} value={kind.kind}>
+                      {kind.label}
+                    </option>
+                  ))}
+                  {!POLICY_KINDS.some((kind) => kind.kind === policy.kind) && (
+                    <option value={policy.kind}>{policy.kind} (unknown)</option>
+                  )}
+                </select>
+              </Field>
+            </div>
+            <p className="muted small">{info.description}</p>
+          </div>
+
+          <div className="record-section">
+            <span className="record-section-label">Configuration</span>
+            {renderConfig()}
+          </div>
+
+          {usage.length > 0 && (
+            <div className="record-section">
+              <span className="record-section-label">Used by</span>
+              <div className="policy-usage">
+                {usage.map((route) => (
+                  <span className="policy-usage-route mono" key={route}>
+                    {route}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <PolicyConfigJson
+            config={config}
+            onApply={(config) => onUpdate({ config })}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PoliciesEditor({
+  bundle,
+  onChange,
+  policyErrors,
+}: {
+  bundle: SpecBundle;
+  onChange: (bundle: SpecBundle) => void;
+  policyErrors: Record<number, string[]>;
+}) {
+  const [query, setQuery] = useState("");
+  const [kindFilter, setKindFilter] = useState<"all" | PolicyKind>("all");
+  const [addKind, setAddKind] = useState<PolicyKind>("consumer_auth");
+  const [expanded, setExpanded] = useState<number | null>(
+    bundle.policies.length === 1 ? 0 : null,
+  );
+
+  const update = (index: number, patch: Partial<PolicySpec>) => {
+    onChange({
+      ...bundle,
+      policies: bundle.policies.map((policy, i) =>
+        i === index ? { ...policy, ...patch } : policy,
+      ),
+    });
+  };
+
+  const usage = new Map<string, string[]>();
+  for (const route of bundle.routes) {
+    for (const id of route.policies) {
+      const routes = usage.get(id) ?? [];
+      routes.push(route.id);
+      usage.set(id, routes);
+    }
+  }
+
+  const remove = (index: number) => {
+    const policy = bundle.policies[index];
+    const usedBy = usage.get(policy.id) ?? [];
+    const message = usedBy.length
+      ? `Policy \`${policy.id}\` is attached to ${usedBy.length} route(s). Delete it and detach it from them?`
+      : `Delete policy \`${policy.id}\`?`;
+    if (!window.confirm(message)) return;
+    onChange({
+      ...bundle,
+      policies: bundle.policies.filter((_, i) => i !== index),
+      routes: usedBy.length
+        ? bundle.routes.map((route) =>
+            route.policies.includes(policy.id)
+              ? {
+                  ...route,
+                  policies: route.policies.filter((id) => id !== policy.id),
+                }
+              : route,
+          )
+        : bundle.routes,
+    });
+    setExpanded(null);
+  };
+
+  const add = () => {
+    const index = bundle.policies.length;
+    onChange({
+      ...bundle,
+      policies: [...bundle.policies, newPolicy(addKind)],
+    });
+    setQuery("");
+    setKindFilter("all");
+    setExpanded(index);
+    setTimeout(() => {
+      document
+        .getElementById(`policy-card-${index}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 0);
+  };
+
+  const idCounts = new Map<string, number>();
+  for (const policy of bundle.policies) {
+    const id = policy.id.trim();
+    if (id) idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
+  }
+
+  const needle = query.trim().toLowerCase();
+  const visible = bundle.policies
+    .map((policy, index) => ({ policy, index }))
+    .filter(({ policy, index }) => {
+      if (kindFilter !== "all" && policy.kind !== kindFilter) return false;
+      return index === expanded || policyMatches(policy, needle);
+    });
+
+  const groups: Array<{
+    key: string;
+    label: string;
+    items: typeof visible;
+  }> = POLICY_KINDS.map((kind) => ({
+    key: kind.kind,
+    label: kind.label,
+    items: visible.filter(({ policy }) => policy.kind === kind.kind),
+  })).filter((group) => group.items.length > 0);
+
+  const knownKinds = new Set(POLICY_KINDS.map((kind) => kind.kind));
+  const other = visible.filter(({ policy }) => !knownKinds.has(policy.kind));
+  if (other.length > 0) {
+    groups.push({ key: "other", label: "Other", items: other });
+  }
+
+  const firstError = Object.keys(policyErrors)
+    .map(Number)
+    .filter((index) => Number.isInteger(index) && index >= 0)
+    .sort((a, b) => a - b)[0];
+
+  useEffect(() => {
+    if (firstError === undefined) return;
+    setExpanded(firstError);
+    setQuery("");
+    setKindFilter("all");
+    setTimeout(() => {
+      document
+        .getElementById(`policy-card-${firstError}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 0);
+  }, [firstError, policyErrors]);
+
+  return (
+    <div className="stack">
+      <p className="muted small">
+        Policies are attached to routes by id. Changes stay in the draft until
+        you save and publish.
+      </p>
+
+      <div className="record-toolbar">
+        <input
+          type="search"
+          className="record-search"
+          value={query}
+          placeholder="Search id, kind, or config…"
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        <select
+          value={kindFilter}
+          onChange={(event) =>
+            setKindFilter(event.target.value as "all" | PolicyKind)
+          }
+        >
+          <option value="all">all kinds</option>
+          {POLICY_KINDS.map((kind) => (
+            <option key={kind.kind} value={kind.kind}>
+              {kind.label}
+            </option>
+          ))}
+        </select>
+        <span className="muted small">
+          {visible.length} of {bundle.policies.length}
+        </span>
+        <div className="record-add">
+          <select
+            value={addKind}
+            aria-label="new policy kind"
+            onChange={(event) => setAddKind(event.target.value as PolicyKind)}
+          >
+            {POLICY_KINDS.map((kind) => (
+              <option key={kind.kind} value={kind.kind}>
+                {kind.label}
+              </option>
+            ))}
+          </select>
+          <button className="primary" onClick={add}>
+            + Add policy
+          </button>
+        </div>
+      </div>
+
+      {bundle.policies.length === 0 ? (
+        <div className="record-empty">
+          <p>No policies yet.</p>
+          <p className="muted small">
+            Start with consumer authentication or a rate limit, then attach the
+            policy from a route.
+          </p>
+          <button className="primary" onClick={add}>
+            + Add policy
+          </button>
+        </div>
+      ) : visible.length === 0 ? (
+        <p className="muted">No policies match this filter.</p>
+      ) : (
+        groups.map((group) => (
+          <section className="record-group" key={group.key}>
+            <div className="record-group-head">
+              <h3>{group.label}</h3>
+              <span className="count">{group.items.length}</span>
+            </div>
+            {group.items.map(({ policy, index }) => (
+              <PolicyCard
+                key={index}
+                policy={policy}
+                index={index}
+                open={expanded === index}
+                usage={usage.get(policy.id) ?? []}
+                duplicateId={
+                  policy.id.trim().length > 0 &&
+                  (idCounts.get(policy.id.trim()) ?? 0) > 1
+                }
+                errors={policyErrors[index] ?? []}
+                onToggle={() =>
+                  setExpanded((current) => (current === index ? null : index))
+                }
+                onUpdate={(patch) => update(index, patch)}
+                onRemove={() => remove(index)}
+              />
+            ))}
+          </section>
+        ))
+      )}
+
+      <PoliciesJsonEditor bundle={bundle} onChange={onChange} />
     </div>
   );
 }

@@ -191,7 +191,9 @@ npm run dev   # http://localhost:5173, token "dev"
 
 The portal calls the control plane through the Vite proxy. It covers draft
 editing (routes, upstreams, policies), validation, publish with a message,
-revision history and rollback.
+revision history and rollback. The Policies tab uses kind-specific forms
+(consumer auth, rate limits, CORS, response headers, legacy inline keys), shows
+which routes use each policy, and keeps a JSON escape hatch per policy.
 
 When building the container image for a cluster namespace other than `default`,
 bake the namespace in, since Vite inlines it at build time:

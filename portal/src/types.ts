@@ -392,10 +392,71 @@ export function newRoute(upstream: string): RouteSpec {
   };
 }
 
-export function newPolicy(): PolicySpec {
+export interface PolicyKindInfo {
+  kind: PolicyKind;
+  label: string;
+  description: string;
+  defaultConfig: Record<string, unknown>;
+  legacy?: boolean;
+}
+
+export const POLICY_KINDS: PolicyKindInfo[] = [
+  {
+    kind: "consumer_auth",
+    label: "Consumer auth",
+    description:
+      "Require a consumer API key or OAuth2 token; optionally gate access by catalog subscription.",
+    defaultConfig: { methods: ["api_key"], subscriptions: true },
+  },
+  {
+    kind: "api_key",
+    label: "Inline API keys",
+    description:
+      "Legacy plaintext keys stored in the draft and revisions. Prefer consumer auth.",
+    defaultConfig: { keys: [] },
+    legacy: true,
+  },
+  {
+    kind: "rate_limit",
+    label: "Rate limit",
+    description: "Fixed-window requests per second, enforced per data-plane instance.",
+    defaultConfig: { rps: 10 },
+  },
+  {
+    kind: "cors",
+    label: "CORS",
+    description: "Allow cross-origin requests from one origin.",
+    defaultConfig: { allowOrigin: "*" },
+  },
+  {
+    kind: "header_transform",
+    label: "Response headers",
+    description: "Add or replace response headers.",
+    defaultConfig: { responseSet: { "x-served-by": "pingoway" } },
+  },
+];
+
+export function policyKindInfo(kind: PolicyKind | string): PolicyKindInfo {
+  return (
+    POLICY_KINDS.find((info) => info.kind === kind) ?? {
+      kind: kind as PolicyKind,
+      label: String(kind),
+      description: "Unknown policy kind",
+      defaultConfig: {},
+    }
+  );
+}
+
+export function defaultPolicyConfig(kind: PolicyKind): Record<string, unknown> {
+  return JSON.parse(
+    JSON.stringify(policyKindInfo(kind).defaultConfig),
+  ) as Record<string, unknown>;
+}
+
+export function newPolicy(kind: PolicyKind = "consumer_auth"): PolicySpec {
   return {
     id: `policy-${Math.random().toString(36).slice(2, 7)}`,
-    kind: "api_key",
-    config: { keys: [] },
+    kind,
+    config: defaultPolicyConfig(kind),
   };
 }
