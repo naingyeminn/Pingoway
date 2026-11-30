@@ -1,5 +1,5 @@
 .PHONY: fmt check test build portal crds run-control run-data \
-	kind-up kind-forward kind-down kind-status metallb oidc-demo keycloak-demo bff-demo consumer-demo oauth-demo gateway-ingress ingress-smoke subscription-demo consumer-self-service-demo revision-limit-demo openapi-demo path-param-demo
+	kind-up kind-forward kind-down kind-status metallb oidc-demo keycloak-demo bff-demo consumer-demo oauth-demo gateway-ingress ingress-smoke subscription-demo consumer-self-service-demo revision-limit-demo openapi-demo path-param-demo versioning-demo
 
 fmt:
 	cargo fmt --all
@@ -66,6 +66,9 @@ openapi-demo:
 
 path-param-demo:
 	./scripts/path-param-demo.sh
+
+versioning-demo:
+	./scripts/versioning-demo.sh
 
 gateway-ingress:
 	./scripts/gateway-ingress.sh

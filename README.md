@@ -773,6 +773,28 @@ The portal's product **Lifecycle** action edits `family`, `version`,
 `deprecated`, `sunsetAt`, and `replacement`. Pre-release versions are hidden
 behind a filter in the developer catalog.
 
+#### Sample versioned APIs
+
+`deploy/samples/versioning/` contains three OpenAPI documents; the idempotent
+demo publishes them on the `edge` gateway:
+
+```bash
+make versioning-demo
+```
+
+| Product | Version | Path |
+| --- | --- | --- |
+| `greetings-v1` | `v1` stable, deprecated | `/v1/greetings` |
+| `greetings-v2beta1` | `v2beta1` beta | `/v2beta1/greetings` |
+| `greetings-v2` | `v2` stable | `/v2/greetings` |
+
+The sample routes add `x-greetings-version`, so routing is visible even though
+the nginx demo upstream returns 404 for these paths. The script also deprecates
+v1 with a 2027-06-01 sunset and replacement `greetings-v2`, verifies that a new
+subscription to v1 returns `409 product_deprecated`, and confirms v2 accepts
+one. In the developer catalog, `greetings-v2beta1` is behind the pre-release
+filter.
+
 ### OpenAPI import
 
 Publishers can import an OpenAPI 3.x JSON or YAML document into a draft:

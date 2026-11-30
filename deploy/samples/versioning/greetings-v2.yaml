@@ -1,0 +1,39 @@
+openapi: 3.0.3
+info:
+  title: Greetings
+  version: 2.0.0
+  description: Stable v2 greeting API. Adds creating greetings and a formal variant.
+servers:
+  - url: https://api.pingoway.test
+paths:
+  /v2/greetings:
+    get:
+      operationId: listGreetingsV2
+      summary: List greetings
+      tags: [greetings]
+    post:
+      operationId: createGreetingV2
+      summary: Create a greeting
+      tags: [greetings]
+  /v2/greetings/{name}:
+    get:
+      operationId: getGreetingV2
+      summary: Get a greeting
+      tags: [greetings]
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+  /v2/greetings/{name}/formal:
+    get:
+      operationId: getFormalGreetingV2
+      summary: Get a formal greeting
+      tags: [greetings]
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string

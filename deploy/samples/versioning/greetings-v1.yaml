@@ -1,0 +1,24 @@
+openapi: 3.0.3
+info:
+  title: Greetings
+  version: 1.0.0
+  description: Stable v1 greeting API. Deprecated in favour of v2.
+servers:
+  - url: https://api.pingoway.test
+paths:
+  /v1/greetings:
+    get:
+      operationId: listGreetingsV1
+      summary: List greetings
+      tags: [greetings]
+  /v1/greetings/{name}:
+    get:
+      operationId: getGreetingV1
+      summary: Get a greeting
+      tags: [greetings]
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string

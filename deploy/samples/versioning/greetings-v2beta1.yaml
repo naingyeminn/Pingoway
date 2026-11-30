@@ -1,0 +1,28 @@
+openapi: 3.0.3
+info:
+  title: Greetings
+  version: 2.0.0-beta.1
+  description: Beta of the v2 greeting API. Adds creating greetings.
+servers:
+  - url: https://api.pingoway.test
+paths:
+  /v2beta1/greetings:
+    get:
+      operationId: listGreetingsV2Beta1
+      summary: List greetings
+      tags: [greetings]
+    post:
+      operationId: createGreetingV2Beta1
+      summary: Create a greeting
+      tags: [greetings]
+  /v2beta1/greetings/{name}:
+    get:
+      operationId: getGreetingV2Beta1
+      summary: Get a greeting
+      tags: [greetings]
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
