@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import AdminApp from "./AdminApp";
 import ConsumerApp from "./ConsumerApp";
+import SpecViewer from "./SpecViewer";
 import {
   ApiError,
   api,
@@ -8,7 +9,6 @@ import {
   getToken,
   loginUrl,
   logout,
-  productOpenApiUrl,
   setToken,
 } from "./api";
 import {
@@ -2580,6 +2580,7 @@ function CatalogPanel({
   const [busy, setBusy] = useState(false);
   const [reimport, setReimport] = useState<ApiProductSummary | null>(null);
   const [docsFor, setDocsFor] = useState<ApiProductSummary | null>(null);
+  const [specFor, setSpecFor] = useState<ApiProductSummary | null>(null);
   const [name, setName] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -2826,14 +2827,13 @@ function CatalogPanel({
                   {product.openapi && (
                     <div className="muted small">
                       {product.operationCount ?? 0} operations ·{" "}
-                      <a
+                      <button
                         className="link"
-                        href={productOpenApiUrl(NAMESPACE, product.name)}
-                        target="_blank"
-                        rel="noreferrer"
+                        type="button"
+                        onClick={() => setSpecFor(product)}
                       >
-                        spec
-                      </a>
+                        raw spec
+                      </button>
                     </div>
                   )}
                 </td>
@@ -2935,6 +2935,15 @@ function CatalogPanel({
             await load();
             onImported?.();
           }}
+        />
+      )}
+
+      {specFor && (
+        <SpecViewer
+          product={specFor.name}
+          namespace={NAMESPACE}
+          title={specFor.title}
+          onClose={() => setSpecFor(null)}
         />
       )}
 

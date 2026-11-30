@@ -6,7 +6,6 @@ import {
   getToken,
   loginUrl,
   logout,
-  myProductOpenApiUrl,
   setToken,
 } from "./api";
 import type {
@@ -20,6 +19,7 @@ import type {
   SubscriptionSummary,
 } from "./types";
 import { formatRoles } from "./types";
+import SpecViewer from "./SpecViewer";
 
 type Notice = { kind: "idle" | "ok" | "error"; text: string };
 type DeveloperView = "credentials" | "catalog" | "subscriptions";
@@ -62,6 +62,7 @@ export default function ConsumerApp() {
   const [productDetail, setProductDetail] =
     useState<ApiProductSummary | null>(null);
   const [productDocs, setProductDocs] = useState(false);
+  const [specOpen, setSpecOpen] = useState(false);
   const [subscriptions, setSubscriptions] = useState<SubscriptionSummary[]>(
     [],
   );
@@ -207,6 +208,7 @@ export default function ConsumerApp() {
       const product = await api.meCatalogProduct(name, selected || undefined);
       setProductDetail(product);
       setProductDocs(docs && Boolean(product.openapi));
+      setSpecOpen(false);
       setView("catalog");
     } catch (err) {
       setProductDetail(null);
@@ -235,6 +237,7 @@ export default function ConsumerApp() {
     window.history.pushState({}, "", "/developer");
     setProductDetail(null);
     setProductDocs(false);
+    setSpecOpen(false);
   }
 
   useEffect(() => {
@@ -952,14 +955,13 @@ export default function ConsumerApp() {
                     {productDetail.openapi && (
                       <li>
                         OpenAPI:{" "}
-                        <a
+                        <button
                           className="link"
-                          href={myProductOpenApiUrl(productDetail.name)}
-                          target="_blank"
-                          rel="noreferrer"
+                          type="button"
+                          onClick={() => setSpecOpen(true)}
                         >
                           raw spec
-                        </a>{" "}
+                        </button>{" "}
                         · {productDetail.operationCount ?? 0} operations
                       </li>
                     )}
@@ -1009,6 +1011,14 @@ export default function ConsumerApp() {
                     </div>
                   ) : null}
                     </>
+                  )}
+                  {specOpen && (
+                    <SpecViewer
+                      product={productDetail.name}
+                      developer
+                      title={productDetail.title}
+                      onClose={() => setSpecOpen(false)}
+                    />
                   )}
                 </>
               ) : (

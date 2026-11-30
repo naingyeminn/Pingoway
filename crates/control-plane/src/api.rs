@@ -2744,20 +2744,39 @@ async fn restore_product_spec(state: &AppState, product: &str, spec: &ApiProduct
     }
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct OpenApiQuery {
+    /// Return `Content-Disposition: attachment` instead of `inline`.
+    /// Accepts `1`, `true`, `yes`, or `on`.
+    #[serde(default)]
+    download: Option<String>,
+}
+
+impl OpenApiQuery {
+    fn download(&self) -> bool {
+        matches!(
+            self.download.as_deref(),
+            Some("1" | "true" | "yes" | "on")
+        )
+    }
+}
+
 async fn get_product_openapi(
     State(state): State<AppState>,
     auth: Auth,
     Path((ns, product)): Path<(String, String)>,
+    Query(query): Query<OpenApiQuery>,
 ) -> Result<Response, ApiError> {
     ensure_namespace(&state, &ns)?;
     auth.require(Role::Viewer)?;
-    openapi_response(&state, &product).await
+    openapi_response(&state, &product, query.download()).await
 }
 
 async fn me_get_product_openapi(
     State(state): State<AppState>,
     auth: Auth,
     Path(product): Path<String>,
+    Query(query): Query<OpenApiQuery>,
 ) -> Result<Response, ApiError> {
     auth.require(Role::Consumer)?;
     let item = state
@@ -2765,20 +2784,25 @@ async fn me_get_product_openapi(
         .product(&product)
         .filter(|product| product.spec.state == ProductState::Published)
         .ok_or_else(|| ApiError::not_found(format!("product `{product}` not found")))?;
-    openapi_response_for(&state, &item).await
+    openapi_response_for(&state, &item, query.download()).await
 }
 
-async fn openapi_response(state: &AppState, product: &str) -> Result<Response, ApiError> {
+async fn openapi_response(
+    state: &AppState,
+    product: &str,
+    download: bool,
+) -> Result<Response, ApiError> {
     let item = state
         .catalog
         .product(product)
         .ok_or_else(|| ApiError::not_found(format!("product `{product}` not found")))?;
-    openapi_response_for(state, &item).await
+    openapi_response_for(state, &item, download).await
 }
 
 async fn openapi_response_for(
     state: &AppState,
     product: &ApiProduct,
+    download: bool,
 ) -> Result<Response, ApiError> {
     let name = product
         .metadata
@@ -2797,14 +2821,20 @@ async fn openapi_response_for(
         .data
         .and_then(|data| data.get("spec").cloned())
         .ok_or_else(|| ApiError::not_found("OpenAPI ConfigMap has no `spec` key"))?;
-    let content_type = if spec.trim_start().starts_with('{') {
-        "application/json"
+    let (content_type, extension) = if spec.trim_start().starts_with('{') {
+        ("application/json", "json")
     } else {
-        "application/yaml"
+        ("application/yaml", "yaml")
     };
+    let disposition = if download { "attachment" } else { "inline" };
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("{disposition}; filename=\"{name}.openapi.{extension}\""),
+        )
+        .header(header::CACHE_CONTROL, "private, no-store")
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .body(Body::from(spec))
         .map_err(|err| {

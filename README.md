@@ -798,7 +798,14 @@ The raw document is available at:
 ```text
 GET /v1/namespaces/{ns}/catalog/{product}/openapi
 GET /v1/me/catalog/{product}/openapi
+GET …/openapi?download=1
 ```
+
+The portal's **raw spec** action fetches the document with the current session,
+so it works with both Keycloak and pasted-token auth, and offers copy, download,
+and open-in-new-tab. Direct API responses carry a filename in
+`Content-Disposition` and `Cache-Control: private, no-store`; `?download=1`
+switches the disposition to `attachment`.
 
 The portal includes an embedded **API reference** (Swagger UI) for imported
 products. Developers switch to it from a product page, or open

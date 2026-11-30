@@ -1520,3 +1520,91 @@ html.dark-mode .api-docs .swagger-ui select {
 html.dark-mode .api-docs .swagger-ui .filter .operation-filter-input {
   background: var(--panel-2);
 }
+
+/* Raw OpenAPI spec viewer */
+.spec-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(8, 10, 14, 0.72);
+}
+
+.spec-panel {
+  width: min(1100px, 100%);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.5);
+}
+
+.spec-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.spec-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.spec-format {
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel-2);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.spec-format.json {
+  color: var(--accent);
+  border-color: rgba(110, 168, 254, 0.35);
+}
+
+.spec-format.yaml {
+  color: var(--warn);
+  border-color: rgba(251, 191, 36, 0.35);
+}
+
+.spec-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.spec-actions button {
+  width: auto;
+  padding: 5px 10px;
+}
+
+.spec-raw {
+  max-height: 62vh;
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #0b0e14;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  tab-size: 2;
+}
