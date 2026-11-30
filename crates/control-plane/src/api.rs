@@ -33,6 +33,7 @@ use crate::crd::{
 use crate::error::ApiError;
 use crate::openapi_diff::{self, Existing, PlanInput, SpecDiff};
 use crate::state::AppState;
+use crate::version::ApiVersion;
 
 pub async fn serve(state: AppState) -> anyhow::Result<()> {
     let api = Router::new()
@@ -1771,6 +1772,14 @@ struct CreateProductRequest {
     description: Option<String>,
     #[serde(default)]
     version: Option<String>,
+    #[serde(default)]
+    family: Option<String>,
+    #[serde(default)]
+    deprecated: Option<bool>,
+    #[serde(default)]
+    sunset_at: Option<String>,
+    #[serde(default)]
+    replacement: Option<String>,
     gateway: String,
     #[serde(default)]
     routes: Vec<String>,
@@ -1791,6 +1800,14 @@ struct UpdateProductRequest {
     description: Option<String>,
     #[serde(default)]
     version: Option<String>,
+    #[serde(default)]
+    family: Option<String>,
+    #[serde(default)]
+    deprecated: Option<bool>,
+    #[serde(default)]
+    sunset_at: Option<String>,
+    #[serde(default)]
+    replacement: Option<String>,
     #[serde(default)]
     routes: Option<Vec<String>>,
     #[serde(default)]
@@ -1821,6 +1838,108 @@ fn parse_subscription_phase(value: Option<&str>) -> Result<Option<SubscriptionPh
             )
         }),
     }
+}
+
+fn resolve_family(name: &str, family: Option<&str>) -> String {
+    family
+        .map(str::trim)
+        .filter(|family| !family.is_empty())
+        .unwrap_or(name)
+        .to_string()
+}
+
+fn normalize_product_version(raw: &str) -> Result<String, ApiError> {
+    ApiVersion::normalize(raw).ok_or_else(|| {
+        ApiError::bad_request(format!(
+            "version `{raw}` must look like `v1`, `v1beta2`, `v2alpha1`, or a semver pre-release"
+        ))
+    })
+}
+
+async fn ensure_unique_version(
+    state: &AppState,
+    family: &str,
+    version: &str,
+    exclude: Option<&str>,
+) -> Result<(), ApiError> {
+    let products = state.product_api().list(&ListParams::default()).await?;
+    for product in products.items {
+        let name = product.metadata.name.as_deref().unwrap_or_default();
+        if Some(name) == exclude {
+            continue;
+        }
+        let other_family = if product.spec.family.trim().is_empty() {
+            name
+        } else {
+            product.spec.family.as_str()
+        };
+        if other_family == family && product.spec.version == version {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "version_exists",
+                format!("`{family}` already has a `{version}` product (`{name}`)"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Every route in a URI-versioned product must live under `/<version>`.
+async fn ensure_routes_under_version(
+    state: &AppState,
+    gateway: &str,
+    routes: &[String],
+    version: &str,
+) -> Result<(), ApiError> {
+    let Ok(parsed) = ApiVersion::parse(version) else {
+        // Legacy free-form versions are metadata only.
+        return Ok(());
+    };
+    let prefix = format!("/{}", parsed.canonical());
+    let gateway = state
+        .gateway_api()
+        .get(gateway)
+        .await
+        .map_err(|_| ApiError::not_found(format!("gateway `{gateway}` not found")))?;
+
+    let mut mismatched = Vec::new();
+    for id in routes {
+        let Some(route) = gateway
+            .spec
+            .bundle
+            .routes
+            .iter()
+            .find(|route| &route.id == id)
+        else {
+            continue;
+        };
+        let path = route.path_prefix.trim_end_matches('/');
+        if path != prefix && !path.starts_with(&format!("{prefix}/")) {
+            mismatched.push(format!("`{}` uses `{}`", id, route.path_prefix));
+        }
+    }
+    if mismatched.is_empty() {
+        return Ok(());
+    }
+    Err(ApiError::bad_request(format!(
+        "version `{version}` requires every route to start with `{prefix}`; {}",
+        mismatched.join(", ")
+    )))
+}
+
+/// The single URI version shared by every imported path, if there is one.
+fn common_path_version(groups: &[crate::openapi::RouteGroup]) -> Option<String> {
+    let mut version: Option<ApiVersion> = None;
+    for group in groups {
+        let first = group.path.trim_start_matches('/').split('/').next()?;
+        let parsed = ApiVersion::parse(first).ok()?;
+        match version {
+            Some(existing) if existing != parsed => return None,
+            Some(_) => {}
+            None => version = Some(parsed),
+        }
+    }
+    version.map(ApiVersion::canonical)
 }
 
 fn normalize_route_ids(routes: &[String]) -> Vec<String> {
@@ -1883,6 +2002,12 @@ async fn validate_product_routes(
 
 fn product_summary(product: &ApiProduct, state: &AppState) -> Value {
     let name = product.metadata.name.clone().unwrap_or_default();
+    let family = if product.spec.family.trim().is_empty() {
+        name.clone()
+    } else {
+        product.spec.family.clone()
+    };
+    let version = crate::version::ApiVersion::parse(&product.spec.version).ok();
     let subscriptions = state.catalog.subscriptions_for_product(&name);
     let count = |phase: SubscriptionPhase| {
         subscriptions
@@ -1903,6 +2028,14 @@ fn product_summary(product: &ApiProduct, state: &AppState) -> Value {
         "title": product.spec.title,
         "description": product.spec.description,
         "version": product.spec.version,
+        "family": family,
+        "major": version.map(|value| value.major),
+        "stability": version.map(|value| value.stability.as_str()),
+        "ordinal": version.and_then(|value| value.ordinal),
+        "prerelease": version.map(|value| value.is_prerelease()),
+        "deprecated": product.spec.deprecated,
+        "sunsetAt": product.spec.sunset_at,
+        "replacement": product.spec.replacement,
         "gateway": product.spec.gateway,
         "routes": product.spec.routes,
         "docsUrl": product.spec.docs_url,
@@ -1997,6 +2130,8 @@ struct ImportOpenApiRequest {
     upstream: String,
     name: String,
     #[serde(default)]
+    family: Option<String>,
+    #[serde(default)]
     title: Option<String>,
     #[serde(default)]
     host: Option<String>,
@@ -2053,6 +2188,33 @@ async fn import_openapi(
 
     let parsed = crate::openapi::parse_spec(&body.spec)
         .map_err(|message| ApiError::bad_request(format!("invalid OpenAPI spec: {message}")))?;
+    let path_version = common_path_version(&parsed.groups);
+    let version = path_version
+        .clone()
+        .unwrap_or_else(|| parsed.version.clone());
+    let family = resolve_family(&name, body.family.as_deref());
+    ensure_unique_version(&state, &family, &version, None).await?;
+
+    let mut warnings = parsed.warnings.clone();
+    if path_version.is_none() {
+        warnings.push(
+            "paths are not prefixed with an API version; the product version is metadata only"
+                .to_string(),
+        );
+    } else if let Some(normalized) = ApiVersion::normalize(&parsed.version) {
+        if normalized != version {
+            warnings.push(format!(
+                "spec info.version `{}` does not match the path version `{version}`",
+                parsed.version
+            ));
+        }
+    } else if !parsed.version.trim().is_empty() {
+        warnings.push(format!(
+            "spec info.version `{}` could not be normalized; using `{version}`",
+            parsed.version
+        ));
+    }
+
     let host = body
         .host
         .as_deref()
@@ -2109,6 +2271,7 @@ async fn import_openapi(
         })
         .collect();
     let route_ids: Vec<String> = routes.iter().map(|route| route.id.clone()).collect();
+    ensure_routes_under_version(&state, &gateway_name, &route_ids, &version).await?;
 
     let mut bundle = gateway.spec.bundle.clone();
     let route_ids_set: BTreeSet<&str> = bundle
@@ -2174,7 +2337,8 @@ async fn import_openapi(
         spec: ApiProductSpec {
             title,
             description: parsed.description,
-            version: parsed.version,
+            version,
+            family,
             gateway: gateway_name.clone(),
             routes: route_ids.clone(),
             docs_url: parsed.docs_url,
@@ -2187,6 +2351,9 @@ async fn import_openapi(
             openapi_host: host.clone(),
             openapi_upstream: upstream.clone(),
             openapi_policies: policies.clone(),
+            deprecated: false,
+            sunset_at: None,
+            replacement: String::new(),
         },
     };
 
@@ -2232,7 +2399,7 @@ async fn import_openapi(
             "product": product_summary(&created, &state),
             "routes": route_ids,
             "operations": created.spec.operations.len(),
-            "warnings": parsed.warnings,
+            "warnings": warnings,
         })),
     ))
 }
@@ -2280,6 +2447,7 @@ struct ReimportPlan {
     policies: Vec<String>,
     title: String,
     description: String,
+    version: String,
     docs_url: String,
     hash: String,
     managed: BTreeSet<String>,
@@ -2336,8 +2504,47 @@ async fn prepare_reimport(
         )));
     }
 
-    let parsed = crate::openapi::parse_spec(&body.spec)
+    let mut parsed = crate::openapi::parse_spec(&body.spec)
         .map_err(|message| ApiError::bad_request(format!("invalid OpenAPI spec: {message}")))?;
+
+    let path_version = common_path_version(&parsed.groups);
+    if let Some(detected) = path_version.as_deref() {
+        if detected != product.spec.version {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "version_mismatch",
+                format!(
+                    "spec paths use `{detected}` but product `{product_name}` is `{}`; create a new product for a new version",
+                    product.spec.version
+                ),
+            ));
+        }
+    } else if ApiVersion::parse(&product.spec.version).is_ok() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "version_prefix_missing",
+            format!(
+                "product `{product_name}` is URI-versioned (`{}`); spec paths must start with `/{}`",
+                product.spec.version, product.spec.version
+            ),
+        ));
+    }
+
+    if path_version.is_none() {
+        parsed.warnings.push(
+            "paths are not prefixed with an API version; the product version is metadata only"
+                .to_string(),
+        );
+    } else if let Some(normalized) = ApiVersion::normalize(&parsed.version) {
+        if normalized != product.spec.version {
+            parsed.warnings.push(format!(
+                "spec info.version `{}` does not match the path version `{}`",
+                parsed.version, product.spec.version
+            ));
+        }
+    }
+
+    let version = path_version.unwrap_or_else(|| parsed.version.clone());
 
     let gateway = state
         .gateway_api()
@@ -2419,6 +2626,7 @@ async fn prepare_reimport(
         policies: &policies,
         title: Some(&title),
         description: Some(&description),
+        version: Some(&version),
         prune: body.prune,
     });
 
@@ -2433,6 +2641,7 @@ async fn prepare_reimport(
         policies,
         title,
         description,
+        version,
         docs_url,
         hash,
         managed,
@@ -2575,7 +2784,7 @@ async fn reimport_openapi(
     let product_patch = json!({
         "title": prepared.title,
         "description": prepared.description,
-        "version": prepared.parsed.version,
+        "version": prepared.version,
         "docsUrl": prepared.docs_url,
         "routes": next_product_routes,
         "operations": prepared.parsed.operations,
@@ -2754,10 +2963,7 @@ struct OpenApiQuery {
 
 impl OpenApiQuery {
     fn download(&self) -> bool {
-        matches!(
-            self.download.as_deref(),
-            Some("1" | "true" | "yes" | "on")
-        )
+        matches!(self.download.as_deref(), Some("1" | "true" | "yes" | "on"))
     }
 }
 
@@ -2881,6 +3087,25 @@ async fn create_product(
     let routes = validate_product_routes(&state, body.gateway.trim(), &routes).await?;
     let product_state = parse_product_state(body.state.as_deref(), ProductState::Draft)?;
 
+    let version = normalize_product_version(
+        body.version
+            .as_deref()
+            .filter(|version| !version.trim().is_empty())
+            .unwrap_or("v1"),
+    )?;
+    let family = resolve_family(&name, body.family.as_deref());
+    ensure_unique_version(&state, &family, &version, None).await?;
+    ensure_routes_under_version(&state, body.gateway.trim(), &routes, &version).await?;
+    let deprecated = body.deprecated.unwrap_or(false);
+    let sunset_at = body
+        .sunset_at
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| value.trim().to_string());
+    let replacement = body
+        .replacement
+        .map(|value| value.trim().to_string())
+        .unwrap_or_default();
+
     let title = body
         .title
         .filter(|title| !title.trim().is_empty())
@@ -2894,10 +3119,8 @@ async fn create_product(
         spec: ApiProductSpec {
             title,
             description: body.description.unwrap_or_default(),
-            version: body
-                .version
-                .filter(|version| !version.trim().is_empty())
-                .unwrap_or_else(|| "v1".to_string()),
+            version,
+            family,
             gateway: body.gateway.trim().to_string(),
             routes,
             docs_url: body.docs_url.unwrap_or_default(),
@@ -2910,6 +3133,9 @@ async fn create_product(
             openapi_host: String::new(),
             openapi_upstream: String::new(),
             openapi_policies: Vec::new(),
+            deprecated,
+            sunset_at,
+            replacement,
         },
     };
 
@@ -2941,6 +3167,15 @@ async fn update_product(
     auth.require(Role::Publisher)?;
 
     let existing = state.product_api().get(&product).await?;
+    let next_version = match body.version.as_deref() {
+        Some(value) => normalize_product_version(value)?,
+        None => existing.spec.version.clone(),
+    };
+    let next_family = match body.family.as_deref() {
+        Some(value) => resolve_family(&product, Some(value)),
+        None => resolve_family(&product, Some(&existing.spec.family)),
+    };
+
     let mut spec = serde_json::Map::new();
 
     if let Some(title) = body.title {
@@ -2953,12 +3188,25 @@ async fn update_product(
     if let Some(description) = body.description {
         spec.insert("description".into(), json!(description));
     }
-    if let Some(version) = body.version {
-        let version = version.trim().to_string();
-        if version.is_empty() {
-            return Err(ApiError::bad_request("version must not be empty"));
+    if body.version.is_some() {
+        spec.insert("version".into(), json!(next_version.clone()));
+    }
+    if body.family.is_some() {
+        spec.insert("family".into(), json!(next_family.clone()));
+    }
+    if let Some(deprecated) = body.deprecated {
+        spec.insert("deprecated".into(), json!(deprecated));
+    }
+    if let Some(sunset_at) = body.sunset_at {
+        let value = sunset_at.trim();
+        if value.is_empty() {
+            spec.insert("sunsetAt".into(), Value::Null);
+        } else {
+            spec.insert("sunsetAt".into(), json!(value));
         }
-        spec.insert("version".into(), json!(version));
+    }
+    if let Some(replacement) = body.replacement {
+        spec.insert("replacement".into(), json!(replacement.trim()));
     }
     if let Some(docs_url) = body.docs_url {
         spec.insert("docsUrl".into(), json!(docs_url));
@@ -2972,6 +3220,18 @@ async fn update_product(
         }
         None => existing.spec.routes.clone(),
     };
+
+    let version_changed = next_version != existing.spec.version;
+    let family_changed = next_family != existing.spec.family;
+    if version_changed || family_changed {
+        ensure_unique_version(&state, &next_family, &next_version, Some(&product)).await?;
+    }
+    // Legacy products may have a URI-shaped version with unversioned routes.
+    // Only enforce the prefix when the version changes or routes are edited.
+    if version_changed || body.routes.is_some() {
+        ensure_routes_under_version(&state, &next_gateway, &next_routes, &next_version).await?;
+    }
+
     let next_state = parse_product_state(body.state.as_deref(), existing.spec.state)?;
     if next_state == ProductState::Published && next_routes.is_empty() {
         return Err(ApiError::bad_request(
@@ -2980,16 +3240,14 @@ async fn update_product(
     }
 
     let next_listed = body.listed.unwrap_or(existing.spec.listed);
-    if !spec.is_empty() || body.routes.is_some() || body.state.is_some() || body.listed.is_some() {
-        if body.routes.is_some() {
-            spec.insert("routes".into(), json!(next_routes));
-        }
-        if body.state.is_some() {
-            spec.insert("state".into(), json!(next_state.as_str()));
-        }
-        if body.listed.is_some() {
-            spec.insert("listed".into(), json!(next_listed));
-        }
+    if body.routes.is_some() {
+        spec.insert("routes".into(), json!(next_routes));
+    }
+    if body.state.is_some() {
+        spec.insert("state".into(), json!(next_state.as_str()));
+    }
+    if body.listed.is_some() {
+        spec.insert("listed".into(), json!(next_listed));
     }
     if spec.is_empty() {
         return Err(ApiError::bad_request("nothing to update"));
@@ -3499,13 +3757,28 @@ async fn me_create_subscription(
     let consumer = require_owned_consumer(&state, &auth, body.consumer.trim()).await?;
     let consumer_name = consumer.metadata.name.clone().unwrap_or_default();
     let product_name = body.product.trim().to_string();
-    state
+    let product = state
         .catalog
         .product(&product_name)
         .filter(|product| product.spec.state == ProductState::Published)
         .ok_or_else(|| {
             ApiError::not_found(format!("published product `{product_name}` not found"))
         })?;
+
+    if product.spec.deprecated {
+        let replacement = product.spec.replacement.trim();
+        let message = if replacement.is_empty() {
+            format!("`{product_name}` is deprecated and no longer accepts new subscriptions")
+        } else {
+            format!("`{product_name}` is deprecated; subscribe to `{replacement}` instead")
+        };
+        let mut error = ApiError::new(StatusCode::CONFLICT, "product_deprecated", message);
+        error.details = Some(json!({
+            "replacement": product.spec.replacement,
+            "sunsetAt": product.spec.sunset_at,
+        }));
+        return Err(error);
+    }
 
     let name = format!("sub-{consumer_name}-{product_name}");
     let message = body.message.trim().to_string();

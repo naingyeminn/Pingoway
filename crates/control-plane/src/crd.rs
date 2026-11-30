@@ -153,6 +153,9 @@ pub struct ApiProductSpec {
     pub description: String,
     #[serde(default = "default_version")]
     pub version: String,
+    /// Groups versions of the same API, for example `orders`.
+    #[serde(default)]
+    pub family: String,
     /// Gateway whose routes this product exposes.
     pub gateway: String,
     /// Route ids from the gateway's draft/active bundle.
@@ -175,6 +178,15 @@ pub struct ApiProductSpec {
     /// blake3 hash of the imported spec.
     #[serde(default)]
     pub openapi_hash: String,
+    /// Keep serving existing subscriptions, but reject new ones.
+    #[serde(default)]
+    pub deprecated: bool,
+    /// Announced retirement date, RFC 3339 date or timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sunset_at: Option<String>,
+    /// Product new consumers should migrate to.
+    #[serde(default)]
+    pub replacement: String,
     /// Every route generated from the spec, including routes the publisher
     /// hid from the product. This is the authoritative managed set for
     /// reimports and cleanup.
@@ -214,6 +226,7 @@ impl Default for ApiProductSpec {
             title: String::new(),
             description: String::new(),
             version: default_version(),
+            family: String::new(),
             gateway: String::new(),
             routes: Vec::new(),
             docs_url: String::new(),
@@ -222,6 +235,9 @@ impl Default for ApiProductSpec {
             operations: Vec::new(),
             openapi_config_map: String::new(),
             openapi_hash: String::new(),
+            deprecated: false,
+            sunset_at: None,
+            replacement: String::new(),
             openapi_routes: Vec::new(),
             openapi_host: String::new(),
             openapi_upstream: String::new(),

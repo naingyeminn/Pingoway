@@ -733,6 +733,46 @@ a revocation propagates without a publish step and cannot be rolled back by a
 lagging control-plane replica. Grants are filtered to routes that exist in the
 active revision.
 
+### API versioning
+
+Versions live in the URI path, as a whole first segment:
+
+```text
+/v1/orders
+/v1beta2/orders
+/v2alpha1/orders
+```
+
+Accepted version strings:
+
+```text
+v<major>[alpha|beta|rc<ordinal>]
+```
+
+`v1`, `v1beta2`, `v2alpha1`, and `v2rc1` are valid. Semver pre-releases such as
+`2.0.0-beta.1` normalize to `v2beta1`.
+
+The catalog stores one product per version string and groups them by `family`
+(`orders-v1`, `orders-v2beta1`, `orders-v2` with `family: orders`). Ordering is
+major descending, then stability (`stable` > `rc` > `beta` > `alpha`), then
+ordinal descending. `latest` means the highest stable version; pre-releases are
+opt-in in the developer catalog.
+
+Rules:
+
+- every route in a versioned product must start with `/<version>`;
+- `(family, version)` is unique;
+- reimporting a different version into an existing product returns
+  `409 version_mismatch`; create a new product instead;
+- breaking changes within one version create a new version string;
+- deprecated versions remain published so existing subscriptions keep working,
+  but new subscriptions return `409 product_deprecated`;
+- `sunsetAt` and `replacement` drive the developer migration banner.
+
+The portal's product **Lifecycle** action edits `family`, `version`,
+`deprecated`, `sunsetAt`, and `replacement`. Pre-release versions are hidden
+behind a filter in the developer catalog.
+
 ### OpenAPI import
 
 Publishers can import an OpenAPI 3.x JSON or YAML document into a draft:

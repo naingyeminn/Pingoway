@@ -1608,3 +1608,42 @@ html.dark-mode .api-docs .swagger-ui .filter .operation-filter-input {
   line-height: 1.5;
   tab-size: 2;
 }
+
+/* API version stability badges */
+.stability {
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.stability-stable {
+  color: var(--ok);
+  border-color: rgba(74, 222, 128, 0.35);
+}
+
+.stability-rc {
+  color: var(--accent);
+  border-color: rgba(110, 168, 254, 0.35);
+}
+
+.stability-beta {
+  color: var(--warn);
+  border-color: rgba(251, 191, 36, 0.35);
+}
+
+.stability-alpha {
+  color: var(--error);
+  border-color: rgba(248, 113, 113, 0.35);
+}
+
+.stability-deprecated {
+  color: var(--error);
+  border-color: rgba(248, 113, 113, 0.35);
+}

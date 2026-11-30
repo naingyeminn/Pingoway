@@ -13,6 +13,7 @@ mod oauth;
 mod openapi;
 mod openapi_diff;
 mod state;
+mod version;
 
 use tracing_subscriber::EnvFilter;
 

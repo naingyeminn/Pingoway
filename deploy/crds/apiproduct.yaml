@@ -51,6 +51,9 @@ spec:
                   type: string
                   maxLength: 32
                   default: v1
+                family:
+                  type: string
+                  maxLength: 63
                 gateway:
                   type: string
                   minLength: 1
@@ -120,3 +123,12 @@ spec:
                   items:
                     type: string
                     maxLength: 128
+                deprecated:
+                  type: boolean
+                  default: false
+                sunsetAt:
+                  type: string
+                  maxLength: 64
+                replacement:
+                  type: string
+                  maxLength: 63

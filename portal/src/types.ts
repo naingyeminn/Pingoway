@@ -264,6 +264,14 @@ export interface ApiProductSummary {
   title: string;
   description: string;
   version: string;
+  family?: string;
+  major?: number | null;
+  stability?: "alpha" | "beta" | "rc" | "stable" | null;
+  ordinal?: number | null;
+  prerelease?: boolean;
+  deprecated?: boolean;
+  sunsetAt?: string | null;
+  replacement?: string;
   gateway: string;
   routes: string[];
   docsUrl: string;

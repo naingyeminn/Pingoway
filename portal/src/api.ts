@@ -191,6 +191,7 @@ export const api = {
       gateway: string;
       upstream: string;
       name: string;
+      family?: string;
       title?: string;
       host?: string;
       policies?: string[];
@@ -511,11 +512,15 @@ export const api = {
       title: string;
       description?: string;
       version?: string;
+      family?: string;
       gateway: string;
       routes: string[];
       docsUrl?: string;
       state?: "draft" | "published";
       listed?: boolean;
+      deprecated?: boolean;
+      sunsetAt?: string;
+      replacement?: string;
     },
   ) {
     return request<ApiProductSummary>(
@@ -531,10 +536,14 @@ export const api = {
       title?: string;
       description?: string;
       version?: string;
+      family?: string;
       routes?: string[];
       docsUrl?: string;
       state?: "draft" | "published";
       listed?: boolean;
+      deprecated?: boolean;
+      sunsetAt?: string | null;
+      replacement?: string;
     },
   ) {
     return request<ApiProductSummary>(

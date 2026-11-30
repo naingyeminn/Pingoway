@@ -24,6 +24,37 @@ import SpecViewer from "./SpecViewer";
 type Notice = { kind: "idle" | "ok" | "error"; text: string };
 type DeveloperView = "credentials" | "catalog" | "subscriptions";
 
+function stabilityRank(stability?: string | null): number {
+  switch (stability) {
+    case "stable":
+      return 3;
+    case "rc":
+      return 2;
+    case "beta":
+      return 1;
+    case "alpha":
+      return 0;
+    default:
+      return 3;
+  }
+}
+
+function sortedCatalog(
+  products: ApiProductSummary[],
+  includePrerelease: boolean,
+): ApiProductSummary[] {
+  return [...products]
+    .filter((product) => includePrerelease || !product.prerelease)
+    .sort((a, b) => {
+      const familyA = a.family ?? a.name;
+      const familyB = b.family ?? b.name;
+      if (familyA !== familyB) return familyA.localeCompare(familyB);
+      const rank = stabilityRank(b.stability) - stabilityRank(a.stability);
+      if (rank !== 0) return rank;
+      return (b.major ?? 0) - (a.major ?? 0);
+    });
+}
+
 const ApiDocs = lazy(() => import("./ApiDocs"));
 
 function directProductPath(): { name: string; docs: boolean } | null {
@@ -96,6 +127,7 @@ export default function ConsumerApp() {
     useState<ApiProductSummary | null>(null);
   const [productDocs, setProductDocs] = useState(false);
   const [specOpen, setSpecOpen] = useState(false);
+  const [showPrerelease, setShowPrerelease] = useState(false);
   const [subscriptions, setSubscriptions] = useState<SubscriptionSummary[]>(
     [],
   );
@@ -1025,8 +1057,38 @@ export default function ConsumerApp() {
                   </button>
                   <h3>
                     {productDetail.title}{" "}
-                    <span className="muted small">{productDetail.version}</span>
+                    <span className="muted small">{productDetail.version}</span>{" "}
+                    {productDetail.stability && (
+                      <span
+                        className={`stability stability-${productDetail.stability}`}
+                      >
+                        {productDetail.stability}
+                      </span>
+                    )}{" "}
+                    {productDetail.deprecated && (
+                      <span className="stability stability-deprecated">
+                        deprecated
+                      </span>
+                    )}
                   </h3>
+                  {productDetail.prerelease && (
+                    <div className="notice">
+                      This is a pre-release version. It may change without a
+                      compatibility guarantee.
+                    </div>
+                  )}
+                  {productDetail.deprecated && (
+                    <div className="notice error">
+                      This version is deprecated
+                      {productDetail.sunsetAt
+                        ? ` and retires on ${productDetail.sunsetAt}`
+                        : ""}
+                      .
+                      {productDetail.replacement
+                        ? ` Migrate to ${productDetail.replacement}.`
+                        : " New subscriptions are closed."}
+                    </div>
+                  )}
                   {productDetail.openapi && (
                     <div className="docs-tabs">
                       <button
@@ -1134,10 +1196,28 @@ export default function ConsumerApp() {
                         </table>
                       </>
                     )}
-                  {!productDetail.subscription ||
-                  productDetail.subscription.phase === "rejected" ||
-                  productDetail.subscription.phase === "revoked" ||
-                  productDetail.subscription.phase === "cancelled" ? (
+                  {productDetail.deprecated ? (
+                    <div className="actions">
+                      <button disabled>Deprecated</button>
+                      {productDetail.replacement && (
+                        <button
+                          className="primary"
+                          onClick={() => {
+                            const name = productDetail.replacement;
+                            if (!name) return;
+                            setView("catalog");
+                            window.history.pushState({}, "", productPath(name));
+                            void loadProduct(name);
+                          }}
+                        >
+                          Open {productDetail.replacement}
+                        </button>
+                      )}
+                    </div>
+                  ) : !productDetail.subscription ||
+                    productDetail.subscription.phase === "rejected" ||
+                    productDetail.subscription.phase === "revoked" ||
+                    productDetail.subscription.phase === "cancelled" ? (
                     <div className="actions">
                       <button
                         className="primary"
@@ -1172,12 +1252,36 @@ export default function ConsumerApp() {
                       Select one of your consumers first to subscribe.
                     </div>
                   )}
+                  {products.some((product) => product.prerelease) && (
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={showPrerelease}
+                        onChange={(event) =>
+                          setShowPrerelease(event.target.checked)
+                        }
+                      />
+                      show pre-release versions
+                    </label>
+                  )}
                   <div className="product-grid">
-                    {products.map((product) => (
+                    {sortedCatalog(products, showPrerelease).map((product) => (
                       <div className="card product-card" key={product.name}>
                         <div className="product-head">
                           <strong>{product.title}</strong>
                           <span className="muted small">{product.version}</span>
+                          {product.stability && (
+                            <span
+                              className={`stability stability-${product.stability}`}
+                            >
+                              {product.stability}
+                            </span>
+                          )}
+                          {product.deprecated && (
+                            <span className="stability stability-deprecated">
+                              deprecated
+                            </span>
+                          )}
                           {product.subscription && (
                             <span
                               className={`phase phase-${subscriptionPhaseClass(product.subscription.phase)}`}
@@ -1218,10 +1322,12 @@ export default function ConsumerApp() {
                           >
                             Details
                           </a>
-                          {!product.subscription ||
-                          product.subscription.phase === "rejected" ||
-                          product.subscription.phase === "revoked" ||
-                          product.subscription.phase === "cancelled" ? (
+                          {product.deprecated ? (
+                            <button disabled>Deprecated</button>
+                          ) : !product.subscription ||
+                            product.subscription.phase === "rejected" ||
+                            product.subscription.phase === "revoked" ||
+                            product.subscription.phase === "cancelled" ? (
                             <button
                               className="primary"
                               disabled={busy || !selected}

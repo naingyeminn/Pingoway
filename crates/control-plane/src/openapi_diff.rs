@@ -143,6 +143,8 @@ pub struct PlanInput<'a> {
     pub title: Option<&'a str>,
     /// Optional description override; defaults to the spec description.
     pub description: Option<&'a str>,
+    /// Optional version override; defaults to the spec version.
+    pub version: Option<&'a str>,
     pub prune: bool,
 }
 
@@ -381,7 +383,7 @@ fn metadata_diff(
 ) -> MetadataDiff {
     let title = input.title.unwrap_or(&input.parsed.title);
     let description = input.description.unwrap_or(&input.parsed.description);
-    let version = &input.parsed.version;
+    let version = input.version.unwrap_or(&input.parsed.version);
 
     MetadataDiff {
         title: (previous_title != title).then(|| Change {
@@ -394,7 +396,7 @@ fn metadata_diff(
         }),
         version: (previous_version != version).then(|| Change {
             from: previous_version.to_string(),
-            to: version.clone(),
+            to: version.to_string(),
         }),
     }
 }
@@ -610,6 +612,7 @@ mod tests {
             policies: &[],
             title: None,
             description: None,
+            version: None,
             prune,
         })
     }

@@ -2581,10 +2581,14 @@ function CatalogPanel({
   const [reimport, setReimport] = useState<ApiProductSummary | null>(null);
   const [docsFor, setDocsFor] = useState<ApiProductSummary | null>(null);
   const [specFor, setSpecFor] = useState<ApiProductSummary | null>(null);
+  const [lifecycleFor, setLifecycleFor] = useState<ApiProductSummary | null>(
+    null,
+  );
   const [name, setName] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [version, setVersion] = useState("v1");
+  const [family, setFamily] = useState("");
   const [routes, setRoutes] = useState<string[]>([]);
   const [docsUrl, setDocsUrl] = useState("");
 
@@ -2630,6 +2634,7 @@ function CatalogPanel({
         title: title.trim() || name.trim(),
         description: description.trim(),
         version: version.trim() || "v1",
+        family: family.trim() || undefined,
         gateway,
         routes,
         docsUrl: docsUrl.trim(),
@@ -2640,6 +2645,7 @@ function CatalogPanel({
       setTitle("");
       setDescription("");
       setVersion("v1");
+      setFamily("");
       setRoutes([]);
       setDocsUrl("");
       setNotice({
@@ -2756,7 +2762,15 @@ function CatalogPanel({
             <Field label="Version">
               <input
                 value={version}
+                placeholder="v1, v1beta2, v2alpha1"
                 onChange={(event) => setVersion(event.target.value)}
+              />
+            </Field>
+            <Field label="Family">
+              <input
+                value={family}
+                placeholder="defaults to the product name"
+                onChange={(event) => setFamily(event.target.value)}
               />
             </Field>
             <Field label="Docs URL">
@@ -2774,6 +2788,10 @@ function CatalogPanel({
               onChange={(event) => setDescription(event.target.value)}
             />
           </Field>
+          <p className="muted small">
+            URI versioning: every selected route must start with{" "}
+            <code>/{version.trim() || "v1"}</code>.
+          </p>
           <div className="route-picker">
             <span className="muted small">Routes in this product</span>
             {routeIds.length === 0 ? (
@@ -2821,9 +2839,22 @@ function CatalogPanel({
                 <td>
                   <div>
                     <strong>{product.title}</strong>{" "}
-                    <span className="muted small">{product.version}</span>
+                    <span className="muted small">{product.version}</span>{" "}
+                    {product.stability && (
+                      <span className={`stability stability-${product.stability}`}>
+                        {product.stability}
+                      </span>
+                    )}{" "}
+                    {product.deprecated && (
+                      <span className="stability stability-deprecated">
+                        deprecated
+                      </span>
+                    )}
                   </div>
                   <div className="muted small mono">{product.name}</div>
+                  {product.family && product.family !== product.name && (
+                    <div className="muted small">family · {product.family}</div>
+                  )}
                   {product.openapi && (
                     <div className="muted small">
                       {product.operationCount ?? 0} operations ·{" "}
@@ -2866,6 +2897,12 @@ function CatalogPanel({
                 </td>
                 <td>
                   <div className="row-actions">
+                    <button
+                      className="link"
+                      onClick={() => setLifecycleFor(product)}
+                    >
+                      Lifecycle
+                    </button>
                     {product.openapi && (
                       <button
                         className="link"
@@ -2947,6 +2984,19 @@ function CatalogPanel({
         />
       )}
 
+      {lifecycleFor && (
+        <ProductLifecycleDialog
+          product={lifecycleFor}
+          products={products}
+          onClose={() => setLifecycleFor(null)}
+          onSaved={async (message) => {
+            setLifecycleFor(null);
+            setNotice({ kind: "ok", text: message });
+            await load();
+          }}
+        />
+      )}
+
       {docsFor && (
         <div className="card reimport">
           <div className="spread">
@@ -2962,6 +3012,145 @@ function CatalogPanel({
           </Suspense>
         </div>
       )}
+
+      {notice.text && <div className={`notice ${notice.kind}`}>{notice.text}</div>}
+    </div>
+  );
+}
+
+function ProductLifecycleDialog({
+  product,
+  products,
+  onClose,
+  onSaved,
+}: {
+  product: ApiProductSummary;
+  products: ApiProductSummary[];
+  onClose: () => void;
+  onSaved: (message: string) => void | Promise<void>;
+}) {
+  const [family, setFamily] = useState(product.family ?? product.name);
+  const [version, setVersion] = useState(product.version);
+  const [deprecated, setDeprecated] = useState(Boolean(product.deprecated));
+  const [sunsetAt, setSunsetAt] = useState(product.sunsetAt ?? "");
+  const [replacement, setReplacement] = useState(product.replacement ?? "");
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
+
+  const versionOk = /^v\d+(?:(alpha|beta|rc)\d+)?$/.test(version.trim());
+  const familyName = family.trim();
+  const replacements = products.filter(
+    (item) =>
+      item.name !== product.name &&
+      (item.family ?? item.name) === familyName,
+  );
+  const replacementMissing =
+    replacement.trim().length > 0 &&
+    !replacements.some((item) => item.name === replacement.trim()) &&
+    replacement.trim() !== product.replacement;
+
+  async function save() {
+    if (!versionOk) {
+      setNotice({
+        kind: "error",
+        text: "Version must look like v1, v1beta2, or v2alpha1.",
+      });
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.updateProduct(NAMESPACE, product.name, {
+        family: familyName || undefined,
+        version: version.trim(),
+        deprecated,
+        sunsetAt: sunsetAt.trim() || null,
+        replacement: replacement.trim(),
+      });
+      await onSaved(`Lifecycle updated for ${product.name}.`);
+    } catch (err) {
+      setNotice({ kind: "error", text: describeError(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="card reimport">
+      <div className="spread">
+        <strong>{product.title} · lifecycle</strong>
+        <button className="link" onClick={onClose} disabled={busy}>
+          Close
+        </button>
+      </div>
+      <p className="muted small">
+        URI versioning: every route in this product must start with{" "}
+        <code>/{version.trim() || "v1"}</code>. Deprecated versions keep serving
+        existing subscriptions but reject new ones.
+      </p>
+
+      <div className="card-grid">
+        <Field label="Family">
+          <input
+            value={family}
+            placeholder={product.name}
+            onChange={(event) => setFamily(event.target.value)}
+          />
+        </Field>
+        <Field label="Version">
+          <input
+            value={version}
+            placeholder="v1, v1beta2, v2alpha1"
+            onChange={(event) => setVersion(event.target.value)}
+          />
+        </Field>
+        <Field label="Sunset at">
+          <input
+            value={sunsetAt}
+            placeholder="2027-06-01"
+            onChange={(event) => setSunsetAt(event.target.value)}
+          />
+        </Field>
+        <Field label="Replacement">
+          <select
+            value={replacement}
+            onChange={(event) => setReplacement(event.target.value)}
+          >
+            <option value="">no replacement</option>
+            {replacements.map((item) => (
+              <option key={item.name} value={item.name}>
+                {item.name} ({item.version})
+              </option>
+            ))}
+            {replacementMissing && (
+              <option value={replacement.trim()}>
+                {replacement.trim()} (not in this family)
+              </option>
+            )}
+          </select>
+        </Field>
+      </div>
+
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={deprecated}
+          onChange={(event) => setDeprecated(event.target.checked)}
+        />
+        deprecated (block new subscriptions)
+      </label>
+
+      {!versionOk && (
+        <div className="notice error">
+          Version must be <code>v1</code>, <code>v1beta2</code>, or{" "}
+          <code>v2alpha1</code>.
+        </div>
+      )}
+
+      <div className="actions">
+        <button className="primary" onClick={save} disabled={busy || !versionOk}>
+          Save lifecycle
+        </button>
+      </div>
 
       {notice.text && <div className={`notice ${notice.kind}`}>{notice.text}</div>}
     </div>
@@ -3338,6 +3527,7 @@ function OpenApiImporter({
   onImported?: () => void;
 }) {
   const [name, setName] = useState("");
+  const [family, setFamily] = useState("");
   const [title, setTitle] = useState("");
   const [host, setHost] = useState("");
   const [upstream, setUpstream] = useState(upstreamIds[0] ?? "");
@@ -3367,6 +3557,7 @@ function OpenApiImporter({
         gateway,
         upstream,
         name: name.trim(),
+        family: family.trim() || undefined,
         title: title.trim() || undefined,
         host: host.trim() || undefined,
         policies: splitList(policies),
@@ -3379,6 +3570,7 @@ function OpenApiImporter({
       });
       setWarnings(result.warnings ?? []);
       setName("");
+      setFamily("");
       setTitle("");
       setHost("");
       setPolicies("");
@@ -3399,7 +3591,8 @@ function OpenApiImporter({
         <p className="muted small">
           Creates draft routes and a draft product. Whole-segment templates such
           as <code> /pets/&#123;id&#125;</code> match exactly; mixed segments fall
-          back to their static prefix.
+          back to their static prefix. For URI versioning, keep every path under
+          one prefix such as <code>/v1</code> or <code>/v1beta2</code>.
         </p>
         <div className="card-grid">
           <Field label="Product name">
@@ -3407,6 +3600,13 @@ function OpenApiImporter({
               value={name}
               placeholder="weather-api"
               onChange={(event) => setName(event.target.value)}
+            />
+          </Field>
+          <Field label="Family">
+            <input
+              value={family}
+              placeholder="defaults to the product name"
+              onChange={(event) => setFamily(event.target.value)}
             />
           </Field>
           <Field label="Title override">
