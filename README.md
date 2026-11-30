@@ -1306,11 +1306,57 @@ This is a working vertical slice, not a hardened deployment.
 - Publisher access uses bearer tokens mapped to viewer/editor/publisher roles in
   `PINGOWAY_TOKENS_FILE`. Replace the static token file with OIDC ID-token
   validation (mapping claims to the same roles) before exposing it widely.
-- gRPC is plaintext in-cluster. mTLS (control plane as server, per-pod client
-  certs) is the next transport step.
+- The distribution stream is plaintext by default. TLS and client-certificate
+  verification are available for cross-cluster use; see
+  [Cross-cluster distribution](#cross-cluster-distribution).
 - CORS is wide open for the Vite dev server. Restrict it in production.
 - Certs and secrets never enter the bundle; they belong in `Secret`s.
 - The data plane runs with `automountServiceAccountToken: false`.
+
+### Cross-cluster distribution
+
+The data plane can run in a different cluster from the control plane. It needs
+no Kubernetes credentials: it opens one outbound gRPC watch stream, caches the
+last snapshot on disk, and reconnects with backoff while continuing to serve.
+
+Control plane:
+
+| Variable | Meaning |
+| --- | --- |
+| `PINGOWAY_GRPC_TLS_CERT` / `PINGOWAY_GRPC_TLS_KEY` | server identity; both enable TLS |
+| `PINGOWAY_GRPC_TLS_CLIENT_CA` | require and verify data-plane client certificates |
+| `PINGOWAY_GRPC_ALLOWED_CLIENT_FINGERPRINTS` | optional comma-separated SHA-256 pins of allowed client certificates |
+
+Data plane:
+
+| Variable | Meaning |
+| --- | --- |
+| `PINGOWAY_CONTROL_PLANE` | `https://…:50051` for a TLS/mTLS stream |
+| `PINGOWAY_CONTROL_PLANE_CA` | CA used to verify the control plane |
+| `PINGOWAY_CONTROL_PLANE_CERT` / `_KEY` | client certificate presented to the control plane |
+| `PINGOWAY_CONTROL_PLANE_DOMAIN` | SNI/verification name when the endpoint is an IP or alias |
+
+`make mtls-demo` generates a local CA, server certificate, and data-plane
+client certificate, patches both deployments (`deploy/mtls/`), pins the client
+fingerprint, and verifies the handshake. The deployment stays on mTLS; re-run
+`make kind-up` for the plaintext default.
+
+For a real multi-cluster deployment:
+
+- expose the control-plane gRPC port through an L4 internal load balancer,
+  PrivateLink, or a private overlay; do not expose plaintext `:50051`;
+- allow data-plane egress to the control plane, the JWKS endpoint, upstreams,
+  and DNS;
+- upstream hostnames must resolve from every data-plane cluster, or run a
+  separate `Gateway` per cluster with cluster-local upstreams;
+- issue one client certificate per data-plane cluster and keep the fingerprint
+  allowlist current;
+- upgrade the control plane and data planes together when the snapshot schema
+  changes; a data plane holds its last-known-good snapshot while disconnected.
+
+The watch stream carries hashed credentials and catalog grants. Protect it with
+mTLS and network policy, and do not terminate TLS at a shared proxy that strips
+client certificates.
 
 ## Known limitations
 
@@ -1353,10 +1399,13 @@ This is a working vertical slice, not a hardened deployment.
   snapshot.
 - Catalog grants are authorization only. The consumer still needs a live API
   key or OAuth2 client mapping; deleting a consumer removes both halves.
+- Data planes in separate clusters need reachable JWKS and upstream endpoints;
+  there is no per-cluster upstream overlay. Fleet acks are logged, not
+  persisted, so there is no cross-cluster node inventory yet.
 
 ## Roadmap
 
-1. mTLS on the distribution stream and per-pod identity.
+1. Per-gateway authorization and persisted fleet status for multi-cluster data planes.
 2. Path trie, wildcard hosts, partial-segment parameters, and header/query matchers.
 3. Schema-level OpenAPI diffing.
 4. Fleet-global quotas (Redis) and circuit breaking.

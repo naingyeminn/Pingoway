@@ -101,6 +101,14 @@ pub struct Settings {
     pub namespace: String,
     pub http_addr: SocketAddr,
     pub grpc_addr: SocketAddr,
+    /// Server certificate and key for the distribution stream. Both must be
+    /// set to enable TLS; unset keeps the in-cluster plaintext default.
+    pub grpc_tls_cert: Option<PathBuf>,
+    pub grpc_tls_key: Option<PathBuf>,
+    /// CA used to require and verify data-plane client certificates.
+    pub grpc_tls_client_ca: Option<PathBuf>,
+    /// Optional SHA-256 fingerprints (hex) of allowed client certificates.
+    pub grpc_allowed_client_fingerprints: Vec<String>,
     /// JSON file mapping bearer tokens to principals and roles. Takes
     /// precedence over `portal_token`.
     pub tokens_file: Option<PathBuf>,
@@ -138,6 +146,20 @@ impl Settings {
             namespace: env_or("PINGOWAY_NAMESPACE", "default"),
             http_addr: env_parse("PINGOWAY_HTTP_ADDR", "0.0.0.0:8080")?,
             grpc_addr: env_parse("PINGOWAY_GRPC_ADDR", "0.0.0.0:50051")?,
+            grpc_tls_cert: non_empty_var("PINGOWAY_GRPC_TLS_CERT").map(PathBuf::from),
+            grpc_tls_key: non_empty_var("PINGOWAY_GRPC_TLS_KEY").map(PathBuf::from),
+            grpc_tls_client_ca: non_empty_var("PINGOWAY_GRPC_TLS_CLIENT_CA").map(PathBuf::from),
+            grpc_allowed_client_fingerprints: non_empty_var(
+                "PINGOWAY_GRPC_ALLOWED_CLIENT_FINGERPRINTS",
+            )
+            .map(|value| {
+                value
+                    .split(',')
+                    .map(|item| item.trim().to_ascii_lowercase())
+                    .filter(|item| !item.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default(),
             tokens_file: std::env::var("PINGOWAY_TOKENS_FILE")
                 .ok()
                 .filter(|path| !path.is_empty())

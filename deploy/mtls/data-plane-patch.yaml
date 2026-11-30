@@ -1,0 +1,26 @@
+# Connect to the control plane over mTLS instead of the in-cluster plaintext
+# default. Applied by scripts/mtls-demo.sh.
+spec:
+  template:
+    spec:
+      containers:
+        - name: data-plane
+          env:
+            - name: PINGOWAY_CONTROL_PLANE
+              value: https://control-plane:50051
+            - name: PINGOWAY_CONTROL_PLANE_CA
+              value: /etc/pingoway/grpc/ca.crt
+            - name: PINGOWAY_CONTROL_PLANE_CERT
+              value: /etc/pingoway/grpc/tls.crt
+            - name: PINGOWAY_CONTROL_PLANE_KEY
+              value: /etc/pingoway/grpc/tls.key
+            - name: PINGOWAY_CONTROL_PLANE_DOMAIN
+              value: control-plane
+          volumeMounts:
+            - name: grpc-tls
+              mountPath: /etc/pingoway/grpc
+              readOnly: true
+      volumes:
+        - name: grpc-tls
+          secret:
+            secretName: data-plane-grpc-tls

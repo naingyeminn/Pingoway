@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use gateway_config::{CompiledSnapshot, SCHEMA_VERSION};
 use gateway_proto::{AckRequest, DistributionClient, SnapshotMessage};
-use tonic::transport::Channel;
+use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
 
 use crate::config::Config;
 use crate::store::SnapshotStore;
@@ -33,7 +33,8 @@ pub async fn run(config: Config, store: Arc<SnapshotStore>) -> anyhow::Result<()
 }
 
 async fn watch_once(config: &Config, store: &SnapshotStore) -> anyhow::Result<()> {
-    let mut client = DistributionClient::connect(config.control_plane.clone()).await?;
+    let channel = connect(config).await?;
+    let mut client = DistributionClient::new(channel);
 
     let request = gateway_proto::WatchRequest {
         gateway: config.gateway.clone(),
@@ -54,6 +55,53 @@ async fn watch_once(config: &Config, store: &SnapshotStore) -> anyhow::Result<()
     }
 
     Ok(())
+}
+
+async fn connect(config: &Config) -> anyhow::Result<Channel> {
+    let mut endpoint = Channel::from_shared(config.control_plane.clone())?;
+    let https = config.control_plane.starts_with("https://");
+    let tls_requested = https
+        || config.control_plane_ca.is_some()
+        || config.control_plane_cert.is_some()
+        || config.control_plane_key.is_some()
+        || config.control_plane_domain.is_some();
+
+    if tls_requested {
+        let mut tls = ClientTlsConfig::new();
+        match (&config.control_plane_ca, https) {
+            (Some(ca), _) => {
+                let pem = std::fs::read(ca).map_err(|err| {
+                    anyhow::anyhow!("could not read PINGOWAY_CONTROL_PLANE_CA: {err}")
+                })?;
+                tls = tls.ca_certificate(Certificate::from_pem(pem));
+            }
+            (None, true) => anyhow::bail!(
+                "PINGOWAY_CONTROL_PLANE_CA is required when the control plane uses https://"
+            ),
+            (None, false) => {}
+        }
+        match (&config.control_plane_cert, &config.control_plane_key) {
+            (Some(cert), Some(key)) => {
+                let cert = std::fs::read(cert).map_err(|err| {
+                    anyhow::anyhow!("could not read PINGOWAY_CONTROL_PLANE_CERT: {err}")
+                })?;
+                let key = std::fs::read(key).map_err(|err| {
+                    anyhow::anyhow!("could not read PINGOWAY_CONTROL_PLANE_KEY: {err}")
+                })?;
+                tls = tls.identity(Identity::from_pem(cert, key));
+            }
+            (None, None) => {}
+            _ => anyhow::bail!(
+                "set PINGOWAY_CONTROL_PLANE_CERT and PINGOWAY_CONTROL_PLANE_KEY together"
+            ),
+        }
+        if let Some(domain) = &config.control_plane_domain {
+            tls = tls.domain_name(domain);
+        }
+        endpoint = endpoint.tls_config(tls)?;
+    }
+
+    Ok(endpoint.connect().await?)
 }
 
 async fn apply(
