@@ -85,13 +85,59 @@ Notes:
 
 ## Images
 
-Images built: `pingoway/control-plane:0.1.0`, `pingoway/data-plane:0.1.0`,
-`pingoway/portal:0.1.0`. Point the manifests at a registry instead if you are
-not using kind.
+Local builds use `pingoway/control-plane:0.1.0`, `pingoway/data-plane:0.1.0`, and
+`pingoway/portal:0.1.0`. Point the manifests at a registry instead if you are not
+using kind.
 
-If `kind load docker-image` ever fails with `content digest …: not found`, Docker
-is attaching provenance/SBOM attestation manifests; build with
-`--provenance=false --sbom=false` (the script already does).
+CI (`.github/workflows/ci.yml`) tests the workspace and publishes three images to
+GitHub Container Registry:
+
+```text
+ghcr.io/naingyeminn/pingoway-control-plane
+ghcr.io/naingyeminn/pingoway-data-plane
+ghcr.io/naingyeminn/pingoway-portal
+```
+
+| Trigger | Result |
+| --- | --- |
+| pull request | tests, builds all three images, does not push |
+| push to `main` | tests, pushes `main`, `sha-…`, and `latest` |
+| push a `v*` tag | tests, pushes the semver tags (`0.1.0`, `0.1`, `0`), `sha-…`, and `latest` |
+| manual dispatch | builds; add `publish=true` to push branch-tagged images |
+
+To test the push path without merging:
+
+```bash
+gh workflow run ci.yml --ref ci/ghcr-images -f publish=true
+```
+
+That publishes `ci-ghcr-images` and `sha-…` tags, never `main` or `latest`.
+
+The portal image bakes `VITE_NAMESPACE` at build time. Set the repository variable
+`PINGOWAY_NAMESPACE` before building if the target namespace is not `pingoway`;
+the workflow falls back to `pingoway`.
+
+GHCR packages are private by default. Either make the packages public or create
+an image pull secret and reference it from the deployments:
+
+```bash
+kubectl -n pingoway create secret docker-registry ghcr-pull \
+  --docker-server=ghcr.io \
+  --docker-username=<github-user> \
+  --docker-password=<PAT-with-read:packages>
+```
+
+Use the CI tags with `kubectl set image` or `kustomize edit set image`, for
+example:
+
+```bash
+kubectl -n pingoway set image deployment/control-plane \
+  control-plane=ghcr.io/naingyeminn/pingoway-control-plane:main
+```
+
+CI images carry provenance and SBOM attestations. If `kind load docker-image`
+fails with `content digest …: not found`, build a local image with
+`--provenance=false --sbom=false` (the kind script already does).
 
 ## Troubleshooting
 
