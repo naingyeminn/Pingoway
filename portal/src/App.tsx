@@ -1519,34 +1519,35 @@ function RoutesEditor({
       ) : visible.length === 0 ? (
         <p className="muted">No routes match this filter.</p>
       ) : (
-        groups.map((group) => (
-          <section className="record-group" key={group.host || "any"}>
-            <div className="record-group-head">
-              <h3>{routeHostLabel(group.host)}</h3>
-              <span className="count">{group.items.length}</span>
-            </div>
-            {group.items.map(({ route, index }) => (
-              <RouteCard
-                key={index}
-                route={route}
-                index={index}
-                open={expanded === index}
-                upstreams={bundle.upstreams}
-                policies={bundle.policies}
-                errors={routeErrors[index] ?? []}
-                duplicateId={
-                  route.id.trim().length > 0 &&
-                  (idCounts.get(route.id.trim()) ?? 0) > 1
-                }
-                onToggle={() =>
-                  setExpanded((current) => (current === index ? null : index))
-                }
-                onUpdate={(patch) => update(index, patch)}
-                onRemove={() => remove(index)}
-              />
-            ))}
-          </section>
-        ))
+        groups.flatMap((group) => [
+          <div
+            className="record-group-head"
+            key={`head-${group.host || "any"}`}
+          >
+            <h3>{routeHostLabel(group.host)}</h3>
+            <span className="count">{group.items.length}</span>
+          </div>,
+          ...group.items.map(({ route, index }) => (
+            <RouteCard
+              key={`route-${index}`}
+              route={route}
+              index={index}
+              open={expanded === index}
+              upstreams={bundle.upstreams}
+              policies={bundle.policies}
+              errors={routeErrors[index] ?? []}
+              duplicateId={
+                route.id.trim().length > 0 &&
+                (idCounts.get(route.id.trim()) ?? 0) > 1
+              }
+              onToggle={() =>
+                setExpanded((current) => (current === index ? null : index))
+              }
+              onUpdate={(patch) => update(index, patch)}
+              onRemove={() => remove(index)}
+            />
+          )),
+        ])
       )}
     </div>
   );
