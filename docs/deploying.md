@@ -100,7 +100,8 @@ ghcr.io/naingyeminn/pingoway-portal
 
 | Trigger | Result |
 | --- | --- |
-| pull request | tests, builds all three images, does not push |
+| pull request with source changes | tests, builds all three images, does not push |
+| docs/scripts/deploy-only change | no workflow run |
 | push to `main` | tests, pushes `main`, `sha-…`, and `latest` |
 | push a `v*` tag | tests, pushes the semver tags (`0.1.0`, `0.1`, `0`), `sha-…`, and `latest` |
 | manual dispatch | builds; add `publish=true` to push branch-tagged images |
