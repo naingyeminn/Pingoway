@@ -10,7 +10,7 @@ use tokio::sync::{watch, Notify};
 
 use crate::auth::Authenticator;
 use crate::bff::Bff;
-use crate::catalog::{parse_resource_version, CatalogStore};
+use crate::catalog::{max_resource_version, CatalogStore};
 use gateway_config::{CompiledOAuth, CompiledOAuthClient};
 use gateway_jwks::{JwksCache, JwksOptions, JwksStore};
 
@@ -210,8 +210,8 @@ impl AppState {
     }
 
     /// OAuth2 provider settings plus the consumers that have a Keycloak client.
-    /// The second value is the consumer list's resourceVersion, used as part of
-    /// the snapshot auth generation.
+    /// The second value is the highest consumer resourceVersion, used as part
+    /// of the snapshot auth generation.
     pub async fn oauth_provider(&self) -> Option<(CompiledOAuth, u64)> {
         let options = self.settings.oauth.as_ref()?;
 
@@ -237,7 +237,7 @@ impl AppState {
                         }
                     })
                     .collect(),
-                parse_resource_version(consumers.metadata.resource_version.as_deref()),
+                max_resource_version(&consumers.items),
             ),
             Err(err) => {
                 tracing::warn!(error = %err, "could not list consumers for OAuth mapping");

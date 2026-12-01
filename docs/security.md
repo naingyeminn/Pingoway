@@ -37,7 +37,10 @@ This is a working vertical slice, not a hardened deployment.
 - The control plane runs two active-active replicas. Each watches and compiles
   independently; a `coordination.k8s.io/v1` Lease elects one replica to write
   gateway status. Data planes reject a snapshot with a lower `sequence`, so a
-  reconnect to a lagging replica cannot roll traffic back.
+  reconnect to a lagging replica cannot roll traffic back. Credential and grant
+  changes do not create a revision, so snapshots also carry a monotonic
+  `authGeneration`; the controller persists its high-water mark in gateway
+  status and bumps it when the auth inputs change.
 - The HA guarantee is only as good as the node topology. The demo kind cluster has
   one node, so both replicas can be lost together; production needs multiple nodes
   and a stricter topology spread/anti-affinity policy.

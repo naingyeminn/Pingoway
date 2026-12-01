@@ -73,5 +73,12 @@ spec:
                   type: string
                 message:
                   type: string
+                authGeneration:
+                  type: integer
+                  format: int64
+                  description: >-
+                    Highest auth generation the controller has observed.
+                    Persisted as a restart floor so snapshot generation stays
+                    monotonic.
                 updatedAt:
                   type: string

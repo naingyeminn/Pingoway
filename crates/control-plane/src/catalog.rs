@@ -25,6 +25,23 @@ pub fn parse_resource_version(value: Option<&str>) -> u64 {
     value.and_then(|value| value.parse().ok()).unwrap_or(0)
 }
 
+/// Highest object-level resourceVersion in a list.
+///
+/// Collection resourceVersions advance for unrelated cluster activity,
+/// including status writes from this controller. They must never seed the
+/// snapshot auth generation, or every status patch would change the snapshot
+/// hash and trigger another reconcile.
+pub fn max_resource_version<T>(items: &[T]) -> u64
+where
+    T: kube::Resource<DynamicType = ()>,
+{
+    items
+        .iter()
+        .map(|item| parse_resource_version(item.meta().resource_version.as_deref()))
+        .max()
+        .unwrap_or(0)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubscriptionFilter {
     pub consumer: Option<String>,
@@ -85,10 +102,15 @@ struct CatalogInner {
     subscriptions_by_consumer: HashMap<String, BTreeSet<String>>,
     subscriptions_by_product: HashMap<String, BTreeSet<String>>,
     generation: u64,
-    /// Monotonic generation derived from the API server's collection
-    /// resourceVersion. Included in snapshots so grant revocations cannot be
+    /// Monotonic generation derived from auth-relevant object versions and
+    /// content changes. Included in snapshots so grant revocations cannot be
     /// rolled back by a lagging replica with the same gateway sequence.
     auth_generation: u64,
+    /// Auth inputs observed on the previous reconcile, used to notice
+    /// deletions (which lower the highest object resourceVersion).
+    last_auth_input_hash: Option<String>,
+    /// Whether the restart floor has been read from Gateway status yet.
+    auth_seeded: bool,
 }
 
 #[derive(Default)]
@@ -171,7 +193,8 @@ impl CatalogStore {
     }
 
     /// Like [`replace`](Self::replace), and advances the auth generation to at
-    /// least `resource_version`.
+    /// least `resource_version`, which callers derive from the listed objects
+    /// with [`max_resource_version`].
     pub fn replace_with_generation(
         &self,
         products: Vec<ApiProduct>,
@@ -254,6 +277,100 @@ impl CatalogStore {
             .read()
             .expect("catalog store poisoned")
             .auth_generation
+    }
+
+    /// Raise the auth generation high-water mark.
+    ///
+    /// Several independent sources contribute (catalog objects, credential
+    /// Secrets, OAuth consumers). Seeding the status floor here keeps the value
+    /// monotonic even when the highest-resourceVersion object is deleted or the
+    /// controller restarts.
+    pub fn note_auth_generation(&self, generation: u64) {
+        if generation == 0 {
+            return;
+        }
+        let mut inner = self.inner.write().expect("catalog store poisoned");
+        inner.auth_generation = inner.auth_generation.max(generation);
+    }
+
+    /// Read the persisted restart floor once.
+    ///
+    /// Later reconciles rely on this process's own high-water mark. Adopting a
+    /// newer status on every pass would let a replica that has not seen a
+    /// change borrow a generation it cannot justify.
+    pub fn seed_auth_generation(&self, generation: u64) -> bool {
+        let mut inner = self.inner.write().expect("catalog store poisoned");
+        if inner.auth_seeded {
+            return false;
+        }
+        inner.auth_seeded = true;
+        inner.auth_generation = inner.auth_generation.max(generation);
+        true
+    }
+
+    /// Advance the auth generation for this reconcile and return it.
+    ///
+    /// Object resourceVersions order additions and updates, but a deletion
+    /// lowers the maximum. Comparing the auth inputs with the previous pass
+    /// covers that case: a changed input set always gets a strictly newer
+    /// generation, so a lagging replica still holding the deleted grant cannot
+    /// win. The first observation after a restart only records the inputs.
+    pub fn advance_auth_generation(&self, source: u64, input_hash: &str) -> u64 {
+        let mut inner = self.inner.write().expect("catalog store poisoned");
+        let previous = inner.auth_generation;
+        let mut next = previous.max(source);
+        let changed = inner
+            .last_auth_input_hash
+            .as_deref()
+            .is_some_and(|last| last != input_hash);
+        // Additions and updates move the source past the previous high-water
+        // mark on their own. Only a changed input set that did not do so (a
+        // deletion, which lowers the maximum) needs an explicit increment.
+        if changed && source <= previous {
+            next = next.max(previous.saturating_add(1));
+        }
+        inner.auth_generation = next;
+        inner.last_auth_input_hash = Some(input_hash.to_string());
+        next
+    }
+
+    /// Stable signature of the catalog inputs that affect authorization.
+    ///
+    /// Metadata and status timestamps are excluded so unrelated edits do not
+    /// look like a grant change.
+    pub fn auth_signature(&self) -> String {
+        let inner = self.inner.read().expect("catalog store poisoned");
+        let mut hasher = blake3::Hasher::new();
+        for (name, product) in &inner.products {
+            hasher.update(name.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(product.spec.gateway.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(product.spec.state.as_str().as_bytes());
+            hasher.update(b"\0");
+            hasher.update(&[product.spec.listed as u8]);
+            for route in &product.spec.routes {
+                hasher.update(b"\0");
+                hasher.update(route.as_bytes());
+            }
+            hasher.update(b"\n");
+        }
+        for (name, subscription) in &inner.subscriptions {
+            hasher.update(name.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(subscription.spec.consumer.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(subscription.spec.product.as_bytes());
+            hasher.update(b"\0");
+            let phase = subscription
+                .status
+                .as_ref()
+                .map(|status| status.phase)
+                .unwrap_or_default();
+            hasher.update(phase.as_str().as_bytes());
+            hasher.update(b"\n");
+        }
+        hasher.finalize().to_hex().to_string()
     }
 
     pub fn product(&self, name: &str) -> Option<ApiProduct> {
@@ -746,5 +863,98 @@ mod tests {
             .map(|product| product.metadata.name.clone().unwrap())
             .collect();
         assert_eq!(names, ["listed"]);
+    }
+
+    #[test]
+    fn auth_generation_uses_object_versions_and_stays_monotonic() {
+        let store = CatalogStore::default();
+        let mut first = product("alpha", "edge", ProductState::Published, &["r1"]);
+        first.metadata.resource_version = Some("410".into());
+        let mut second = product("beta", "edge", ProductState::Published, &["r2"]);
+        second.metadata.resource_version = Some("420".into());
+
+        let generation = max_resource_version(&[first.clone(), second.clone()]);
+        assert_eq!(generation, 420);
+        store.replace_with_generation(vec![first.clone(), second.clone()], vec![], generation);
+        assert_eq!(store.auth_generation(), 420);
+
+        // A reconcile with unchanged objects keeps the same generation.
+        store.replace_with_generation(vec![first.clone(), second], vec![], 420);
+        assert_eq!(store.auth_generation(), 420);
+
+        // Deleting the highest-RV object does not lower the high-water mark.
+        store.replace_with_generation(vec![first], vec![], 410);
+        assert_eq!(store.auth_generation(), 420);
+    }
+
+    #[test]
+    fn note_auth_generation_never_lowers_the_mark() {
+        let store = CatalogStore::default();
+        store.note_auth_generation(900);
+        store.note_auth_generation(100);
+        store.note_auth_generation(0);
+        assert_eq!(store.auth_generation(), 900);
+    }
+
+    #[test]
+    fn advance_auth_generation_bumps_only_when_inputs_change() {
+        let store = CatalogStore::default();
+        store.note_auth_generation(100);
+
+        // The first observation records the inputs without bumping.
+        assert_eq!(store.advance_auth_generation(100, "a"), 100);
+        assert_eq!(store.advance_auth_generation(100, "a"), 100);
+        // A changed input set (for example a revoked credential) always wins.
+        assert_eq!(store.advance_auth_generation(100, "b"), 101);
+        assert_eq!(store.advance_auth_generation(100, "b"), 101);
+        // A newer object version still takes precedence without an extra bump.
+        assert_eq!(store.advance_auth_generation(200, "b"), 200);
+        assert_eq!(store.advance_auth_generation(300, "c"), 300);
+        // A later deletion still has to outrank the previous snapshot.
+        assert_eq!(store.advance_auth_generation(150, "d"), 301);
+    }
+
+    #[test]
+    fn seed_auth_generation_only_uses_the_first_value() {
+        let store = CatalogStore::default();
+        assert!(store.seed_auth_generation(500));
+        assert!(!store.seed_auth_generation(900));
+        assert_eq!(store.auth_generation(), 500);
+    }
+
+    #[test]
+    fn auth_signature_tracks_approval_and_ignores_metadata() {
+        let mut pending = subscription("s1", "acme", "weather", SubscriptionPhase::Pending);
+        let products = vec![product("weather", "edge", ProductState::Published, &["r1"])];
+        let store = CatalogStore::default();
+        store.replace(products.clone(), vec![pending.clone()]);
+        let before = store.auth_signature();
+        assert_eq!(before, store.auth_signature());
+
+        // Metadata-only edits are not an authorization change.
+        pending.metadata.annotations = Some(BTreeMap::from([("note".into(), "hello".into())]));
+        store.replace(products.clone(), vec![pending.clone()]);
+        assert_eq!(store.auth_signature(), before);
+
+        // The approval is.
+        pending.status = Some(SubscriptionStatus {
+            phase: SubscriptionPhase::Approved,
+            ..SubscriptionStatus::default()
+        });
+        store.replace(products, vec![pending]);
+        assert_ne!(store.auth_signature(), before);
+    }
+
+    #[test]
+    fn max_resource_version_ignores_missing_and_non_numeric_versions() {
+        let mut numeric = product("alpha", "edge", ProductState::Draft, &[]);
+        numeric.metadata.resource_version = Some("77".into());
+        let mut missing = product("beta", "edge", ProductState::Draft, &[]);
+        missing.metadata.resource_version = None;
+        let mut invalid = product("gamma", "edge", ProductState::Draft, &[]);
+        invalid.metadata.resource_version = Some("not-a-number".into());
+
+        assert_eq!(max_resource_version(&[numeric, missing, invalid]), 77);
+        assert_eq!(max_resource_version::<ApiProduct>(&[]), 0);
     }
 }

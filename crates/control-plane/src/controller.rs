@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use chrono::Utc;
-use gateway_config::{compile_with_context, CompiledCredential};
+use gateway_config::{compile_with_context, CompiledCredential, CompiledOAuth};
 use k8s_openapi::api::core::v1::Secret;
 use kube::api::{ListParams, Patch, PatchParams};
 use kube::runtime::watcher;
@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use tokio_stream::StreamExt;
 use tracing::{info, warn};
 
-use crate::catalog::parse_resource_version;
+use crate::catalog::max_resource_version;
 use crate::crd::{Gateway, GatewayStatus, CREDENTIAL_LABEL};
 use crate::state::AppState;
 
@@ -123,13 +123,42 @@ async fn reconcile(state: &AppState) -> anyhow::Result<()> {
         Some((oauth, generation)) => (Some(oauth), generation),
         None => (None, 0),
     };
-    let auth_generation = state
-        .catalog
-        .auth_generation()
-        .max(credential_generation)
-        .max(oauth_generation);
 
-    for gateway in gateways.list(&ListParams::default()).await?.items {
+    let gateway_list = gateways.list(&ListParams::default()).await?;
+    // The elected leader persists the high-water mark in Gateway status. Seed
+    // it once, before compiling, so a restart cannot lower the generation after
+    // the highest-resourceVersion object was deleted while the controller was
+    // down. Later passes use this process's own high-water mark.
+    let (status_generation, bootstrap_generation) = auth_generation_floor(&gateway_list.items);
+    state
+        .catalog
+        .seed_auth_generation(status_generation.max(bootstrap_generation));
+
+    let input_hash = auth_input_hash(
+        &state.catalog.auth_signature(),
+        &credentials,
+        oauth.as_ref(),
+    );
+    let auth_generation = state.catalog.advance_auth_generation(
+        state
+            .catalog
+            .auth_generation()
+            .max(credential_generation)
+            .max(oauth_generation),
+        &input_hash,
+    );
+
+    tracing::debug!(
+        credentials = credential_generation,
+        oauth = oauth_generation,
+        status = status_generation,
+        bootstrap = bootstrap_generation,
+        auth_generation,
+        inputs = %input_hash,
+        "snapshot auth generation"
+    );
+
+    for gateway in gateway_list.items {
         let Some(name) = gateway.metadata.name.clone() else {
             continue;
         };
@@ -141,6 +170,7 @@ async fn reconcile(state: &AppState) -> anyhow::Result<()> {
                 GatewayStatus {
                     phase: "Pending".to_string(),
                     message: Some("no revision published yet".to_string()),
+                    auth_generation: Some(auth_generation),
                     updated_at: Some(Utc::now().to_rfc3339()),
                     ..GatewayStatus::default()
                 },
@@ -160,6 +190,7 @@ async fn reconcile(state: &AppState) -> anyhow::Result<()> {
                         phase: "Invalid".to_string(),
                         observed_revision: Some(active),
                         message: Some("active revision was not found".to_string()),
+                        auth_generation: Some(auth_generation),
                         updated_at: Some(Utc::now().to_rfc3339()),
                         ..GatewayStatus::default()
                     },
@@ -203,6 +234,7 @@ async fn reconcile(state: &AppState) -> anyhow::Result<()> {
                         phase: "Invalid".to_string(),
                         observed_revision: Some(active),
                         message: Some(message),
+                        auth_generation: Some(auth_generation),
                         updated_at: Some(Utc::now().to_rfc3339()),
                         ..GatewayStatus::default()
                     },
@@ -257,6 +289,7 @@ async fn reconcile(state: &AppState) -> anyhow::Result<()> {
                 sequence: Some(compiled.sequence),
                 snapshot_hash: Some(compiled.hash),
                 message: None,
+                auth_generation: Some(auth_generation),
                 updated_at: Some(Utc::now().to_rfc3339()),
             },
         )
@@ -276,10 +309,10 @@ async fn refresh_catalog(state: &AppState) {
         .list(&ListParams::default())
         .await
     {
-        Ok(list) => (
-            list.items,
-            parse_resource_version(list.metadata.resource_version.as_deref()),
-        ),
+        Ok(list) => {
+            let generation = max_resource_version(&list.items);
+            (list.items, generation)
+        }
         Err(err) => {
             warn!(error = %err, "could not list API products; keeping the current catalog index");
             return;
@@ -287,10 +320,10 @@ async fn refresh_catalog(state: &AppState) {
     };
     let (subscriptions, subscription_generation) =
         match state.subscription_api().list(&ListParams::default()).await {
-            Ok(list) => (
-                list.items,
-                parse_resource_version(list.metadata.resource_version.as_deref()),
-            ),
+            Ok(list) => {
+                let generation = max_resource_version(&list.items);
+                (list.items, generation)
+            }
             Err(err) => {
                 warn!(
                     error = %err,
@@ -338,7 +371,13 @@ async fn set_status(
     // sticks after the gateway becomes Ready).
     let mut status = serde_json::to_value(&desired).context("serializing gateway status")?;
     if let Some(map) = status.as_object_mut() {
-        for key in ["observedRevision", "sequence", "snapshotHash", "message"] {
+        for key in [
+            "observedRevision",
+            "sequence",
+            "snapshotHash",
+            "message",
+            "authGeneration",
+        ] {
             if !map.contains_key(key) {
                 map.insert(key.to_string(), serde_json::Value::Null);
             }
@@ -361,7 +400,55 @@ fn same_status(current: Option<&GatewayStatus>, desired: &GatewayStatus) -> bool
             && current.sequence == desired.sequence
             && current.snapshot_hash == desired.snapshot_hash
             && current.message == desired.message
+            && current.auth_generation == desired.auth_generation
     })
+}
+
+/// Highest auth generation persisted across all gateways.
+fn status_auth_generation(gateways: &[Gateway]) -> u64 {
+    gateways
+        .iter()
+        .filter_map(|gateway| gateway.status.as_ref()?.auth_generation)
+        .max()
+        .unwrap_or(0)
+}
+
+/// `(persisted status floor, one-time upgrade bootstrap)`.
+///
+/// Status is authoritative once present. Older statuses carry no floor, so on
+/// the first reconcile after an upgrade fall back to the highest Gateway
+/// resourceVersion. That is a global etcd version, at least as high as any
+/// collection version the old controller used, so an in-flight data plane will
+/// not reject the new snapshot as stale.
+fn auth_generation_floor(gateways: &[Gateway]) -> (u64, u64) {
+    let status = status_auth_generation(gateways);
+    if status > 0 {
+        (status, 0)
+    } else {
+        (0, max_resource_version(gateways))
+    }
+}
+
+/// Stable hash of every input that affects authorization.
+fn auth_input_hash(
+    catalog: &str,
+    credentials: &[CompiledCredential],
+    oauth: Option<&CompiledOAuth>,
+) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(catalog.as_bytes());
+    hasher.update(b"\n");
+    // These plain structs always serialize.
+    if let Ok(bytes) = serde_json::to_vec(credentials) {
+        hasher.update(&bytes);
+    }
+    hasher.update(b"\n");
+    if let Some(oauth) = oauth {
+        if let Ok(bytes) = serde_json::to_vec(oauth) {
+            hasher.update(&bytes);
+        }
+    }
+    hasher.finalize().to_hex().to_string()
 }
 
 /// Read hashed credentials from labelled Secrets. Plaintext keys never reach
@@ -371,7 +458,7 @@ async fn load_credentials(state: &AppState) -> anyhow::Result<(Vec<CompiledCrede
     let list = secrets
         .list(&ListParams::default().labels(&format!("{CREDENTIAL_LABEL}=true")))
         .await?;
-    let generation = parse_resource_version(list.metadata.resource_version.as_deref());
+    let generation = max_resource_version(&list.items);
 
     let mut credentials = Vec::new();
     for secret in list.items {
@@ -409,4 +496,103 @@ async fn load_credentials(state: &AppState) -> anyhow::Result<(Vec<CompiledCrede
     credentials.sort_by(|a, b| a.prefix.cmp(&b.prefix));
     credentials.dedup_by(|a, b| a.prefix == b.prefix);
     Ok((credentials, generation))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crd::GatewaySpec;
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
+
+    fn gateway(name: &str, auth_generation: Option<u64>) -> Gateway {
+        Gateway {
+            metadata: ObjectMeta {
+                name: Some(name.into()),
+                ..ObjectMeta::default()
+            },
+            spec: GatewaySpec::default(),
+            status: auth_generation.map(|auth_generation| GatewayStatus {
+                phase: "Ready".into(),
+                auth_generation: Some(auth_generation),
+                ..GatewayStatus::default()
+            }),
+        }
+    }
+
+    #[test]
+    fn status_auth_generation_takes_the_maximum() {
+        assert_eq!(status_auth_generation(&[]), 0);
+        assert_eq!(
+            status_auth_generation(&[
+                gateway("a", None),
+                gateway("b", Some(10)),
+                gateway("c", Some(7)),
+            ]),
+            10
+        );
+    }
+
+    #[test]
+    fn auth_generation_floor_bootstraps_from_gateway_versions_on_upgrade() {
+        let mut old = gateway("edge", None);
+        old.metadata.resource_version = Some("4200".into());
+        assert_eq!(auth_generation_floor(&[old.clone()]), (0, 4200));
+
+        // Once a status floor exists, ignore later Gateway resourceVersion
+        // churn and keep reading the persisted value.
+        let mut promoted = gateway("edge", Some(900));
+        promoted.metadata.resource_version = Some("9999".into());
+        assert_eq!(auth_generation_floor(&[promoted]), (900, 0));
+    }
+
+    #[test]
+    fn auth_input_hash_changes_with_credentials_or_oauth() {
+        let credential = CompiledCredential {
+            consumer: "acme".into(),
+            prefix: "pk_live".into(),
+            hash: "abc".into(),
+            scopes: Vec::new(),
+        };
+        let base = auth_input_hash("catalog", &[credential.clone()], None);
+        assert_eq!(
+            base,
+            auth_input_hash("catalog", &[credential.clone()], None)
+        );
+        assert_ne!(base, auth_input_hash("catalog", &[], None));
+
+        let oauth = CompiledOAuth {
+            issuer: "https://issuer".into(),
+            jwks: "https://issuer/jwks".into(),
+            audiences: vec!["api".into()],
+            clients: Vec::new(),
+        };
+        assert_ne!(
+            base,
+            auth_input_hash("catalog", &[credential], Some(&oauth))
+        );
+    }
+
+    #[test]
+    fn same_status_compares_auth_generation_but_not_updated_at() {
+        let base = GatewayStatus {
+            phase: "Ready".into(),
+            auth_generation: Some(5),
+            updated_at: Some("first".into()),
+            ..GatewayStatus::default()
+        };
+        assert!(same_status(Some(&base), &base.clone()));
+
+        let newer_generation = GatewayStatus {
+            auth_generation: Some(6),
+            ..base.clone()
+        };
+        assert!(!same_status(Some(&base), &newer_generation));
+
+        // A resync may recompute the timestamp; that alone must not write.
+        let rechecked = GatewayStatus {
+            updated_at: Some("second".into()),
+            ..base.clone()
+        };
+        assert!(same_status(Some(&base), &rechecked));
+    }
 }

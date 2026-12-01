@@ -211,6 +211,7 @@ export interface GatewayStatus {
   sequence?: number;
   snapshotHash?: string;
   message?: string;
+  authGeneration?: number;
   updatedAt?: string;
 }
 

@@ -59,6 +59,12 @@ pub struct GatewayStatus {
     pub snapshot_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// Highest auth generation the controller has observed.
+    ///
+    /// Persisted as a restart floor so snapshot generation stays monotonic even
+    /// after the highest-resourceVersion catalog object is deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_generation: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
 }
