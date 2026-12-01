@@ -94,6 +94,10 @@ function PublisherApp() {
     () => readPublisherLocation().tab ?? "routes",
   );
   const [gatewaysLoaded, setGatewaysLoaded] = useState(false);
+  const [gatewaysError, setGatewaysError] = useState("");
+  const [gatewayQuery, setGatewayQuery] = useState("");
+  const [creatingGateway, setCreatingGateway] = useState(false);
+  const [createError, setCreateError] = useState("");
   const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
   const [busy, setBusy] = useState(false);
   const [tokenValue, setTokenValue] = useState(getToken());
@@ -108,7 +112,7 @@ function PublisherApp() {
     return params.get("login_error") ?? "";
   });
   const [message, setMessage] = useState("");
-  const [newName, setNewName] = useState("edge");
+  const [newName, setNewName] = useState("");
   const [dirty, setDirty] = useState(false);
   const [routeErrors, setRouteErrors] = useState<Record<number, string[]>>({});
   const [policyErrors, setPolicyErrors] = useState<Record<number, string[]>>({});
@@ -200,6 +204,7 @@ function PublisherApp() {
     try {
       const { items } = await api.listGateways(NAMESPACE);
       setUnauthorized(false);
+      setGatewaysError("");
       setGateways(items);
       setSelected((current) =>
         items.some((item) => item.name === current)
@@ -208,6 +213,7 @@ function PublisherApp() {
       );
       setGatewaysLoaded(true);
     } catch (err) {
+      setGatewaysError(describeError(err));
       report(err);
     }
   }
@@ -217,6 +223,20 @@ function PublisherApp() {
     setSelected(gateway);
     setTab(nextTab);
     window.history.pushState({}, "", publisherUrl(gateway, nextTab));
+  }
+
+  function selectGateway(gateway: string) {
+    if (gateway === selected) return;
+    if (
+      dirty &&
+      selected &&
+      !window.confirm(
+        `Discard unsaved changes to \`${selected}\` and switch gateways?`,
+      )
+    ) {
+      return;
+    }
+    navigate(gateway, tab);
   }
 
   async function load(name: string) {
@@ -562,15 +582,50 @@ function PublisherApp() {
   }
 
   async function create() {
-    if (!newName.trim()) return;
+    const name = newName.trim();
+    if (!isDnsLabel(name)) {
+      setCreateError(
+        "Use lowercase letters, digits, and hyphens; 1–63 characters, no leading or trailing hyphen.",
+      );
+      return;
+    }
+    if (
+      dirty &&
+      selected &&
+      !window.confirm(
+        `Discard unsaved changes to \`${selected}\` and create \`${name}\`?`,
+      )
+    ) {
+      return;
+    }
     setBusy(true);
+    setCreateError("");
     try {
-      await api.createGateway(NAMESPACE, newName.trim(), emptyBundle());
-      navigate(newName.trim(), tab);
-      setNotice({ kind: "ok", text: `Gateway ${newName} created.` });
-      await refresh();
+      const created = await api.createGateway(NAMESPACE, name, emptyBundle());
+      const phase =
+        created.status.phase && created.status.phase !== "Unknown"
+          ? created.status.phase
+          : "Pending";
+      setGateways((current) =>
+        [
+          ...current.filter((gateway) => gateway.name !== name),
+          { ...created, status: { ...created.status, phase } },
+        ].sort((a, b) => a.name.localeCompare(b.name)),
+      );
+      setGatewaysLoaded(true);
+      setGatewaysError("");
+      setCreatingGateway(false);
+      setNewName("");
+      navigate(name, tab);
+      setNotice({ kind: "ok", text: `Gateway ${name} created.` });
+      // Keep the optimistic Pending entry visible; refresh once the controller
+      // has settled the initial status.
+      window.setTimeout(() => {
+        void refresh();
+      }, 2500);
     } catch (err) {
-      report(err);
+      setCreateError(describeError(err));
+      if (err instanceof ApiError && err.status === 401) report(err);
     } finally {
       setBusy(false);
     }
@@ -659,6 +714,23 @@ function PublisherApp() {
       </div>
     );
   }
+
+  const gatewayNeedle = gatewayQuery.trim().toLowerCase();
+  const matchingGateways = gateways
+    .filter((gateway) => gateway.name.toLowerCase().includes(gatewayNeedle))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const selectedGateway = gateways.find(
+    (gateway) => gateway.name === selected,
+  );
+  const pinnedSelected =
+    gatewayNeedle &&
+    selectedGateway &&
+    !matchingGateways.some((gateway) => gateway.name === selected)
+      ? selectedGateway
+      : null;
+  const visibleGateways = pinnedSelected
+    ? [pinnedSelected, ...matchingGateways]
+    : matchingGateways;
 
   return (
     <div className="app">
@@ -756,35 +828,187 @@ function PublisherApp() {
 
       <main className="layout">
         <aside className="sidebar">
-          <h2>Gateways</h2>
-          <ul className="gateway-list">
-            {gateways.map((gateway) => (
-              <li
-                key={gateway.name}
-                className={gateway.name === selected ? "active" : ""}
-                onClick={() => navigate(gateway.name, tab)}
-              >
-                <span className="name">{gateway.name}</span>
-                <span className={`phase phase-${(gateway.status.phase ?? "unknown").toLowerCase()}`}>
-                  {gateway.status.phase ?? "Unknown"}
-                </span>
-                <span className="hash">
-                  {gateway.status.snapshotHash?.slice(0, 10) ?? "—"}
-                </span>
-              </li>
-            ))}
-          </ul>
-
-          <div className="create">
-            <input
-              value={newName}
-              onChange={(event) => setNewName(event.target.value)}
-              placeholder="new gateway name"
-            />
-            <button onClick={create} disabled={busy || !canPublish}>
-              Add
+          <div className="sidebar-head">
+            <h2>
+              Gateways{" "}
+              {gateways.length > 0 && (
+                <span className="gateway-count">{gateways.length}</span>
+              )}
+            </h2>
+            <button
+              className="link"
+              type="button"
+              disabled={busy || !canPublish}
+              onClick={() => {
+                setCreatingGateway((current) => !current);
+                setCreateError("");
+              }}
+            >
+              {creatingGateway ? "Cancel" : "+ New"}
             </button>
           </div>
+
+          {creatingGateway && (
+            <form
+              className="gateway-create"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void create();
+              }}
+            >
+              <label className="field">
+                <span>Name</span>
+                <input
+                  autoFocus
+                  value={newName}
+                  placeholder="new gateway name"
+                  onChange={(event) => {
+                    setNewName(event.target.value);
+                    setCreateError("");
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") {
+                      setCreatingGateway(false);
+                      setNewName("");
+                      setCreateError("");
+                    }
+                  }}
+                />
+              </label>
+              <p className="muted small">
+                Lowercase letters, digits, and hyphens; 1–63 characters.
+              </p>
+              {newName.trim().length > 0 && !isDnsLabel(newName.trim()) && (
+                <p className="error-text small">
+                  Lowercase letters, digits, and hyphens only; no leading or
+                  trailing hyphen.
+                </p>
+              )}
+              {createError && (
+                <p className="error-text small">{createError}</p>
+              )}
+              <div className="actions">
+                <button
+                  className="primary"
+                  type="submit"
+                  disabled={busy || !isDnsLabel(newName.trim())}
+                >
+                  Create
+                </button>
+                <button
+                  className="link"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setCreatingGateway(false);
+                    setNewName("");
+                    setCreateError("");
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+
+          {gatewaysError && (
+            <div className="gateway-error">
+              <span className="error-text small">{gatewaysError}</span>
+              <button className="link" type="button" onClick={() => void refresh()}>
+                Retry
+              </button>
+            </div>
+          )}
+
+          {!gatewaysLoaded && !gatewaysError && (
+            <p className="muted small">Loading gateways…</p>
+          )}
+
+          {gatewaysLoaded &&
+            !gatewaysError &&
+            gateways.length === 0 &&
+            !creatingGateway && (
+            <div className="gateway-empty">
+              <p className="muted small">No gateways yet.</p>
+              <button
+                className="primary"
+                type="button"
+                disabled={!canPublish}
+                onClick={() => setCreatingGateway(true)}
+              >
+                Create the first gateway
+              </button>
+            </div>
+          )}
+
+          {gateways.length > 0 && (
+            <input
+              type="search"
+              className="gateway-search"
+              value={gatewayQuery}
+              placeholder="Filter gateways…"
+              aria-label="Filter gateways"
+              onChange={(event) => setGatewayQuery(event.target.value)}
+            />
+          )}
+
+          {gateways.length > 0 && (
+            <ul className="gateway-list publisher-gateways">
+              {visibleGateways.map((gateway) => {
+                const phase = gateway.status.phase ?? "Unknown";
+                const counts = gateway.counts;
+                const active = gateway.name === selected;
+                return (
+                  <li key={gateway.name}>
+                    <button
+                      type="button"
+                      className={`gateway-item ${active ? "active" : ""}`}
+                      aria-current={active ? "true" : undefined}
+                      title={[gateway.status.updatedAt, gateway.status.message]
+                        .filter(Boolean)
+                        .join(" · ")}
+                      onClick={() => selectGateway(gateway.name)}
+                    >
+                      <span className="gateway-head">
+                        <span className="gateway-name" title={gateway.name}>
+                          {gateway.name}
+                        </span>
+                        <span
+                          className={`phase phase-${phase.toLowerCase()}`}
+                        >
+                          {phase}
+                        </span>
+                      </span>
+                      <span className="gateway-meta">
+                        {gateway.activeRevision ?? "no active revision"}
+                      </span>
+                      <span className="gateway-counts">
+                        {counts.routes} route{counts.routes === 1 ? "" : "s"} ·{" "}
+                        {counts.upstreams} upstream
+                        {counts.upstreams === 1 ? "" : "s"} · {counts.policies}{" "}
+                        polic{counts.policies === 1 ? "y" : "ies"}
+                      </span>
+                      {active && dirty && (
+                        <span className="dirty gateway-dirty">
+                          unsaved draft
+                        </span>
+                      )}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {gateways.length > 0 &&
+            gatewayNeedle &&
+            matchingGateways.length === 0 && (
+              <p className="muted small">
+                {pinnedSelected
+                  ? "No other gateways match."
+                  : "No gateways match."}
+              </p>
+            )}
         </aside>
 
         <section className="editor">
@@ -4403,6 +4627,16 @@ function splitList(value: string): string[] {
 function formatTime(value: string): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+function isDnsLabel(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value.length <= 63 &&
+    !value.startsWith("-") &&
+    !value.endsWith("-") &&
+    /^[a-z0-9-]+$/.test(value)
+  );
 }
 
 function describeError(err: unknown): string {

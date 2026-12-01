@@ -1647,3 +1647,140 @@ html.dark-mode .api-docs .swagger-ui .filter .operation-filter-input {
   color: var(--error);
   border-color: rgba(248, 113, 113, 0.35);
 }
+
+/* Publisher gateway panel */
+.sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.sidebar-head h2 {
+  margin: 0;
+}
+
+.gateway-count {
+  display: inline-block;
+  min-width: 18px;
+  margin-left: 4px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0;
+  text-align: center;
+}
+
+.gateway-search {
+  width: 100%;
+  margin-bottom: 8px;
+}
+
+.gateway-create {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding: 10px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+}
+
+.gateway-create .actions {
+  margin-top: 6px;
+}
+
+.gateway-error {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.gateway-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.gateway-empty p {
+  margin: 0;
+}
+
+.publisher-gateways li,
+.publisher-gateways li:hover,
+.publisher-gateways li.active {
+  display: block;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: none;
+  cursor: default;
+}
+
+.gateway-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.gateway-item:hover {
+  background: var(--panel-2);
+}
+
+.gateway-item.active {
+  border-color: var(--accent);
+  background: var(--panel-2);
+}
+
+.gateway-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.gateway-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gateway-meta {
+  overflow: hidden;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gateway-counts {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.gateway-dirty {
+  margin-top: 2px;
+}
