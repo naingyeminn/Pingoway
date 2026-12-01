@@ -1,5 +1,7 @@
 # Pingoway
 
+[![ci](https://github.com/naingyeminn/Pingoway/actions/workflows/ci.yml/badge.svg)](https://github.com/naingyeminn/Pingoway/actions/workflows/ci.yml)
+
 Pingoway is a programmable API gateway: a Rust control plane with a publisher
 portal, and a [Pingora](https://github.com/cloudflare/pingora) data plane.
 
