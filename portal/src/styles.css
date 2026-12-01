@@ -1784,3 +1784,13 @@ html.dark-mode .api-docs .swagger-ui .filter .operation-filter-input {
 .gateway-dirty {
   margin-top: 2px;
 }
+
+.gateway-danger {
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.gateway-danger button.danger {
+  width: 100%;
+}

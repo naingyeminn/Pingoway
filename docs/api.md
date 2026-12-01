@@ -39,7 +39,7 @@ buttons:
 | `consumer` | developer console: list and manage only consumers whose `ownerSub` matches the caller's `sub` |
 | `viewer` | list, read gateways, revisions, snapshots |
 | `editor` | everything a viewer can, plus save drafts and validate |
-| `publisher` | everything an editor can, plus create gateways, publish and roll back, and manage consumers/keys |
+| `publisher` | everything an editor can, plus create and delete gateways, publish and roll back, and manage consumers/keys |
 | `admin` | everything a publisher can, plus Keycloak user/group administration; intended for the `/admins` group |
 
 With Keycloak, `pingoway-developer` maps to `consumer`, `pingoway-publisher`
@@ -55,7 +55,7 @@ groups gets the union of their realm roles.
 | GET | `/v1/whoami` | caller name, roles, auth mode |
 | GET | `/v1/status` | JWKS, reconcile, catalog, consumer, gateway, and revision counts |
 | GET/POST | `/v1/namespaces/{ns}/gateways` | list / create |
-| GET/PATCH | `/v1/namespaces/{ns}/gateways/{gw}` | detail + bundle + revisions; patch `revisionLimit` |
+| GET/PATCH/DELETE | `/v1/namespaces/{ns}/gateways/{gw}` | detail + bundle + revisions; patch `revisionLimit`; delete with optional product cascade |
 | PUT | `/v1/namespaces/{ns}/gateways/{gw}/draft` | validate then save draft |
 | POST | `/v1/namespaces/{ns}/gateways/{gw}/validate` | compile without saving |
 | POST | `/v1/namespaces/{ns}/gateways/{gw}/publish` | freeze a revision and serve it (`pruneOldest` opt-in) |
@@ -92,6 +92,12 @@ groups gets the union of their realm roles.
 | GET | `/v1/admin/users` | list Keycloak users, groups, quotas, and ownership (`offset`, `limit`, `q`) |
 | GET | `/v1/admin/groups` | managed Keycloak groups |
 | PATCH | `/v1/admin/users/{id}` | assign group, set/clear consumer limit, enable/disable |
+
+Deleting a gateway also deletes its revision history. If any API product still
+references it, the request fails with `409 gateway_in_use`; retry with
+`?force=true` to delete those products and their subscriptions first. Deleting
+a gateway does **not** stop connected data planes: they keep serving the last
+snapshot until they are stopped or redeployed.
 
 ## Revision retention
 

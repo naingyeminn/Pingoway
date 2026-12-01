@@ -26,6 +26,11 @@ This is a working vertical slice, not a hardened deployment.
   `consumer_auth` for new routes.
 - Credentials are part of the snapshot hash but not of a revision, so adding or
   revoking a key changes the served snapshot without creating a revision.
+- Gateway deletion removes the CR and its revisions but does not drain data
+  planes. A data plane already serving the gateway keeps the last snapshot,
+  including its routes, credentials, and grants, until it is stopped or
+  redeployed. Cascading products or subscriptions therefore cleans the catalog
+  without revoking access on those data planes.
 - Per-route `timeoutMs` is compiled but not enforced.
 - Path parameters are whole-segment only; no partial-segment, regex, or catch-all
   parameters.

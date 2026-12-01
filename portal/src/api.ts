@@ -265,6 +265,15 @@ export const api = {
     );
   },
 
+  deleteGateway(namespace: string, name: string, force = false) {
+    return request<void>(
+      `/v1/namespaces/${enc(namespace)}/gateways/${enc(name)}${
+        force ? "?force=true" : ""
+      }`,
+      { method: "DELETE" },
+    );
+  },
+
   saveDraft(namespace: string, name: string, bundle: SpecBundle) {
     return request<{ saved: boolean; summary: SpecSummary }>(
       `/v1/namespaces/${enc(namespace)}/gateways/${enc(name)}/draft`,

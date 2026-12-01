@@ -187,6 +187,21 @@ async fn apply(
 }
 
 fn is_stale(next: &CompiledSnapshot, current: &CompiledSnapshot) -> bool {
+    // A gateway can be deleted and recreated with the same name. Its revisions
+    // restart at sequence 1, so sequences alone cannot order the two objects.
+    // The UID identifies the instance and its creation time orders them.
+    if !next.gateway_uid.is_empty()
+        && !current.gateway_uid.is_empty()
+        && next.gateway_uid != current.gateway_uid
+    {
+        return next.gateway_created_at_ms <= current.gateway_created_at_ms;
+    }
+    // Snapshots persisted by older versions have no instance marker. Accept
+    // the first stamped snapshot so the upgrade is not blocked.
+    if current.gateway_uid.is_empty() && !next.gateway_uid.is_empty() {
+        return false;
+    }
+
     next.sequence < current.sequence
         || (next.sequence == current.sequence && next.auth_generation < current.auth_generation)
 }
@@ -224,5 +239,36 @@ mod tests {
         let mut newer_grant = current.clone();
         newer_grant.auth_generation = 11;
         assert!(!is_stale(&newer_grant, &current));
+    }
+
+    #[test]
+    fn accepts_a_new_gateway_instance_even_at_a_lower_sequence() {
+        let mut current = CompiledSnapshot::empty("edge");
+        current.gateway_uid = "old-uid".into();
+        current.gateway_created_at_ms = 1_000;
+        current.sequence = 38;
+
+        let mut recreated = CompiledSnapshot::empty("edge");
+        recreated.gateway_uid = "new-uid".into();
+        recreated.gateway_created_at_ms = 2_000;
+        recreated.sequence = 1;
+
+        assert!(!is_stale(&recreated, &current));
+
+        // A stale snapshot from the old instance must not overwrite the new one.
+        assert!(is_stale(&current, &recreated));
+    }
+
+    #[test]
+    fn accepts_the_first_stamped_snapshot_after_upgrade() {
+        let mut legacy = CompiledSnapshot::empty("edge");
+        legacy.sequence = 38;
+
+        let mut stamped = CompiledSnapshot::empty("edge");
+        stamped.gateway_uid = "uid".into();
+        stamped.gateway_created_at_ms = 2_000;
+        stamped.sequence = 1;
+
+        assert!(!is_stale(&stamped, &legacy));
     }
 }

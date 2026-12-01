@@ -524,6 +524,79 @@ function PublisherApp() {
     }
   }
 
+  async function removeGateway(force = false) {
+    if (!selected) return;
+
+    if (!force) {
+      const typed = window.prompt(
+        `Delete gateway "${selected}"?\n\n` +
+          `This deletes its ${revisionCount} revision(s) and discards any unsaved draft.\n` +
+          "Data planes currently serving it keep their last snapshot until they are stopped or redeployed.\n\n" +
+          `Type "${selected}" to confirm.`,
+        "",
+      );
+      if (typed === null) return;
+      if (typed.trim() !== selected) {
+        setNotice({
+          kind: "error",
+          text: "Gateway not deleted: the name did not match.",
+        });
+        return;
+      }
+    }
+
+    setBusy(true);
+    try {
+      await api.deleteGateway(NAMESPACE, selected, force);
+      const name = selected;
+      if (gateways.filter((gateway) => gateway.name !== name).length === 0) {
+        window.history.replaceState({}, "", publisherUrl("", tab));
+      }
+      setDetail(null);
+      setBundle(emptyBundle());
+      setDirty(false);
+      setNotice({
+        kind: "ok",
+        text: `Gateway ${name} deleted. Data planes that were serving it keep their last snapshot.`,
+      });
+      await refresh();
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "gateway_in_use" && !force) {
+        const details = err.details as
+          | {
+              products?: Array<{ name: string; subscriptions: number }>;
+              productCount?: number;
+              subscriptionCount?: number;
+              revisionCount?: number;
+            }
+          | undefined;
+        const products = details?.products ?? [];
+        const summary = products
+          .map(
+            (product) =>
+              `- ${product.name} (${product.subscriptions} subscription(s))`,
+          )
+          .join("\n");
+        if (
+          window.confirm(
+            `Gateway ${selected} still has ${details?.productCount ?? products.length} product(s) and ` +
+              `${details?.subscriptionCount ?? 0} subscription(s):\n\n${summary}\n\n` +
+              "Delete the gateway, those products, and their subscriptions too?\n\n" +
+              "Data planes already serving it keep their last snapshot.",
+          )
+        ) {
+          await removeGateway(true);
+          return;
+        }
+        setNotice({ kind: "error", text: "Gateway not deleted." });
+        return;
+      }
+      setNotice({ kind: "error", text: describeError(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function deleteRevision(revision: string) {
     if (!selected) return;
     if (
@@ -1242,6 +1315,21 @@ function PublisherApp() {
               );
             })}
           </ol>
+
+          <div className="gateway-danger">
+            <h3>Gateway</h3>
+            <p className="muted small">
+              Delete this gateway and its revision history. Data planes keep
+              their last snapshot until they are stopped or redeployed.
+            </p>
+            <button
+              className="danger"
+              onClick={() => removeGateway()}
+              disabled={busy || !selected || !canPublish}
+            >
+              Delete gateway
+            </button>
+          </div>
         </aside>
       </main>
     </div>

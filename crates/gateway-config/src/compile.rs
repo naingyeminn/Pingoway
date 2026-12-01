@@ -130,6 +130,8 @@ pub fn compile_with_context(
     Ok(CompiledSnapshot {
         schema_version: SCHEMA_VERSION,
         gateway: gateway.to_string(),
+        gateway_uid: String::new(),
+        gateway_created_at_ms: 0,
         sequence,
         auth_generation: 0,
         hash: String::new(),
@@ -1148,6 +1150,28 @@ mod tests {
         assert_eq!(stamped.auth_generation, 42);
         assert_ne!(stamped.hash, snapshot.hash);
         assert!(stamped.verify());
+    }
+
+    #[test]
+    fn gateway_instance_does_not_change_the_config_hash() {
+        let snapshot = compile(&bundle(vec![route("r1", None, "/")]), "edge", 1, "now").unwrap();
+        let stamped = snapshot
+            .clone()
+            .with_gateway_instance("gateway-uid", 1_700_000_000_000);
+
+        assert_eq!(stamped.gateway_uid, "gateway-uid");
+        assert_eq!(stamped.gateway_created_at_ms, 1_700_000_000_000);
+        assert_eq!(stamped.hash, snapshot.hash);
+        assert!(stamped.verify());
+
+        // Older payloads omit both fields; newer ones carry them without
+        // changing the config hash.
+        let plain = serde_json::to_value(&snapshot).unwrap();
+        assert!(plain.get("gatewayUid").is_none());
+        assert!(plain.get("gatewayCreatedAtMs").is_none());
+        let stamped_json = serde_json::to_value(&stamped).unwrap();
+        assert_eq!(stamped_json["gatewayUid"], "gateway-uid");
+        assert_eq!(stamped_json["gatewayCreatedAtMs"], 1_700_000_000_000_i64);
     }
 
     #[test]

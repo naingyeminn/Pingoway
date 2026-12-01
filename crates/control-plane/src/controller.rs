@@ -211,6 +211,13 @@ async fn reconcile(state: &AppState) -> anyhow::Result<()> {
             .map(|route| route.id.clone())
             .collect();
         let grants = state.catalog.grants_for(&name, &route_ids);
+        let gateway_uid = gateway.metadata.uid.clone().unwrap_or_default();
+        let gateway_created_at_ms = gateway
+            .metadata
+            .creation_timestamp
+            .as_ref()
+            .map(|time| time.0.as_millisecond())
+            .unwrap_or(0);
         let compiled = match compile_with_context(
             &revision.spec.bundle,
             &name,
@@ -220,7 +227,9 @@ async fn reconcile(state: &AppState) -> anyhow::Result<()> {
             oauth.clone(),
             &grants,
         ) {
-            Ok(compiled) => compiled.with_auth_generation(auth_generation),
+            Ok(compiled) => compiled
+                .with_gateway_instance(&gateway_uid, gateway_created_at_ms)
+                .with_auth_generation(auth_generation),
             Err(errors) => {
                 let message = errors
                     .iter()

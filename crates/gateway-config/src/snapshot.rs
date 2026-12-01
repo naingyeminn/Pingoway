@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::spec::LbAlgorithm;
 
 /// Bumped whenever the compiled contract changes shape. A data plane refuses
-/// snapshots it does not understand instead of guessing.
+/// snapshots it does not understand instead of guessing. Optional fields that
+/// older data planes can safely ignore do not require a bump.
 ///
 /// v4 adds catalog subscription grants.
 pub const SCHEMA_VERSION: u32 = 5;
@@ -14,19 +15,32 @@ pub const SCHEMA_VERSION: u32 = 5;
 ///
 /// Ordering is deterministic (routes sorted by specificity, maps are
 /// `BTreeMap`s, credentials sorted by prefix), so the hash is a stable identity
-/// for "this exact config".
+/// for "this exact config". Gateway instance identity is carried separately
+/// and excluded from the hash.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompiledSnapshot {
     pub schema_version: u32,
     pub gateway: String,
+    /// Kubernetes UID of the Gateway object. A deleted gateway can be
+    /// recreated with the same name; together with `gateway_created_at_ms`,
+    /// this lets data planes accept the new instance while rejecting stale
+    /// snapshots from the previous one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub gateway_uid: String,
+    /// Gateway creation time in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub gateway_created_at_ms: i64,
     pub sequence: u64,
     /// Monotonic catalog/credential generation. Lets a revocation reach data
     /// planes without creating a gateway revision, while still rejecting an
     /// older grant set from a lagging control-plane replica.
     #[serde(default)]
     pub auth_generation: u64,
-    /// blake3 hex digest of this document with `hash` emptied.
+    /// blake3 hex digest of the config document with `hash` emptied.
+    ///
+    /// Gateway instance identity is deliberately excluded so older data planes
+    /// can still verify payloads that carry the new fields.
     pub hash: String,
     pub generated_at: String,
     /// Sorted most-specific-first; the data plane takes the first match.
@@ -44,12 +58,18 @@ pub struct CompiledSnapshot {
     pub grants: Vec<CompiledGrant>,
 }
 
+fn is_zero_i64(value: &i64) -> bool {
+    *value == 0
+}
+
 impl CompiledSnapshot {
     /// An empty snapshot, used before the first config arrives.
     pub fn empty(gateway: impl Into<String>) -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
             gateway: gateway.into(),
+            gateway_uid: String::new(),
+            gateway_created_at_ms: 0,
             sequence: 0,
             auth_generation: 0,
             hash: String::new(),
@@ -66,6 +86,11 @@ impl CompiledSnapshot {
     pub fn compute_hash(&self) -> String {
         let mut clone = self.clone();
         clone.hash.clear();
+        // Instance identity orders snapshots from a recreated gateway but is
+        // not part of the config hash. Clearing it also keeps the serialized
+        // shape identical to snapshots from before the fields existed.
+        clone.gateway_uid.clear();
+        clone.gateway_created_at_ms = 0;
         let bytes = serde_json::to_vec(&clone).expect("CompiledSnapshot is always serializable");
         blake3::hash(&bytes).to_hex().to_string()
     }
@@ -73,6 +98,16 @@ impl CompiledSnapshot {
     /// Fill in `hash`. Call this once, after the snapshot is fully built.
     pub fn seal(mut self) -> Self {
         self.hash = self.compute_hash();
+        self
+    }
+
+    /// Stamp the Gateway instance.
+    ///
+    /// Instance identity is not part of the config hash; it travels with the
+    /// snapshot so data planes can order a recreated gateway.
+    pub fn with_gateway_instance(mut self, uid: &str, created_at_ms: i64) -> Self {
+        self.gateway_uid = uid.to_string();
+        self.gateway_created_at_ms = created_at_ms;
         self
     }
 

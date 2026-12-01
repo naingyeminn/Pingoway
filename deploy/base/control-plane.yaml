@@ -19,7 +19,7 @@ metadata:
 rules:
   - apiGroups: ["gateway.pingoway.dev"]
     resources: ["gateways"]
-    verbs: ["get", "list", "watch", "create", "update", "patch"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["gateway.pingoway.dev"]
     resources: ["gateways/status"]
     verbs: ["get", "update", "patch"]

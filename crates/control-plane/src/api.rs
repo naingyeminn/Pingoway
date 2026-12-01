@@ -10,7 +10,7 @@ use axum::{Json, Router};
 use chrono::Utc;
 use gateway_config::{compile_with_auth, CompiledSnapshot, RouteSpec, SpecBundle};
 use k8s_openapi::api::core::v1::{ConfigMap, Secret};
-use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, OwnerReference};
 use k8s_openapi::ByteString;
 use kube::api::{DeleteParams, ListParams, Patch, PatchParams, PostParams};
 use rand::distributions::Alphanumeric;
@@ -45,7 +45,9 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
         )
         .route(
             "/v1/namespaces/{ns}/gateways/{gw}",
-            get(get_gateway).patch(update_gateway_settings),
+            get(get_gateway)
+                .patch(update_gateway_settings)
+                .delete(delete_gateway),
         )
         .route("/v1/namespaces/{ns}/gateways/{gw}/draft", put(put_draft))
         .route(
@@ -462,6 +464,150 @@ async fn create_gateway(
     ))
 }
 
+async fn delete_gateway(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, gw)): Path<(String, String)>,
+    Query(query): Query<ForceDeleteQuery>,
+) -> Result<StatusCode, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Publisher)?;
+
+    let gateway = state.gateway_api().get(&gw).await?;
+    let revisions = list_revisions_for(&state, &gw).await?;
+
+    // Write paths read the API server directly so a stale catalog index cannot
+    // hide a product or subscription and silently cascade the wrong way.
+    let products = state
+        .product_api()
+        .list(&ListParams::default())
+        .await?
+        .items
+        .into_iter()
+        .filter(|product| product.spec.gateway == gw)
+        .collect::<Vec<_>>();
+    let subscriptions = state
+        .subscription_api()
+        .list(&ListParams::default())
+        .await?
+        .items;
+
+    let mut product_details = Vec::new();
+    let mut subscription_count = 0usize;
+    for product in &products {
+        let Some(name) = product.metadata.name.as_deref() else {
+            continue;
+        };
+        let count = subscriptions
+            .iter()
+            .filter(|subscription| subscription.spec.product == name)
+            .count();
+        subscription_count += count;
+        product_details.push(json!({ "name": name, "subscriptions": count }));
+    }
+
+    if !products.is_empty() && !query.force {
+        let mut error = ApiError::new(
+            StatusCode::CONFLICT,
+            "gateway_in_use",
+            format!(
+                "gateway `{gw}` has {} product(s) and {subscription_count} subscription(s); \
+                 delete them or retry with ?force=true",
+                products.len()
+            ),
+        );
+        error.details = Some(json!({
+            "products": product_details,
+            "productCount": products.len(),
+            "subscriptionCount": subscription_count,
+            "revisionCount": revisions.len(),
+        }));
+        return Err(error);
+    }
+
+    let mut deleted_subscriptions = 0usize;
+    if query.force {
+        for product in &products {
+            let Some(name) = product.metadata.name.as_deref() else {
+                continue;
+            };
+            // The gateway is about to disappear; no need to patch its draft.
+            deleted_subscriptions += delete_product_core(&state, name, true, false).await?;
+        }
+    }
+
+    // A product created between the first check and the cascade would be
+    // orphaned by the gateway delete. Ask the caller to retry instead.
+    let remaining = state
+        .product_api()
+        .list(&ListParams::default())
+        .await?
+        .items
+        .into_iter()
+        .filter(|product| product.spec.gateway == gw)
+        .count();
+    if remaining > 0 {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "gateway_in_use",
+            format!("gateway `{gw}` gained {remaining} product(s) while deleting; retry"),
+        ));
+    }
+
+    // Delete history first but keep the active revision until the Gateway is
+    // actually gone. If the Gateway delete fails, the gateway still points at
+    // a revision that exists.
+    let active = gateway.spec.active_revision.as_deref();
+    for revision in &revisions {
+        let Some(name) = revision.metadata.name.as_deref() else {
+            continue;
+        };
+        if Some(name) == active {
+            continue;
+        }
+        state
+            .revision_api()
+            .delete(name, &DeleteParams::default())
+            .await?;
+    }
+
+    state
+        .gateway_api()
+        .delete(&gw, &DeleteParams::default())
+        .await?;
+
+    // New revisions are garbage-collected through their owner reference, so
+    // the active one may already be gone. Old revisions are removed here.
+    if let Some(name) = active {
+        if let Err(err) = state
+            .revision_api()
+            .delete(name, &DeleteParams::default())
+            .await
+        {
+            if !matches!(&err, kube::Error::Api(response) if response.code == 404) {
+                tracing::warn!(gateway = %gw, revision = %name, error = %err, "could not remove active revision after gateway delete");
+            }
+        }
+    }
+    state.trigger_reconcile();
+
+    tracing::info!(
+        target: "audit",
+        action = "gateway.delete",
+        actor = %auth.0.name,
+        roles = %auth.0.roles_csv(),
+        gateway = %gw,
+        products = products.len(),
+        subscriptions = deleted_subscriptions,
+        revisions = revisions.len(),
+        active_revision = ?gateway.spec.active_revision,
+        forced = query.force,
+        "gateway deleted"
+    );
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn get_gateway(
     State(state): State<AppState>,
     auth: Auth,
@@ -740,11 +886,24 @@ async fn publish_gateway(
         let mut labels = BTreeMap::new();
         labels.insert(GATEWAY_LABEL.to_string(), gw.to_string());
         labels.insert("pingoway.dev/publisher".to_string(), auth.0.name.clone());
+        // Garbage-collect revisions when the Gateway is removed outside the
+        // publisher API (for example `kubectl delete gateway`).
+        let owner_references = gateway.metadata.uid.as_deref().map(|uid| {
+            vec![OwnerReference {
+                api_version: "gateway.pingoway.dev/v1alpha1".to_string(),
+                kind: "Gateway".to_string(),
+                name: gw.to_string(),
+                uid: uid.to_string(),
+                controller: Some(true),
+                block_owner_deletion: Some(false),
+            }]
+        });
 
         let revision = ConfigRevision {
             metadata: ObjectMeta {
                 name: Some(revision_name.clone()),
                 labels: Some(labels),
+                owner_references,
                 ..ObjectMeta::default()
             },
             spec: ConfigRevisionSpec {
@@ -3370,7 +3529,33 @@ async fn delete_product(
     ensure_namespace(&state, &ns)?;
     auth.require(Role::Publisher)?;
 
-    let item = state.product_api().get(&product).await?;
+    let subscriptions = delete_product_core(&state, &product, query.force, true).await?;
+    state.trigger_reconcile();
+
+    tracing::info!(
+        target: "audit",
+        action = "catalog.delete",
+        actor = %auth.0.name,
+        product = %product,
+        subscriptions,
+        forced = query.force,
+        "API product deleted"
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Delete a product and its subscriptions.
+///
+/// `cleanup_routes` patches the owning gateway's draft to remove imported
+/// routes. Gateway deletion passes `false` because the whole gateway is going
+/// away anyway.
+async fn delete_product_core(
+    state: &AppState,
+    product: &str,
+    force: bool,
+    cleanup_routes: bool,
+) -> Result<usize, ApiError> {
+    let item = state.product_api().get(product).await?;
 
     // Write paths use the API server directly so a stale index cannot hide a
     // subscription and silently cascade in the wrong direction.
@@ -3383,7 +3568,7 @@ async fn delete_product(
         .filter(|subscription| subscription.spec.product == product)
         .collect::<Vec<_>>();
 
-    if !subscriptions.is_empty() && !query.force {
+    if !subscriptions.is_empty() && !force {
         let mut error = ApiError::new(
             StatusCode::CONFLICT,
             "product_in_use",
@@ -3411,32 +3596,23 @@ async fn delete_product(
             state.catalog.remove_subscription(name);
         }
     }
-    cleanup_managed_routes(&state, &item).await?;
+    if cleanup_routes {
+        cleanup_managed_routes(state, &item).await?;
+    }
     state
         .product_api()
-        .delete(&product, &DeleteParams::default())
+        .delete(product, &DeleteParams::default())
         .await?;
     if !item.spec.openapi_config_map.trim().is_empty() {
-        let _ = configmap_api(&state)
+        let _ = configmap_api(state)
             .delete(
                 item.spec.openapi_config_map.trim(),
                 &DeleteParams::default(),
             )
             .await;
     }
-    state.catalog.remove_product(&product);
-    state.trigger_reconcile();
-
-    tracing::info!(
-        target: "audit",
-        action = "catalog.delete",
-        actor = %auth.0.name,
-        product = %product,
-        subscriptions = subscriptions.len(),
-        forced = query.force,
-        "API product deleted"
-    );
-    Ok(StatusCode::NO_CONTENT)
+    state.catalog.remove_product(product);
+    Ok(subscriptions.len())
 }
 
 #[derive(Debug, Default, Deserialize)]

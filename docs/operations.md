@@ -10,6 +10,7 @@
 | Keycloak / JWKS unavailable | Control plane starts, keeps the last keys from its ConfigMap, `/readyz` reports `degraded`, and refresh retries with backoff |
 | Bad draft | Rejected with `422`; nothing is persisted or distributed |
 | Bad active revision | Status flips to `Invalid`; the previously distributed snapshot is untouched |
+| Gateway deleted | Data planes keep serving the last snapshot until they are stopped or redeployed; products/subscriptions are only removed with an explicit cascade |
 | Schema mismatch | Data plane refuses the payload and keeps its current snapshot |
 
 ## Observability
