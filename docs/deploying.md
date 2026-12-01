@@ -1,0 +1,112 @@
+# Deploying
+
+The [README Quickstart](../README.md#quickstart) covers the one-script kind
+deploy and local access. This guide covers the pieces around it.
+
+## What the script deploys
+
+`./scripts/kind-deploy.sh` (or `make kind-up`) builds the images, loads them into
+a kind cluster, applies the CRDs and workloads, publishes the sample gateway, and
+verifies traffic.
+
+It creates a cluster named `pingoway`, deploys into the `pingoway` namespace with
+a bundled nginx demo backend, creates consumer `demo`, issues an API key, and
+checks that the gateway returns `401` without a key and `200` with it. The key is
+printed at the end. It also installs MetalLB in L2 mode, so the data-plane
+`LoadBalancer` service gets a real address on the kind Docker network.
+
+`make kind-status` shows the CRs and pods; `make kind-down` deletes the cluster.
+
+## LoadBalancer (MetalLB L2)
+
+`scripts/install-metallb.sh` (or `make metallb`) installs MetalLB and advertises a
+pool carved from the kind Docker network. The pool is derived from
+`docker network inspect kind` — the high addresses of the last `/24` — so it does
+not collide with Docker IPAM, and the subnet is on the same L2 segment as the
+host, which makes the VIP directly reachable:
+
+```bash
+kubectl -n pingoway get svc data-plane
+# NAME         TYPE           CLUSTER-IP     EXTERNAL-IP      PORT(S)
+# data-plane   LoadBalancer   10.96.144.63   172.18.255.204   80:31997/TCP
+
+curl -i -H 'Host: api.pingoway.test' -H "x-api-key: ${API_KEY}" \
+  http://172.18.255.204/
+```
+
+MetalLB resources live in `metallb-system`: `kind-pool` (IPAddressPool) and
+`kind-l2` (L2Advertisement). If you move to a different network, edit the pool
+range to match. Only the proxy port is exposed; Prometheus scrapes the separate
+`data-plane-metrics` ClusterIP service.
+
+This assumes a Linux host, where the kind bridge is L2-adjacent to the host, so
+the VIP answers ARP and is reachable directly. On Docker Desktop (macOS or
+Windows) add a route for the pool via the Docker VM, or use the port-forward.
+
+## Gateway API ingress (TLS)
+
+`scripts/gateway-ingress.sh` installs Envoy Gateway, creates one Gateway
+(`pingoway`) with a MetalLB VIP, terminates TLS with a local CA, and routes:
+
+| Host | Backend |
+| --- | --- |
+| `portal.pingoway.test` | portal (nginx → control plane) |
+| `keycloak.pingoway.test` | Keycloak |
+| `api.pingoway.test` | Pingora data plane |
+
+HTTP is redirected to HTTPS; the certificate covers all three names. Add the
+printed VIP to `/etc/hosts`:
+
+```
+<vip>  portal.pingoway.test
+<vip>  keycloak.pingoway.test
+<vip>  api.pingoway.test
+```
+
+Trust `.local/tls/ca.crt` in your browser (it is a local CA), then open
+`https://portal.pingoway.test` and sign in with Keycloak. Verify headlessly:
+
+```bash
+./scripts/gateway-ingress.sh      # install + configure + publish
+./scripts/ingress-smoke.sh        # endpoints + BFF login + publish
+```
+
+Notes:
+
+- TLS terminates at Envoy Gateway; traffic inside the cluster stays HTTP.
+- Keycloak and the BFF are reconfigured for HTTPS (secure session cookie), so the
+  plain port-forward login is no longer the primary path.
+- The self-signed CA is for development; use cert-manager or a real certificate
+  in a shared environment.
+- Gateway API adds a `Gateway` kind, which makes `kubectl get gateway` ambiguous.
+  Use `gw` (Pingoway's short name) for the gateway CRD.
+- The data-plane LoadBalancer VIP remains as a direct alternative; the Gateway
+  VIP is the single public entry point.
+
+## Images
+
+Images built: `pingoway/control-plane:0.1.0`, `pingoway/data-plane:0.1.0`,
+`pingoway/portal:0.1.0`. Point the manifests at a registry instead if you are
+not using kind.
+
+If `kind load docker-image` ever fails with `content digest …: not found`, Docker
+is attaching provenance/SBOM attestation manifests; build with
+`--provenance=false --sbom=false` (the script already does).
+
+## Troubleshooting
+
+### The portal returns 401
+
+It is not sending a token. Paste the value from
+
+```bash
+kubectl -n pingoway get secret control-plane -o jsonpath='{.data.portal-token}' | base64 -d
+```
+
+into the portal's **token** field (top right). The deploy script sets it to
+`dev-token`. The control plane logs these rejections with the request path.
+
+### Applied `deploy/base` by hand
+
+Replace the placeholder `portal-token` in the `control-plane` Secret before
+relying on the publisher API.
