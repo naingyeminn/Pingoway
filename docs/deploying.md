@@ -105,6 +105,12 @@ ghcr.io/naingyeminn/pingoway-portal
 | push a `v*` tag | tests, pushes the semver tags (`0.1.0`, `0.1`, `0`), `sha-…`, and `latest` |
 | manual dispatch | builds; add `publish=true` to push branch-tagged images |
 
+Path filters keep docs, scripts, and deploy-only changes from rebuilding
+images. The filter covers `crates/**`, `proto/**`, `Cargo.*`, the Dockerfiles,
+`portal/**`, `.dockerignore`, and `.github/workflows/ci.yml` itself, so a
+pipeline change is exercised by its PR. Tag pushes are exempt: GitHub does not
+evaluate path filters for tags, so a `v*` tag always builds.
+
 To test the push path without merging:
 
 ```bash
