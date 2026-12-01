@@ -1,0 +1,73 @@
+# Security and status
+
+## Security posture
+
+This is a working vertical slice, not a hardened deployment.
+
+- Publisher access uses bearer tokens mapped to viewer/editor/publisher roles in
+  `PINGOWAY_TOKENS_FILE`. Replace the static token file with OIDC ID-token
+  validation (mapping claims to the same roles) before exposing it widely; see
+  [OIDC](./identity.md#oidc).
+- The distribution stream is plaintext by default. TLS and client-certificate
+  verification are available for cross-cluster use; see
+  [Cross-cluster distribution](./operations.md#cross-cluster-distribution).
+- CORS is wide open for the Vite dev server. Restrict it in production.
+- Certs and secrets never enter the bundle; they belong in `Secret`s.
+- The data plane runs with `automountServiceAccountToken: false`.
+
+## Known limitations
+
+- `least_conn` is accepted by the compiler but the data plane still balances
+  round-robin.
+- Rate limits are per data plane instance, not fleet-global.
+- Consumer self-service uses `Consumer.spec.ownerSub`; a publisher must assign the
+  Keycloak subject before the developer sees the consumer.
+- The legacy inline `api_key` policy still exists for compatibility; use
+  `consumer_auth` for new routes.
+- Credentials are part of the snapshot hash but not of a revision, so adding or
+  revoking a key changes the served snapshot without creating a revision.
+- Per-route `timeoutMs` is compiled but not enforced.
+- Path parameters are whole-segment only; no partial-segment, regex, or catch-all
+  parameters.
+- Exact-host and path matching only; no wildcard hosts or header/query matching.
+- Snapshot payload is canonical JSON. That is deliberate for one source of truth;
+  swap in protobuf when size or CPU warrants it.
+- Upstream DNS is resolved per request (Pingora's `HttpPeer::new` path). Fine for a
+  demo, but production needs a service-discovery integration or a DNS cache.
+- The control plane runs two active-active replicas. Each watches and compiles
+  independently; a `coordination.k8s.io/v1` Lease elects one replica to write
+  gateway status. Data planes reject a snapshot with a lower `sequence`, so a
+  reconnect to a lagging replica cannot roll traffic back.
+- The HA guarantee is only as good as the node topology. The demo kind cluster has
+  one node, so both replicas can be lost together; production needs multiple nodes
+  and a stricter topology spread/anti-affinity policy.
+- `/readyz` returns `503 starting` until the first successful reconcile, so a new
+  replica does not receive data-plane streams with an empty registry.
+- The demo kind cluster runs Keycloak and CNPG on one node, so it does not provide
+  node-level HA even though both are replicated. Production needs multiple nodes,
+  anti-affinity, and CNPG object-store backups.
+- The control-plane watches Gateway, ConfigRevision, Consumer, ApiProduct,
+  Subscription and credential Secrets. `PINGOWAY_RECONCILE_SECS` (default 300) is
+  only the safety resync; `/v1/status` reports last reconcile duration, trigger and
+  error.
+- Catalog reads come from a per-replica in-memory index, so a change is visible
+  after the watch event rather than transactionally. Subscription counts and
+  browsing are eventually consistent; approval and revocation apply on the next
+  snapshot.
+- Catalog grants are authorization only. The consumer still needs a live API key or
+  OAuth2 client mapping; deleting a consumer removes both halves.
+- Data planes in separate clusters need reachable JWKS and upstream endpoints;
+  there is no per-cluster upstream overlay. Fleet acks are logged, not persisted,
+  so there is no cross-cluster node inventory yet.
+
+## Roadmap
+
+1. Per-gateway authorization and persisted fleet status for multi-cluster data
+   planes.
+2. Path trie, wildcard hosts, partial-segment parameters, and header/query
+   matchers.
+3. Schema-level OpenAPI diffing.
+4. Fleet-global quotas (Redis) and circuit breaking.
+5. Per-route timeouts, retries, and real `least_conn`.
+6. Helm chart and a GitOps-friendly `kubectl apply` path (CRDs already support it;
+   the portal is not the only authoring surface).
