@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 CLUSTER="${CLUSTER:-pingoway}"
 NS="${NS:-pingoway}"
 PORTAL_URL="${PORTAL_URL:-https://portal.pingoway.test}"
-KEYCLOAK_PUBLIC="${KEYCLOAK_PUBLIC:-https://keycloak.pingoway.test}"
+KEYCLOAK_PUBLIC="${KEYCLOAK_PUBLIC:-https://portal.pingoway.test/idp}"
 ENVOY_VERSION="${ENVOY_VERSION:-v1.10.0}"
 
 for bin in kubectl helm curl openssl; do
@@ -42,7 +42,8 @@ if [ -z "$VIP" ]; then
 fi
 
 echo "==> configuring Keycloak and the BFF for HTTPS"
-KEYCLOAK_PUBLIC="$KEYCLOAK_PUBLIC" PORTAL_URL="$PORTAL_URL" SKIP_VERIFY=1 \
+KEYCLOAK_PUBLIC="$KEYCLOAK_PUBLIC" PORTAL_URL="$PORTAL_URL" \
+  SSL_REQUIRED=external SKIP_VERIFY=1 \
   ./scripts/bff-demo.sh >/tmp/pingoway-bff-https.log 2>&1 || {
     echo "BFF/Keycloak configuration failed:" >&2
     tail -30 /tmp/pingoway-bff-https.log >&2
@@ -74,8 +75,9 @@ Gateway ingress ready.
 Add these to /etc/hosts:
 
   ${VIP}  portal.pingoway.test
-  ${VIP}  keycloak.pingoway.test
   ${VIP}  api.pingoway.test
+
+Keycloak is served under ${PORTAL_URL}/idp.
 
 Trust the CA in your browser (${CA}), then open:
   ${PORTAL_URL}

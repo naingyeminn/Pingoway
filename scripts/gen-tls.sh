@@ -20,7 +20,7 @@ if [ "${FORCE:-0}" = "1" ] || [ ! -f "$DIR/ca.crt" ] || [ ! -f "$DIR/server.crt"
     -keyout "$DIR/server.key" -out "$DIR/server.csr" \
     -subj "/CN=portal.pingoway.test" >/dev/null 2>&1
   cat > "$DIR/san.cnf" <<'EOF'
-subjectAltName=DNS:portal.pingoway.test,DNS:keycloak.pingoway.test,DNS:api.pingoway.test,DNS:*.pingoway.test
+subjectAltName=DNS:portal.pingoway.test,DNS:api.pingoway.test,DNS:*.pingoway.test
 extendedKeyUsage=serverAuth
 EOF
   openssl x509 -req -in "$DIR/server.csr" -CA "$DIR/ca.crt" -CAkey "$DIR/ca.key" \

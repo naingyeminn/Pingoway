@@ -42,7 +42,6 @@ spec:
       sectionName: http
   hostnames:
     - portal.pingoway.test
-    - keycloak.pingoway.test
     - api.pingoway.test
   rules:
     - filters:
@@ -63,25 +62,16 @@ spec:
   hostnames:
     - portal.pingoway.test
   rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /idp
+      backendRefs:
+        - name: keycloak-service
+          port: 8080
     - backendRefs:
         - name: portal
           port: 80
----
-apiVersion: gateway.networking.k8s.io/v1
-kind: HTTPRoute
-metadata:
-  name: keycloak
-  namespace: pingoway
-spec:
-  parentRefs:
-    - name: pingoway
-      sectionName: https
-  hostnames:
-    - keycloak.pingoway.test
-  rules:
-    - backendRefs:
-        - name: keycloak-service
-          port: 8080
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -120,10 +110,10 @@ spec:
       filters:
         - type: URLRewrite
           urlRewrite:
-            hostname: keycloak.pingoway.test
+            hostname: portal.pingoway.test
             path:
               type: ReplaceFullPath
-              replaceFullPath: /realms/pingoway/protocol/openid-connect/token
+              replaceFullPath: /idp/realms/pingoway/protocol/openid-connect/token
       backendRefs:
         - name: keycloak-service
           port: 8080

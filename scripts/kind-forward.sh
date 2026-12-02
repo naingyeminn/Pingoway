@@ -15,7 +15,7 @@ cat <<EOF
 portal       http://127.0.0.1:15173
 control API  http://127.0.0.1:18080
 data plane   http://127.0.0.1:18000  (-H 'Host: api.pingoway.test' -H 'x-api-key: k_live_replace_me')
-keycloak     https://keycloak.pingoway.test  (login: alice / alice)
+keycloak     https://portal.pingoway.test/idp  (login: alice / alice)
 $([ -n "$VIP" ] && echo "MetalLB VIP  http://${VIP}")
 
 Ctrl-C to stop.

@@ -64,18 +64,17 @@ Windows) add a route for the pool via the Docker VM, or use the port-forward.
 `scripts/gateway-ingress.sh` installs Envoy Gateway, creates one Gateway
 (`pingoway`) with a MetalLB VIP, terminates TLS with a local CA, and routes:
 
-| Host | Backend |
+| Host / path | Backend |
 | --- | --- |
 | `portal.pingoway.test` | portal (nginx → control plane) |
-| `keycloak.pingoway.test` | Keycloak |
+| `portal.pingoway.test/idp` | Keycloak |
 | `api.pingoway.test` | Pingora data plane |
 
-HTTP is redirected to HTTPS; the certificate covers all three names. Add the
-printed VIP to `/etc/hosts`:
+HTTP is redirected to HTTPS; the certificate covers the portal and API names.
+Add the printed VIP to `/etc/hosts`:
 
 ```
 <vip>  portal.pingoway.test
-<vip>  keycloak.pingoway.test
 <vip>  api.pingoway.test
 ```
 

@@ -3,7 +3,7 @@
 # Install the operators first:
 #   ./scripts/install-keycloak-operators.sh
 #
-# The public issuer stays https://keycloak.pingoway.test; Envoy terminates TLS
+# The public issuer is https://portal.pingoway.test/idp; Envoy terminates TLS
 # and the operator exposes the internal HTTP service as keycloak-service:8080.
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
@@ -42,12 +42,19 @@ spec:
   # The stock image is not pre-built; let Keycloak build on first start.
   startOptimized: false
   hostname:
-    hostname: https://keycloak.pingoway.test
+    hostname: https://portal.pingoway.test/idp
     strict: true
   http:
     httpEnabled: true
   proxy:
     headers: xforwarded
+  additionalOptions:
+    - name: http-relative-path
+      value: /idp
+    # Envoy/Gateway pod CIDR. This is kind's pod network; replace it on other
+    # clusters so only the TLS-terminating proxy can set forwarded headers.
+    - name: proxy-trusted-addresses
+      value: "10.244.0.0/16"
   ingress:
     enabled: false
   db:

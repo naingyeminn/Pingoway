@@ -15,14 +15,13 @@ fi
 
 curl_opts=(--cacert "$CA"
   --resolve "portal.pingoway.test:443:${VIP}"
-  --resolve "keycloak.pingoway.test:443:${VIP}"
   --resolve "api.pingoway.test:443:${VIP}")
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 echo "==> endpoints"
-for url in https://portal.pingoway.test/ https://keycloak.pingoway.test/realms/pingoway; do
+for url in https://portal.pingoway.test/ https://portal.pingoway.test/idp/realms/pingoway; do
   code="$(curl -s "${curl_opts[@]}" -o /dev/null -w '%{http_code}' "$url")"
   echo "    ${url} -> ${code}"
   [ "$code" = "200" ] || exit 1
@@ -55,7 +54,7 @@ curl -s "${curl_opts[@]}" -c "$tmp/portal.jar" -b "$tmp/portal.jar" \
   -D "$tmp/login.hdr" -o /dev/null https://portal.pingoway.test/auth/publisher/login
 location="$(awk 'tolower($1) == "location:" {print $2}' "$tmp/login.hdr" | tr -d '\r')"
 case "$location" in
-  https://keycloak.pingoway.test/*) ;;
+  https://portal.pingoway.test/idp/*) ;;
   *) echo "unexpected login redirect: ${location:-<none>}" >&2; exit 1 ;;
 esac
 

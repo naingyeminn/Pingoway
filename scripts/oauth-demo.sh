@@ -14,7 +14,7 @@ CA="${CA:-$PWD/.local/tls/ca.crt}"
 VIP="${1:-${VIP:-}}"
 TOKEN="${TOKEN:-dev-token}"
 PORTAL_URL="${PORTAL_URL:-https://portal.pingoway.test}"
-KEYCLOAK_URL="${KEYCLOAK_URL:-https://keycloak.pingoway.test}"
+KEYCLOAK_URL="${KEYCLOAK_URL:-https://portal.pingoway.test/idp}"
 API_URL="${API_URL:-https://api.pingoway.test}"
 CLIENT_ID="${CLIENT_ID:-pingoway-consumer-demo}"
 
@@ -25,7 +25,6 @@ fi
 
 curl_opts=(--cacert "$CA"
   --resolve "portal.pingoway.test:443:${VIP}"
-  --resolve "keycloak.pingoway.test:443:${VIP}"
   --resolve "api.pingoway.test:443:${VIP}")
 
 auth=(-H "authorization: Bearer ${TOKEN}")
