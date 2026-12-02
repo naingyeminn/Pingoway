@@ -1,0 +1,27 @@
+# Terminate TLS on the distribution stream and require data-plane client
+# certificates. The Secret must exist before this overlay is applied.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: control-plane
+  namespace: pingoway
+spec:
+  template:
+    spec:
+      containers:
+        - name: control-plane
+          env:
+            - name: PINGOWAY_GRPC_TLS_CERT
+              value: /etc/pingoway/grpc/tls.crt
+            - name: PINGOWAY_GRPC_TLS_KEY
+              value: /etc/pingoway/grpc/tls.key
+            - name: PINGOWAY_GRPC_TLS_CLIENT_CA
+              value: /etc/pingoway/grpc/ca.crt
+          volumeMounts:
+            - name: grpc-tls
+              mountPath: /etc/pingoway/grpc
+              readOnly: true
+      volumes:
+        - name: grpc-tls
+          secret:
+            secretName: control-plane-grpc-tls

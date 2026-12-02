@@ -17,6 +17,21 @@ printed at the end. It also installs MetalLB in L2 mode, so the data-plane
 
 `make kind-status` shows the CRs and pods; `make kind-down` deletes the cluster.
 
+## Manual deployment
+
+For any cluster other than kind, use the manual guide and the two kustomize
+overlays. The overlays expect the `control-plane`, `ghcr-pull`, and (for prod)
+gRPC TLS Secrets to exist first:
+
+```bash
+kubectl apply -f deploy/crds/
+kubectl apply -k deploy/overlays/poc     # demo / single node
+kubectl apply -k deploy/overlays/prod    # hardened, multi-node
+```
+
+See [Manual deployment](./manual-deployment.md) for prerequisites, Secrets,
+mTLS certificates, verification, upgrades, and troubleshooting.
+
 ## LoadBalancer (MetalLB L2)
 
 `scripts/install-metallb.sh` (or `make metallb`) installs MetalLB and advertises a

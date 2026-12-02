@@ -1,0 +1,81 @@
+# Ingress-only policies. Egress is intentionally left open because upstream
+# destinations and the Kubernetes API/Keycloak endpoints vary per cluster; add
+# egress rules once those CIDRs and namespaces are fixed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: pingoway
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: control-plane
+  namespace: pingoway
+spec:
+  podSelector:
+    matchLabels:
+      app: control-plane
+  policyTypes:
+    - Ingress
+  ingress:
+    # Publisher API and BFF. The Service is ClusterIP; this also keeps kubelet
+    # probes and kubectl port-forward working.
+    - ports:
+        - protocol: TCP
+          port: 8080
+    # Snapshot watch stream from data-plane replicas only.
+    - from:
+        - podSelector:
+            matchLabels:
+              app: data-plane
+      ports:
+        - protocol: TCP
+          port: 50051
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: data-plane
+  namespace: pingoway
+spec:
+  podSelector:
+    matchLabels:
+      app: data-plane
+  policyTypes:
+    - Ingress
+  ingress:
+    # Public proxy port. The Service is a LoadBalancer in the base manifests.
+    - ports:
+        - protocol: TCP
+          port: 8000
+    # Prometheus scrape. Adjust the namespace label to match your monitoring
+    # stack, or drop this rule when ServiceMonitor is not installed.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 9090
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: portal
+  namespace: pingoway
+spec:
+  podSelector:
+    matchLabels:
+      app: portal
+  policyTypes:
+    - Ingress
+  ingress:
+    # Reached by an ingress controller, a LoadBalancer, or port-forward.
+    - ports:
+        - protocol: TCP
+          port: 80

@@ -5,38 +5,33 @@
 Pingoway is a programmable API gateway: a Rust control plane with a publisher
 portal, and a [Pingora](https://github.com/cloudflare/pingora) data plane.
 
-```d2
-direction: right
+```mermaid
+flowchart LR
+  publisher["Publisher"] --> portal["React portal"]
 
-publisher: Publisher {
-  portal: React portal
-}
+  subgraph cp["Control plane (axum)"]
+    api["Publisher API"]
+    ctrl["Reconcile loop"]
+    comp["Snapshot compiler"]
+    dist["gRPC distributor"]
+    api --> ctrl --> comp --> dist
+  end
 
-cp: Control plane (axum) {
-  api: Publisher API
-  ctrl: Reconcile loop
-  comp: Snapshot compiler
-  dist: gRPC distributor
-  api -> ctrl
-  ctrl -> comp
-  comp -> dist
-}
+  subgraph etcd["kube-apiserver + etcd"]
+    gw["Gateway CR"]
+    rev["ConfigRevision CRs"]
+  end
 
-etcd: kube-apiserver + etcd {
-  gw: Gateway CR {shape: document}
-  rev: ConfigRevision CRs {shape: documents}
-}
+  subgraph fleet["Pingora data plane"]
+    p1["pod"]
+    p2["pod"]
+  end
 
-fleet: Pingora data plane {
-  p1: pod
-  p2: pod
-}
-
-portal -> cp.api: HTTPS /v1
-cp.ctrl <-> etcd: CRDs
-cp.dist -> fleet.p1: watch stream
-cp.dist -> fleet.p2: watch stream
-fleet -> cp.api: acks + metrics scrape
+  portal -->|"HTTPS /v1"| api
+  ctrl <-->|"CRDs"| etcd
+  dist -->|"watch stream"| p1
+  dist -->|"watch stream"| p2
+  fleet -.->|"acks + metrics scrape"| api
 ```
 
 The data plane never reads Postgres, etcd, or the control plane's database. It
@@ -89,6 +84,7 @@ crates/data-plane/       # Pingora proxy, ArcSwap snapshot, watch client
 proto/distribution.proto
 deploy/crds/             # Gateway, ConfigRevision, Consumer, ApiProduct, Subscription
 deploy/base/             # namespace, RBAC, control-plane, data-plane, portal, demo app
+deploy/overlays/         # PoC and hardened prod kustomize overlays
 deploy/mtls/             # patches that switch distribution to mTLS
 deploy/optional/         # ServiceMonitor, Keycloak Operator + CNPG, Gateway API ingress
 deploy/samples/          # example gateways and versioned OpenAPI documents
@@ -147,6 +143,7 @@ For the bare-process development loop, see
 | --- | --- |
 | [Getting started](./docs/getting-started.md) | Prerequisites, running the control plane, data plane, and portal locally |
 | [Deploying](./docs/deploying.md) | kind, MetalLB, Gateway API ingress with TLS, images, troubleshooting |
+| [Manual deployment](./docs/manual-deployment.md) | PoC and hardened prod kustomize overlays, Secrets, mTLS, upgrades |
 | [Publisher API](./docs/api.md) | Endpoints, roles, revision retention, error format |
 | [Consumers](./docs/consumers.md) | API keys, `consumer_auth`, OAuth2 clients, developer console, self-service |
 | [Catalog](./docs/catalog.md) | API products, subscriptions, versioning, OpenAPI import |

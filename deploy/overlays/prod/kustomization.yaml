@@ -1,0 +1,47 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Hardened baseline for a multi-node production cluster. Requirements before
+# applying: CRDs installed, the control-plane, ghcr-pull, and gRPC TLS Secrets
+# created. See docs/manual-deployment.md.
+
+resources:
+  - ../../base
+  - network-policies.yaml
+  - pod-disruption-budgets.yaml
+
+# Pin a release tag or digest. The sample uses the repository version; replace
+# it with the tag published by the image workflow.
+images:
+  - name: pingoway/control-plane
+    newName: ghcr.io/naingyeminn/pingoway-control-plane
+    newTag: 0.1.0
+  - name: pingoway/data-plane
+    newName: ghcr.io/naingyeminn/pingoway-data-plane
+    newTag: 0.1.0
+  - name: pingoway/portal
+    newName: ghcr.io/naingyeminn/pingoway-portal
+    newTag: 0.1.0
+
+patches:
+  # Remove PoC-only resources and the baked placeholder Secret.
+  - path: patches/delete-demo-app-deployment.yaml
+  - path: patches/delete-demo-app-service.yaml
+  - path: patches/delete-baked-secret.yaml
+  # Private registry.
+  - path: patches/image-pull-secrets-control-plane.yaml
+  - path: patches/image-pull-secrets-data-plane.yaml
+  - path: patches/image-pull-secrets-portal.yaml
+  # Availability.
+  - path: patches/availability-data-plane.yaml
+  - path: patches/availability-portal.yaml
+  # Resources.
+  - path: patches/resources-control-plane.yaml
+  - path: patches/resources-data-plane.yaml
+  - path: patches/resources-portal.yaml
+  # Pod hardening.
+  - path: patches/security-context-control-plane.yaml
+  - path: patches/security-context-data-plane.yaml
+  # Distribution stream.
+  - path: patches/mtls-control-plane.yaml
+  - path: patches/mtls-data-plane.yaml
