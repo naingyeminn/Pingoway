@@ -67,7 +67,7 @@ Windows) add a route for the pool via the Docker VM, or use the port-forward.
 | Host / path | Backend |
 | --- | --- |
 | `portal.pingoway.test` | portal (nginx → control plane) |
-| `portal.pingoway.test/idp` | Keycloak |
+| `portal.pingoway.test/iam` | Keycloak |
 | `api.pingoway.test` | Pingora data plane |
 
 HTTP is redirected to HTTPS; the certificate covers the portal and API names.

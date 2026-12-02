@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 CLUSTER="${CLUSTER:-pingoway}"
 NS="${NS:-pingoway}"
 PORTAL_URL="${PORTAL_URL:-https://portal.pingoway.test}"
-KEYCLOAK_PUBLIC="${KEYCLOAK_PUBLIC:-https://portal.pingoway.test/idp}"
+KEYCLOAK_PUBLIC="${KEYCLOAK_PUBLIC:-https://portal.pingoway.test/iam}"
 ENVOY_VERSION="${ENVOY_VERSION:-v1.10.0}"
 
 for bin in kubectl helm curl openssl; do
@@ -77,7 +77,7 @@ Add these to /etc/hosts:
   ${VIP}  portal.pingoway.test
   ${VIP}  api.pingoway.test
 
-Keycloak is served under ${PORTAL_URL}/idp.
+Keycloak is served under ${PORTAL_URL}/iam.
 
 Trust the CA in your browser (${CA}), then open:
   ${PORTAL_URL}

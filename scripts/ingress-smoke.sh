@@ -21,7 +21,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 echo "==> endpoints"
-for url in https://portal.pingoway.test/ https://portal.pingoway.test/idp/realms/pingoway; do
+for url in https://portal.pingoway.test/ https://portal.pingoway.test/iam/realms/pingoway; do
   code="$(curl -s "${curl_opts[@]}" -o /dev/null -w '%{http_code}' "$url")"
   echo "    ${url} -> ${code}"
   [ "$code" = "200" ] || exit 1
@@ -54,7 +54,7 @@ curl -s "${curl_opts[@]}" -c "$tmp/portal.jar" -b "$tmp/portal.jar" \
   -D "$tmp/login.hdr" -o /dev/null https://portal.pingoway.test/auth/publisher/login
 location="$(awk 'tolower($1) == "location:" {print $2}' "$tmp/login.hdr" | tr -d '\r')"
 case "$location" in
-  https://portal.pingoway.test/idp/*) ;;
+  https://portal.pingoway.test/iam/*) ;;
   *) echo "unexpected login redirect: ${location:-<none>}" >&2; exit 1 ;;
 esac
 

@@ -52,14 +52,15 @@ PostgreSQL cluster:
 
 - 2 Keycloak replicas, `keycloak-service:8080` internally
 - 3 PostgreSQL instances managed by CNPG
-- public issuer `https://portal.pingoway.test/idp/realms/pingoway`; Envoy
-  terminates TLS and routes `/idp` to Keycloak
+- public issuer `https://portal.pingoway.test/iam/realms/pingoway`; Envoy
+  terminates TLS and routes `/iam` to Keycloak
 - realm `pingoway` with demo users `alice` (publisher), `bob` (developer), and
   `carol` (admin)
-- public endpoints served under `/idp` on the portal host; the realm uses
+- public endpoints served under `/iam` on the portal host; the realm uses
   `sslRequired=external` because Envoy terminates TLS
 - JWKS and token endpoints remain reachable from the control plane over the
-  internal `/idp` path
+  internal `/iam` path
+- the previous `/idp` prefix is no longer served; it returns `404`
 
 Install the operators once:
 
@@ -122,7 +123,7 @@ developer workspace.
 Administrators manage membership in the Keycloak console:
 
 ```text
-https://portal.pingoway.test/idp/admin/pingoway/console
+https://portal.pingoway.test/iam/admin/pingoway/console
 carol / carol
 ```
 

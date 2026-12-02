@@ -27,8 +27,8 @@ DEFAULT_GROUP="${DEFAULT_GROUP:-/pending}"
 # Public issuer (browser) and in-cluster addresses are different: the browser
 # reaches Keycloak through a port-forward, the control plane fetches JWKS over
 # the Service.
-KEYCLOAK_PUBLIC="${KEYCLOAK_PUBLIC:-https://portal.pingoway.test/idp}"
-KEYCLOAK_INTERNAL="${KEYCLOAK_INTERNAL:-http://keycloak-service.pingoway.svc.cluster.local:8080/idp}"
+KEYCLOAK_PUBLIC="${KEYCLOAK_PUBLIC:-https://portal.pingoway.test/iam}"
+KEYCLOAK_INTERNAL="${KEYCLOAK_INTERNAL:-http://keycloak-service.pingoway.svc.cluster.local:8080/iam}"
 KEYCLOAK_ADMIN_USER="${KEYCLOAK_ADMIN_USER:-admin}"
 KEYCLOAK_ADMIN_PASSWORD="${KEYCLOAK_ADMIN_PASSWORD:-admin}"
 # external still permits HTTP from localhost/private addresses, so it works
@@ -143,7 +143,7 @@ find_user_id() {
 
 echo "==> waiting for the admin API"
 for _ in $(seq 1 120); do
-  if kc config credentials --server http://localhost:8080/idp --realm master \
+  if kc config credentials --server http://localhost:8080/iam --realm master \
       --user "$KEYCLOAK_ADMIN_USER" --password "$KEYCLOAK_ADMIN_PASSWORD" >/dev/null 2>&1; then
     break
   fi
@@ -295,14 +295,14 @@ kubectl -n "$NS" port-forward svc/control-plane 18080:8080 >/dev/null 2>&1 & CPF
 cleanup() { kill "$KPF" "$CPF" 2>/dev/null || true; }
 trap cleanup EXIT
 for _ in $(seq 1 30); do
-  curl -sf -o /dev/null http://127.0.0.1:18081/idp/realms/master \
+  curl -sf -o /dev/null http://127.0.0.1:18081/iam/realms/master \
     && curl -sf -o /dev/null http://127.0.0.1:18080/healthz \
     && break
   sleep 1
 done
 
 response="$(curl -s -X POST \
-  "http://127.0.0.1:18081/idp/realms/${REALM}/protocol/openid-connect/token" \
+  "http://127.0.0.1:18081/iam/realms/${REALM}/protocol/openid-connect/token" \
   -d grant_type=password -d client_id="$CLIENT" \
   -d username="$USER_NAME" -d password="$USER_PASSWORD" -d scope=openid)"
 token="$(jq -r '.access_token // empty' <<<"$response")"

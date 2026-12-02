@@ -16,7 +16,7 @@ CONSUMER_PASSWORD="${CONSUMER_PASSWORD:-bob}"
 REALM="${REALM:-pingoway}"
 KEYCLOAK_CLIENT="${KEYCLOAK_CLIENT:-pingoway-portal}"
 API_URL="${API_URL:-https://portal.pingoway.test}"
-KEYCLOAK_URL="${KEYCLOAK_URL:-https://portal.pingoway.test/idp}"
+KEYCLOAK_URL="${KEYCLOAK_URL:-https://portal.pingoway.test/iam}"
 CA="${CA:-$PWD/.local/tls/ca.crt}"
 VIP="${VIP:-}"
 
@@ -32,7 +32,7 @@ CURL=(--cacert "$CA"
   --resolve "portal.pingoway.test:443:${VIP}")
 
 kc() { kubectl -n "$NS" exec keycloak-0 -- /opt/keycloak/bin/kcadm.sh "$@"; }
-kc config credentials --server http://localhost:8080/idp --realm master \
+kc config credentials --server http://localhost:8080/iam --realm master \
   --user "${KEYCLOAK_ADMIN_USER:-admin}" --password "${KEYCLOAK_ADMIN_PASSWORD:-admin}" >/dev/null
 
 user_id="$(kc get users -r "$REALM" -q username="$CONSUMER_USER" \

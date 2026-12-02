@@ -188,8 +188,8 @@ curl -H "authorization: Bearer $TOKEN" https://api.pingoway.test/
 
 `api.pingoway.test/token` is an ingress alias for Keycloak's token endpoint
 (`deploy/optional/gateway.yaml`, HTTPRoute `api-token`). It rewrites the path and
-Host, so the token issuer stays `https://portal.pingoway.test/idp/realms/pingoway`.
-The full Keycloak URL keeps working under `/idp`, and OIDC discovery still points
+Host, so the token issuer stays `https://portal.pingoway.test/iam/realms/pingoway`.
+The full Keycloak URL keeps working under `/iam`, and OIDC discovery still points
 at Keycloak.
 `/token` is reserved on the API host.
 

@@ -14,7 +14,7 @@ CA="${CA:-$PWD/.local/tls/ca.crt}"
 VIP="${1:-${VIP:-}}"
 TOKEN="${TOKEN:-dev-token}"
 PORTAL_URL="${PORTAL_URL:-https://portal.pingoway.test}"
-KEYCLOAK_URL="${KEYCLOAK_URL:-https://portal.pingoway.test/idp}"
+KEYCLOAK_URL="${KEYCLOAK_URL:-https://portal.pingoway.test/iam}"
 API_URL="${API_URL:-https://api.pingoway.test}"
 CLIENT_ID="${CLIENT_ID:-pingoway-consumer-demo}"
 

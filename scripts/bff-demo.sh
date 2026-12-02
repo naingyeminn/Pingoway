@@ -26,8 +26,8 @@ ADMIN_USER_NAME="${ADMIN_USER_NAME:-carol}"
 ADMIN_USER_PASSWORD="${ADMIN_USER_PASSWORD:-carol}"
 API_PUBLIC="${API_PUBLIC:-https://api.pingoway.test}"
 PORTAL_URL="${PORTAL_URL:-http://127.0.0.1:15173}"
-KEYCLOAK_PUBLIC="${KEYCLOAK_PUBLIC:-https://portal.pingoway.test/idp}"
-KEYCLOAK_INTERNAL="${KEYCLOAK_INTERNAL:-http://keycloak-service.pingoway.svc.cluster.local:8080/idp}"
+KEYCLOAK_PUBLIC="${KEYCLOAK_PUBLIC:-https://portal.pingoway.test/iam}"
+KEYCLOAK_INTERNAL="${KEYCLOAK_INTERNAL:-http://keycloak-service.pingoway.svc.cluster.local:8080/iam}"
 
 for bin in kubectl openssl curl; do
   command -v "$bin" >/dev/null || { echo "missing required command: $bin" >&2; exit 1; }
@@ -48,7 +48,7 @@ KC_POD="${KEYCLOAK_POD:-$(kubectl -n "$NS" get pods \
   -o jsonpath='{.items[0].metadata.name}')}"
 [ -n "$KC_POD" ] || { echo "no operator-managed Keycloak pod found" >&2; exit 1; }
 kc() { kubectl -n "$NS" exec "$KC_POD" -- "$KC" "$@"; }
-kc config credentials --server http://localhost:8080/idp --realm master   --user "${KEYCLOAK_ADMIN_USER:-admin}"   --password "${KEYCLOAK_ADMIN_PASSWORD:-admin}" >/dev/null
+kc config credentials --server http://localhost:8080/iam --realm master   --user "${KEYCLOAK_ADMIN_USER:-admin}"   --password "${KEYCLOAK_ADMIN_PASSWORD:-admin}" >/dev/null
 
 group_id() {
   local name="$1"
@@ -336,6 +336,7 @@ kubectl -n "$NS" patch deployment control-plane --type=strategic -p "$(cat <<JSO
   {"name":"PINGOWAY_BFF_CLIENT_SECRET","valueFrom":{"secretKeyRef":{"name":"control-plane-bff","key":"client-secret"}}},
   {"name":"PINGOWAY_BFF_JWKS","value":"${KEYCLOAK_INTERNAL}/realms/${REALM}/protocol/openid-connect/certs"},
   {"name":"PINGOWAY_BFF_TOKEN_ENDPOINT","value":"${KEYCLOAK_INTERNAL}/realms/${REALM}/protocol/openid-connect/token"},
+  {"name":"PINGOWAY_BFF_END_SESSION_ENDPOINT","value":"${KEYCLOAK_PUBLIC}/realms/${REALM}/protocol/openid-connect/logout"},
   {"name":"PINGOWAY_BFF_REDIRECT_URL","value":"${PORTAL_URL}/auth/callback"},
   {"name":"PINGOWAY_BFF_ALLOWED_ORIGINS","value":"${allowed_origins}"},
   {"name":"PINGOWAY_BFF_POST_LOGIN","value":"/"},
@@ -361,6 +362,7 @@ kubectl -n "$NS" patch deployment control-plane --type=strategic -p "$(cat <<JSO
   {"name":"PINGOWAY_CONSUMER_BFF_CLIENT_SECRET","valueFrom":{"secretKeyRef":{"name":"control-plane-consumer-bff","key":"client-secret"}}},
   {"name":"PINGOWAY_CONSUMER_BFF_JWKS","value":"${KEYCLOAK_INTERNAL}/realms/${REALM}/protocol/openid-connect/certs"},
   {"name":"PINGOWAY_CONSUMER_BFF_TOKEN_ENDPOINT","value":"${KEYCLOAK_INTERNAL}/realms/${REALM}/protocol/openid-connect/token"},
+  {"name":"PINGOWAY_CONSUMER_BFF_END_SESSION_ENDPOINT","value":"${KEYCLOAK_PUBLIC}/realms/${REALM}/protocol/openid-connect/logout"},
   {"name":"PINGOWAY_CONSUMER_BFF_REDIRECT_URL","value":"${PORTAL_URL}/auth/consumer/callback"},
   {"name":"PINGOWAY_CONSUMER_BFF_ALLOWED_ORIGINS","value":"${allowed_origins}"},
   {"name":"PINGOWAY_CONSUMER_BFF_POST_LOGIN","value":"/developer"},

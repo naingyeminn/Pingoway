@@ -65,7 +65,7 @@ spec:
     - matches:
         - path:
             type: PathPrefix
-            value: /idp
+            value: /iam
       backendRefs:
         - name: keycloak-service
           port: 8080
@@ -113,7 +113,7 @@ spec:
             hostname: portal.pingoway.test
             path:
               type: ReplaceFullPath
-              replaceFullPath: /idp/realms/pingoway/protocol/openid-connect/token
+              replaceFullPath: /iam/realms/pingoway/protocol/openid-connect/token
       backendRefs:
         - name: keycloak-service
           port: 8080
