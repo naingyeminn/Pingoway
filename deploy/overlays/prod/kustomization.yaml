@@ -2,8 +2,8 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
 # Hardened baseline for a multi-node production cluster. Requirements before
-# applying: CRDs installed, the control-plane, ghcr-pull, and gRPC TLS Secrets
-# created. See docs/manual-deployment.md.
+# applying: CRDs installed, the control-plane and gRPC TLS Secrets created.
+# The published images are public. See docs/manual-deployment.md.
 
 resources:
   - ../../base
@@ -28,10 +28,6 @@ patches:
   - path: patches/delete-demo-app-deployment.yaml
   - path: patches/delete-demo-app-service.yaml
   - path: patches/delete-baked-secret.yaml
-  # Private registry.
-  - path: patches/image-pull-secrets-control-plane.yaml
-  - path: patches/image-pull-secrets-data-plane.yaml
-  - path: patches/image-pull-secrets-portal.yaml
   # Availability.
   - path: patches/availability-data-plane.yaml
   - path: patches/availability-portal.yaml

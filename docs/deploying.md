@@ -20,8 +20,9 @@ printed at the end. It also installs MetalLB in L2 mode, so the data-plane
 ## Manual deployment
 
 For any cluster other than kind, use the manual guide and the two kustomize
-overlays. The overlays expect the `control-plane`, `ghcr-pull`, and (for prod)
-gRPC TLS Secrets to exist first:
+overlays. The overlays expect the `control-plane` Secret and, for prod, the gRPC
+TLS Secrets to exist first. The published images are public, so no image pull
+Secret is required:
 
 ```bash
 kubectl apply -f deploy/crds/
@@ -139,8 +140,10 @@ The portal image bakes `VITE_NAMESPACE` at build time. Set the repository variab
 `PINGOWAY_NAMESPACE` before building if the target namespace is not `pingoway`;
 the workflow falls back to `pingoway`.
 
-GHCR packages are private by default. Either make the packages public or create
-an image pull secret and reference it from the deployments:
+The published GHCR packages are public, so no image pull secret is required.
+Visibility is per package and is not inherited from the repository; if you use
+a private fork or private packages, create a pull Secret and reference it from
+the deployments:
 
 ```bash
 kubectl -n pingoway create secret docker-registry ghcr-pull \

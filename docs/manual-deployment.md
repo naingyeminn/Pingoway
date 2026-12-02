@@ -16,8 +16,8 @@ changing it means rebuilding the portal (see [Customizing](#customizing)).
 
 - Kubernetes 1.25+ and a `kubectl` with kustomize v5 (`kubectl kustomize -h`).
 - CRDs applied from `deploy/crds/` (step 1).
-- Access to the GHCR images. Packages are private by default; step 3 creates a
-  pull Secret.
+- Network access to the GHCR images. The published packages are public, so no
+  pull Secret is required. Step 3 covers private forks and packages.
 - PoC: one node and a LoadBalancer implementation (MetalLB, cloud LB, or
   `kubectl port-forward`) are enough.
 - Prod: at least two nodes, a CNI that enforces NetworkPolicy, and a
@@ -87,9 +87,13 @@ file out of Git. For OIDC or browser login instead of static tokens, see
 [Identity](./identity.md); the Secret still has to exist because the base
 mounts it.
 
-## 3. Create the GHCR pull Secret
+## 3. Optional: private registry pull Secret
 
-The CI packages are private unless you make them public. Create a
+The published packages are public, so the overlays do not reference an image
+pull Secret and you can skip this step. Visibility is per package and is not
+inherited from the repository.
+
+If you fork the project and keep the packages private, create a
 `docker-registry` Secret with a PAT that has `read:packages`:
 
 ```bash
@@ -100,8 +104,18 @@ kubectl -n pingoway create secret docker-registry ghcr-pull \
   --dry-run=client -o yaml | kubectl apply -f -
 ```
 
-Both overlays reference `ghcr-pull`. If you make the packages public, remove the
-`imagePullSecrets` entries from the overlay you use.
+Then add it to the three Deployments, for example with a small overlay patch:
+
+```yaml
+spec:
+  template:
+    spec:
+      imagePullSecrets:
+        - name: ghcr-pull
+```
+
+Public packages also have anonymous pull rate limits. Keeping the Secret is
+optional and can avoid those limits, but it is not required for access.
 
 ## 4. PoC deployment
 
@@ -180,9 +194,9 @@ kubectl -n pingoway port-forward svc/portal 15173:80
 
 ## 5. Production deployment
 
-The prod overlay assumes the CRDs, `control-plane`, and `ghcr-pull` Secrets from
-above, plus gRPC TLS Secrets. It removes the demo app, so create a gateway for
-your own upstream after the rollout.
+The prod overlay assumes the CRDs and `control-plane` Secret from above, plus
+gRPC TLS Secrets. The images are public, so no pull Secret is needed. It removes
+the demo app, so create a gateway for your own upstream after the rollout.
 
 ### Generate the gRPC TLS Secrets
 
@@ -433,7 +447,7 @@ Cross-cluster data planes need an `ipBlock` rule for port 50051 in the
 
 | Symptom | Check |
 | --- | --- |
-| `ImagePullBackOff` | The `ghcr-pull` Secret exists in `pingoway`, the PAT has `read:packages`, or the packages are public and the pull patches are removed |
+| `ImagePullBackOff` | The tag exists and the package is public; for a private fork, create `ghcr-pull` and add it to the Deployment's `imagePullSecrets` |
 | `CreateContainerConfigError` | The `control-plane` Secret exists and contains `tokens.json` |
 | Pods `Pending` | Node capacity, or a `DoNotSchedule` topology spread on a single node |
 | Portal loads but API calls fail | The NetworkPolicy allows control-plane:8080 in-cluster; check the `control-plane` Service endpoints |
