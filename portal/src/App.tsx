@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import AdminApp from "./AdminApp";
 import ConsumerApp from "./ConsumerApp";
+import { useConfirm } from "./ConfirmDialog";
 import SpecViewer from "./SpecViewer";
 import {
   ApiError,
@@ -126,6 +127,8 @@ function PublisherApp() {
       cancelled: 0,
     });
 
+  const { confirm } = useConfirm();
+
   const canEdit = identity?.roles.some(
     (role) => role === "editor" || role === "publisher" || role === "admin",
   ) ?? false;
@@ -225,16 +228,16 @@ function PublisherApp() {
     window.history.pushState({}, "", publisherUrl(gateway, nextTab));
   }
 
-  function selectGateway(gateway: string) {
+  async function selectGateway(gateway: string) {
     if (gateway === selected) return;
-    if (
-      dirty &&
-      selected &&
-      !window.confirm(
-        `Discard unsaved changes to \`${selected}\` and switch gateways?`,
-      )
-    ) {
-      return;
+    if (dirty && selected) {
+      const ok = await confirm({
+        title: "Discard unsaved changes?",
+        description: `Switching to ${gateway} will discard the current draft for ${selected}.`,
+        confirmLabel: "Discard and switch",
+        tone: "danger",
+      });
+      if (!ok) return;
     }
     navigate(gateway, tab);
   }
@@ -467,13 +470,14 @@ function PublisherApp() {
                 oldest.message ? ` (${oldest.message})` : ""
               }`
             : "";
-          if (
-            !window.confirm(
-              `Revision limit (${details?.limit ?? "?"}) reached.\n\n` +
-                `Publishing will delete ${count} old revision(s)${target}.\n\n` +
-                "Delete and publish?",
-            )
-          ) {
+          const ok = await confirm({
+            title: "Revision limit reached",
+            description:
+              `Publishing will delete ${count} old revision${count === 1 ? "" : "s"}${target}.`,
+            confirmLabel: "Delete and publish",
+            tone: "danger",
+          });
+          if (!ok) {
             setNotice({
               kind: "error",
               text: "Publish cancelled. Delete a revision from History first, or publish again and confirm pruning.",
@@ -509,7 +513,12 @@ function PublisherApp() {
 
   async function rollback(revision: string) {
     if (!selected) return;
-    if (!window.confirm(`Serve ${revision} again?`)) return;
+    const ok = await confirm({
+      title: "Roll back this revision?",
+      description: `Serve ${revision} again for ${selected}.`,
+      confirmLabel: "Roll back",
+    });
+    if (!ok) return;
 
     setBusy(true);
     try {
@@ -528,21 +537,19 @@ function PublisherApp() {
     if (!selected) return;
 
     if (!force) {
-      const typed = window.prompt(
-        `Delete gateway "${selected}"?\n\n` +
-          `This deletes its ${revisionCount} revision(s) and discards any unsaved draft.\n` +
-          "Data planes currently serving it keep their last snapshot until they are stopped or redeployed.\n\n" +
-          `Type "${selected}" to confirm.`,
-        "",
-      );
-      if (typed === null) return;
-      if (typed.trim() !== selected) {
-        setNotice({
-          kind: "error",
-          text: "Gateway not deleted: the name did not match.",
-        });
-        return;
-      }
+      const ok = await confirm({
+        title: `Delete gateway ${selected}?`,
+        description:
+          `This deletes the gateway and its ${revisionCount} revision${
+            revisionCount === 1 ? "" : "s"
+          } and discards any unsaved draft. ` +
+          "Data planes currently serving it keep their last snapshot until they are stopped or redeployed.",
+        requireText: selected,
+        requireTextLabel: `Type “${selected}” to confirm`,
+        confirmLabel: "Delete gateway",
+        tone: "danger",
+      });
+      if (!ok) return;
     }
 
     setBusy(true);
@@ -571,20 +578,31 @@ function PublisherApp() {
             }
           | undefined;
         const products = details?.products ?? [];
-        const summary = products
-          .map(
-            (product) =>
-              `- ${product.name} (${product.subscriptions} subscription(s))`,
-          )
-          .join("\n");
-        if (
-          window.confirm(
-            `Gateway ${selected} still has ${details?.productCount ?? products.length} product(s) and ` +
-              `${details?.subscriptionCount ?? 0} subscription(s):\n\n${summary}\n\n` +
-              "Delete the gateway, those products, and their subscriptions too?\n\n" +
-              "Data planes already serving it keep their last snapshot.",
-          )
-        ) {
+        const ok = await confirm({
+          title: `Delete gateway ${selected}?`,
+          description:
+            `The gateway still has ${details?.productCount ?? products.length} product${
+              (details?.productCount ?? products.length) === 1 ? "" : "s"
+            } and ${details?.subscriptionCount ?? 0} subscription${
+              (details?.subscriptionCount ?? 0) === 1 ? "" : "s"
+            }. Deleting it also removes those products and subscriptions. ` +
+            "Data planes already serving it keep their last snapshot.",
+          details:
+            products.length > 0 ? (
+              <ul>
+                {products.map((product) => (
+                  <li key={product.name}>
+                    <code>{product.name}</code> · {product.subscriptions}{" "}
+                    subscription
+                    {product.subscriptions === 1 ? "" : "s"}
+                  </li>
+                ))}
+              </ul>
+            ) : undefined,
+          confirmLabel: "Delete gateway and products",
+          tone: "danger",
+        });
+        if (ok) {
           await removeGateway(true);
           return;
         }
@@ -599,13 +617,13 @@ function PublisherApp() {
 
   async function deleteRevision(revision: string) {
     if (!selected) return;
-    if (
-      !window.confirm(
-        `Delete revision ${revision}? This removes it from history; it cannot be restored.`,
-      )
-    ) {
-      return;
-    }
+    const ok = await confirm({
+      title: "Delete revision?",
+      description: `${revision} will be removed from history and cannot be restored.`,
+      confirmLabel: "Delete revision",
+      tone: "danger",
+    });
+    if (!ok) return;
     setBusy(true);
     try {
       await api.deleteRevision(NAMESPACE, selected, revision);
@@ -662,14 +680,14 @@ function PublisherApp() {
       );
       return;
     }
-    if (
-      dirty &&
-      selected &&
-      !window.confirm(
-        `Discard unsaved changes to \`${selected}\` and create \`${name}\`?`,
-      )
-    ) {
-      return;
+    if (dirty && selected) {
+      const ok = await confirm({
+        title: "Discard unsaved changes?",
+        description: `Creating ${name} will discard the current draft for ${selected}.`,
+        confirmLabel: "Discard and create",
+        tone: "danger",
+      });
+      if (!ok) return;
     }
     setBusy(true);
     setCreateError("");
@@ -1406,6 +1424,7 @@ function RoutesEditor({
   const [expanded, setExpanded] = useState<number | null>(
     bundle.routes.length === 1 ? 0 : null,
   );
+  const { confirm } = useConfirm();
 
   useEffect(() => {
     let active = true;
@@ -1445,15 +1464,17 @@ function RoutesEditor({
     });
   };
 
-  const remove = (index: number) => {
+  const remove = async (index: number) => {
     const route = bundle.routes[index];
-    if (
-      !window.confirm(
-        `Remove route \`${route.id || route.pathPrefix}\`? This only changes the draft.`,
-      )
-    ) {
-      return;
-    }
+    const ok = await confirm({
+      title: "Remove route?",
+      description: `${
+        route.id || route.pathPrefix
+      } will be removed from the draft. Save or publish to apply the change.`,
+      confirmLabel: "Remove route",
+      tone: "danger",
+    });
+    if (!ok) return;
     onChange({
       ...bundle,
       routes: bundle.routes.filter((_, i) => i !== index),
@@ -1836,7 +1857,7 @@ function RoutesEditor({
                 setExpanded((current) => (current === index ? null : index))
               }
               onUpdate={(patch) => update(index, patch)}
-              onRemove={() => remove(index)}
+              onRemove={() => void remove(index)}
             />
           ));
           if (groupBy === "none") return cards;
@@ -2573,6 +2594,7 @@ function PolicyCard({
   onUpdate: (patch: Partial<PolicySpec>) => void;
   onRemove: () => void;
 }) {
+  const { confirm } = useConfirm();
   const info = policyKindInfo(policy.kind);
   const config = isRecordValue(policy.config) ? policy.config : {};
 
@@ -2588,15 +2610,16 @@ function PolicyCard({
     onUpdate({ config: next });
   };
 
-  const changeKind = (kind: PolicyKind) => {
+  const changeKind = async (kind: PolicyKind) => {
     if (kind === policy.kind) return;
-    if (
-      !window.confirm(
-        "Changing the policy kind resets its configuration. Continue?",
-      )
-    ) {
-      return;
-    }
+    const ok = await confirm({
+      title: "Change policy kind?",
+      description:
+        "Changing the policy kind resets its current configuration. This only changes the draft.",
+      confirmLabel: "Change kind",
+      tone: "danger",
+    });
+    if (!ok) return;
     onUpdate({ kind, config: defaultPolicyConfig(kind) });
   };
 
@@ -2945,7 +2968,7 @@ function PolicyCard({
                 <select
                   value={policy.kind}
                   onChange={(event) =>
-                    changeKind(event.target.value as PolicyKind)
+                    void changeKind(event.target.value as PolicyKind)
                   }
                 >
                   {POLICY_KINDS.map((kind) => (
@@ -3005,6 +3028,7 @@ function PoliciesEditor({
   const [expanded, setExpanded] = useState<number | null>(
     bundle.policies.length === 1 ? 0 : null,
   );
+  const { confirm } = useConfirm();
 
   const update = (index: number, patch: Partial<PolicySpec>) => {
     onChange({
@@ -3024,13 +3048,30 @@ function PoliciesEditor({
     }
   }
 
-  const remove = (index: number) => {
+  const remove = async (index: number) => {
     const policy = bundle.policies[index];
     const usedBy = usage.get(policy.id) ?? [];
-    const message = usedBy.length
-      ? `Policy \`${policy.id}\` is attached to ${usedBy.length} route(s). Delete it and detach it from them?`
-      : `Delete policy \`${policy.id}\`?`;
-    if (!window.confirm(message)) return;
+    const ok = await confirm({
+      title: "Delete policy?",
+      description: usedBy.length
+        ? `${policy.id} is attached to ${usedBy.length} route${
+            usedBy.length === 1 ? "" : "s"
+          }. Removing it also detaches it from those routes in the draft.`
+        : `${policy.id} will be removed from the draft.`,
+      details:
+        usedBy.length > 0 ? (
+          <ul>
+            {usedBy.map((route) => (
+              <li key={route}>
+                <code>{route}</code>
+              </li>
+            ))}
+          </ul>
+        ) : undefined,
+      confirmLabel: "Delete policy",
+      tone: "danger",
+    });
+    if (!ok) return;
     onChange({
       ...bundle,
       policies: bundle.policies.filter((_, i) => i !== index),
@@ -3196,7 +3237,7 @@ function PoliciesEditor({
                   setExpanded((current) => (current === index ? null : index))
                 }
                 onUpdate={(patch) => update(index, patch)}
-                onRemove={() => remove(index)}
+                onRemove={() => void remove(index)}
               />
             ))}
           </section>
@@ -3241,6 +3282,7 @@ function CatalogPanel({
   const [family, setFamily] = useState("");
   const [routes, setRoutes] = useState<string[]>([]);
   const [docsUrl, setDocsUrl] = useState("");
+  const { confirm } = useConfirm();
 
   async function load() {
     try {
@@ -3340,7 +3382,15 @@ function CatalogPanel({
   }
 
   async function remove(product: ApiProductSummary, force = false) {
-    if (!force && !window.confirm(`Delete product ${product.name}?`)) return;
+    if (!force) {
+      const ok = await confirm({
+        title: "Delete product?",
+        description: `${product.name} will be removed from the catalog.`,
+        confirmLabel: "Delete product",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
     setBusy(true);
     try {
       await api.deleteProduct(NAMESPACE, product.name, force);
@@ -3348,11 +3398,14 @@ function CatalogPanel({
       await load();
     } catch (err) {
       if (err instanceof ApiError && err.code === "product_in_use") {
-        if (
-          window.confirm(
-            "This product still has subscriptions. Delete it and all of them?",
-          )
-        ) {
+        const ok = await confirm({
+          title: "Delete product and subscriptions?",
+          description:
+            "This product still has subscriptions. Deleting it also removes those subscriptions and revokes access on the next snapshot.",
+          confirmLabel: "Delete product and subscriptions",
+          tone: "danger",
+        });
+        if (ok) {
           await remove(product, true);
           return;
         }
@@ -3833,6 +3886,7 @@ function OpenApiReimportDialog({
   const [diff, setDiff] = useState<SpecDiff | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
+  const { confirm } = useConfirm();
 
   function input() {
     return {
@@ -3908,13 +3962,16 @@ function OpenApiReimportDialog({
                 oldest.message ? ` (${oldest.message})` : ""
               }`
             : "";
-          if (
-            !window.confirm(
-              `Revision limit (${details?.limit ?? "?"}) reached.\n\n` +
-                `Publishing will delete ${details?.pruneCount ?? 1} old revision(s)${target}.\n\n` +
-                "Delete and reimport?",
-            )
-          ) {
+          const count = details?.pruneCount ?? 1;
+          const ok = await confirm({
+            title: "Revision limit reached",
+            description: `The reimport will delete ${count} old revision${
+              count === 1 ? "" : "s"
+            }${target}.`,
+            confirmLabel: "Delete and reimport",
+            tone: "danger",
+          });
+          if (!ok) {
             setNotice({ kind: "error", text: "Reimport cancelled." });
             return;
           }
@@ -4358,6 +4415,7 @@ function SubscriptionsPanel({
   const [phase, setPhase] = useState<"pending" | "all">("pending");
   const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
   const [busy, setBusy] = useState(false);
+  const { ask } = useConfirm();
 
   async function load() {
     try {
@@ -4382,10 +4440,16 @@ function SubscriptionsPanel({
   ) {
     let reason = "";
     if (action !== "approve") {
-      const answer = window.prompt(
-        `${action === "reject" ? "Rejection" : "Revocation"} reason (optional)`,
-        "",
-      );
+      const answer = await ask({
+        title:
+          action === "reject" ? "Reject subscription?" : "Revoke subscription?",
+        description: `${subscription.consumer} → ${subscription.product}. This takes effect on the next snapshot.`,
+        inputLabel: "Reason (optional)",
+        multiline: true,
+        inputRequired: false,
+        confirmLabel: action === "reject" ? "Reject" : "Revoke",
+        tone: "danger",
+      });
       if (answer === null) return;
       reason = answer;
     }
@@ -4522,6 +4586,7 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
   const [oauthCreated, setOauthCreated] = useState<CreatedOAuthClient | null>(null);
   const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
   const [busy, setBusy] = useState(false);
+  const { confirm } = useConfirm();
 
   async function loadList() {
     try {
@@ -4615,13 +4680,14 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
 
   async function removeConsumer(force = false) {
     if (!selected) return;
-    if (
-      !force &&
-      !window.confirm(
-        `Delete consumer ${selected}? Its API keys stop working after the next snapshot.`,
-      )
-    ) {
-      return;
+    if (!force) {
+      const ok = await confirm({
+        title: "Delete consumer?",
+        description: `${selected} and its API keys will be removed. Existing keys stop authenticating on the next snapshot.`,
+        confirmLabel: "Delete consumer",
+        tone: "danger",
+      });
+      if (!ok) return;
     }
 
     setBusy(true);
@@ -4645,20 +4711,28 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
             }
           | undefined;
         const references = details?.references ?? [];
-        const summary = references
-          .map(
-            (ref) =>
-              `${ref.gateway}/${ref.policyId}${
-                ref.routes?.length ? ` (${ref.routes.join(", ")})` : ""
-              }`,
-          )
-          .join("\n");
-        if (
-          window.confirm(
-            `This consumer is still allowed by:\n\n${summary}\n\nDelete anyway? ` +
-              "Those policies keep the name, but this consumer will no longer authenticate.",
-          )
-        ) {
+        const ok = await confirm({
+          title: "Delete consumer anyway?",
+          description:
+            "The consumer is still referenced by consumer_auth policies. Those policies keep the name, but this consumer will no longer authenticate.",
+          details:
+            references.length > 0 ? (
+              <ul>
+                {references.map((ref) => (
+                  <li key={`${ref.gateway}/${ref.policyId}`}>
+                    <code>{ref.gateway}</code> /{" "}
+                    <code>{ref.policyId}</code>
+                    {ref.routes?.length
+                      ? ` (${ref.routes.join(", ")})`
+                      : ""}
+                  </li>
+                ))}
+              </ul>
+            ) : undefined,
+          confirmLabel: "Delete consumer",
+          tone: "danger",
+        });
+        if (ok) {
           await removeConsumer(true);
           return;
         }
@@ -4686,9 +4760,13 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
 
   async function revoke(id: string) {
     if (!selected) return;
-    if (!window.confirm(`Revoke key ${id}? Requests using it will fail after the next snapshot.`)) {
-      return;
-    }
+    const ok = await confirm({
+      title: "Revoke API key?",
+      description: `${id} will stop working after the next snapshot.`,
+      confirmLabel: "Revoke key",
+      tone: "danger",
+    });
+    if (!ok) return;
     setBusy(true);
     try {
       await api.revokeConsumerKey(NAMESPACE, selected, id);
@@ -4722,13 +4800,13 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
 
   async function removeOAuth() {
     if (!selected) return;
-    if (
-      !window.confirm(
-        `Delete the OAuth2 client for ${selected}? Tokens issued to it stop working after the next snapshot.`,
-      )
-    ) {
-      return;
-    }
+    const ok = await confirm({
+      title: "Delete OAuth2 client?",
+      description: `The client for ${selected} and its issued tokens will stop working after the next snapshot.`,
+      confirmLabel: "Delete OAuth2 client",
+      tone: "danger",
+    });
+    if (!ok) return;
     setBusy(true);
     try {
       await api.deleteOAuthClient(NAMESPACE, selected);

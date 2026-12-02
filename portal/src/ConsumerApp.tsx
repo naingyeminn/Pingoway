@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from "react";
+import { useConfirm } from "./ConfirmDialog";
 import {
   ApiError,
   api,
@@ -111,6 +112,7 @@ export default function ConsumerApp() {
     useState<CreatedOAuthClient | null>(null);
   const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
   const [busy, setBusy] = useState(false);
+  const { confirm, ask } = useConfirm();
   const [quota, setQuota] = useState<ConsumerQuota | null>(null);
   const [newName, setNewName] = useState("");
   const [newDisplay, setNewDisplay] = useState("");
@@ -233,13 +235,13 @@ export default function ConsumerApp() {
 
   async function deleteConsumer() {
     if (!selected) return;
-    if (
-      !window.confirm(
-        `Delete consumer ${selected}? Its API keys, OAuth2 client, and subscriptions will be removed.`,
-      )
-    ) {
-      return;
-    }
+    const ok = await confirm({
+      title: "Delete consumer?",
+      description: `${selected} and its API keys, OAuth2 client, and subscriptions will be removed.`,
+      confirmLabel: "Delete consumer",
+      tone: "danger",
+    });
+    if (!ok) return;
     setBusy(true);
     try {
       await api.deleteMyConsumer(selected);
@@ -493,10 +495,14 @@ export default function ConsumerApp() {
       });
       return;
     }
-    const message = window.prompt(
-      `Message for the publisher (optional) — requesting ${product.title}`,
-      "",
-    );
+    const message = await ask({
+      title: "Request API access",
+      description: `Request ${product.title} for ${selected}. A publisher will review it.`,
+      inputLabel: "Message for the publisher (optional)",
+      multiline: true,
+      inputRequired: false,
+      confirmLabel: "Request access",
+    });
     if (message === null) return;
 
     setBusy(true);
@@ -521,7 +527,13 @@ export default function ConsumerApp() {
   }
 
   async function cancelSubscription(subscription: SubscriptionSummary) {
-    if (!window.confirm(`Cancel access to ${subscription.product}?`)) return;
+    const ok = await confirm({
+      title: "Cancel subscription?",
+      description: `Access to ${subscription.product} will be cancelled.`,
+      confirmLabel: "Cancel subscription",
+      tone: "danger",
+    });
+    if (!ok) return;
     setBusy(true);
     try {
       await api.cancelSubscription(subscription.name);
@@ -552,7 +564,13 @@ export default function ConsumerApp() {
 
   async function revokeKey(id: string) {
     if (!selected) return;
-    if (!window.confirm(`Revoke key ${id}?`)) return;
+    const ok = await confirm({
+      title: "Revoke API key?",
+      description: `${id} will stop working after the next snapshot.`,
+      confirmLabel: "Revoke key",
+      tone: "danger",
+    });
+    if (!ok) return;
     setBusy(true);
     try {
       await api.revokeMyConsumerKey(selected, id);
@@ -583,9 +601,13 @@ export default function ConsumerApp() {
 
   async function deleteOAuth() {
     if (!selected) return;
-    if (!window.confirm("Delete the OAuth2 client? Its tokens stop working.")) {
-      return;
-    }
+    const ok = await confirm({
+      title: "Delete OAuth2 client?",
+      description: "Its issued tokens will stop working after the next snapshot.",
+      confirmLabel: "Delete OAuth2 client",
+      tone: "danger",
+    });
+    if (!ok) return;
     setBusy(true);
     try {
       await api.deleteMyOAuthClient(selected);
