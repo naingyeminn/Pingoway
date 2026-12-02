@@ -254,6 +254,25 @@ textarea:focus {
   user-select: all;
 }
 
+.oauth-sample {
+  margin-top: 14px;
+}
+
+.oauth-sample summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.curl-sample {
+  white-space: pre-wrap;
+  word-break: normal;
+  overflow-x: auto;
+  line-height: 1.5;
+}
+
 .access-list {
   list-style: none;
   margin: 0 0 12px;
