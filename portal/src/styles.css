@@ -864,6 +864,7 @@ a.link:hover {
   display: flex;
   align-items: baseline;
   gap: 8px;
+  flex-wrap: wrap;
   margin-top: 6px;
 }
 

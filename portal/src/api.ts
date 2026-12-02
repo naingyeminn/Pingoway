@@ -507,10 +507,13 @@ export const api = {
     });
   },
 
-  listCatalog(namespace: string, gateway?: string) {
-    const query = gateway ? `?gateway=${enc(gateway)}` : "";
+  listCatalog(namespace: string, gateway?: string, limit?: number) {
+    const params = new URLSearchParams();
+    if (gateway) params.set("gateway", gateway);
+    if (limit) params.set("limit", String(limit));
+    const query = params.toString();
     return request<{ items: ApiProductSummary[]; next?: string | null }>(
-      `/v1/namespaces/${enc(namespace)}/catalog${query}`,
+      `/v1/namespaces/${enc(namespace)}/catalog${query ? `?${query}` : ""}`,
     );
   },
 

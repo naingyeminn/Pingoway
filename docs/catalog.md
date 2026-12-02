@@ -185,6 +185,11 @@ The import:
 It never publishes automatically. The publisher reviews the generated routes and
 publishes the gateway revision and product explicitly.
 
+The portal's Routes tab can group routes by **OpenAPI import**. Each group shows
+the product title, version, and draft/published state; routes that do not belong
+to an import are grouped under “Manual / no OpenAPI import”. Imported routes
+whose product was removed are called out separately.
+
 ### Reimporting
 
 Reimports are previewable and idempotent:
