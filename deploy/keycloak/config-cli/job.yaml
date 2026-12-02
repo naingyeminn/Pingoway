@@ -1,0 +1,82 @@
+# Declarative realm provisioning. The Job is recreated by
+# scripts/keycloak-config.sh whenever the realm ConfigMap changes.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: keycloak-config
+  namespace: pingoway
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: keycloak-config
+    spec:
+      serviceAccountName: keycloak-config
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: keycloak-config
+          image: adorsys/keycloak-config-cli:6.6.0-26.8.1
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: KEYCLOAK_URL
+              value: http://keycloak-service.pingoway.svc.cluster.local:8080/iam
+            - name: KEYCLOAK_LOGINREALM
+              value: master
+            - name: KEYCLOAK_USER
+              valueFrom:
+                secretKeyRef:
+                  name: keycloak-admin
+                  key: username
+            - name: KEYCLOAK_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: keycloak-admin
+                  key: password
+            - name: KEYCLOAK_AVAILABILITYCHECK_ENABLED
+              value: "true"
+            - name: KEYCLOAK_AVAILABILITYCHECK_TIMEOUT
+              value: 300s
+            - name: IMPORT_FILES_LOCATIONS
+              value: /config/*.json
+            - name: IMPORT_VALIDATE
+              value: "true"
+            - name: IMPORT_VARSUBSTITUTION_ENABLED
+              value: "true"
+            # Overridden by the demo overlay. Production keeps self-registration off.
+            - name: REGISTRATION_ALLOWED
+              value: "false"
+          envFrom:
+            - secretRef:
+                name: keycloak-client-secrets
+          volumeMounts:
+            - name: realm-config
+              mountPath: /config
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+      volumes:
+        - name: realm-config
+          projected:
+            sources:
+              - configMap:
+                  name: keycloak-realm
+              # Present only in the demo overlay.
+              - configMap:
+                  name: keycloak-demo-users
+                  optional: true

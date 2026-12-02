@@ -1,0 +1,16 @@
+# Non-HA PostgreSQL for the initial on-prem profile. This is a deliberate
+# single-instance deployment: losing the node or the database pod causes
+# downtime. Add the cnpg-ha component before claiming database HA.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: keycloak-db
+  namespace: pingoway
+spec:
+  instances: 1
+  storage:
+    size: 1Gi
+  bootstrap:
+    initdb:
+      database: keycloak
+      owner: keycloak

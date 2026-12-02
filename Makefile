@@ -1,5 +1,5 @@
 .PHONY: fmt check test build portal crds run-control run-data \
-	kind-up kind-forward kind-down kind-status metallb oidc-demo keycloak-demo bff-demo consumer-demo oauth-demo gateway-ingress ingress-smoke subscription-demo consumer-self-service-demo revision-limit-demo openapi-demo mtls-demo path-param-demo versioning-demo \
+	kind-up kind-forward kind-down kind-status metallb oidc-demo keycloak-demo keycloak-config keycloak-prod bff-demo consumer-demo oauth-demo gateway-ingress ingress-smoke subscription-demo consumer-self-service-demo revision-limit-demo openapi-demo mtls-demo path-param-demo versioning-demo \
 	poc-up prod-up overlay-diff
 
 fmt:
@@ -43,6 +43,12 @@ oidc-demo:
 
 keycloak-demo:
 	./scripts/keycloak-demo.sh
+
+keycloak-config:
+	./scripts/keycloak-config.sh $(PROFILE)
+
+keycloak-prod:
+	./scripts/keycloak-config.sh operator-prod
 
 bff-demo:
 	./scripts/bff-demo.sh

@@ -86,7 +86,8 @@ deploy/crds/             # Gateway, ConfigRevision, Consumer, ApiProduct, Subscr
 deploy/base/             # namespace, RBAC, control-plane, data-plane, portal, demo app
 deploy/overlays/         # PoC and hardened prod kustomize overlays
 deploy/mtls/             # patches that switch distribution to mTLS
-deploy/optional/         # ServiceMonitor, Keycloak Operator + CNPG, Gateway API ingress
+deploy/keycloak/         # Keycloak demo and non-HA production profiles
+deploy/optional/         # ServiceMonitor, Gateway API ingress
 deploy/samples/          # example gateways and versioned OpenAPI documents
 portal/                  # Vite + React publisher portal and developer console
 scripts/                 # kind deploy, demos, smoke tests, TLS and mTLS helpers

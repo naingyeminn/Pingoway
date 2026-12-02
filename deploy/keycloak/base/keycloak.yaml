@@ -1,0 +1,27 @@
+# Shared Keycloak instance. Database settings are supplied by the selected
+# component/overlay; the default is the non-HA single-instance CNPG profile.
+apiVersion: k8s.keycloak.org/v2beta1
+kind: Keycloak
+metadata:
+  name: keycloak
+  namespace: pingoway
+spec:
+  instances: 1
+  image: quay.io/keycloak/keycloak:26.8.2
+  # The stock image is not pre-built; let Keycloak build on first start.
+  startOptimized: false
+  hostname:
+    hostname: https://portal.pingoway.test/iam
+    strict: true
+  http:
+    httpEnabled: true
+  proxy:
+    headers: xforwarded
+  additionalOptions:
+    - name: http-relative-path
+      value: /iam
+  ingress:
+    enabled: false
+  bootstrapAdmin:
+    user:
+      secret: keycloak-admin

@@ -92,8 +92,13 @@ find_user_id() {
   printf '%s' "$id"
 }
 
+shared_secret() {
+  kubectl -n "$NS" get secret keycloak-client-secrets \
+    -o "jsonpath={.data.$1}" | base64 -d
+}
+
 echo "==> BFF client ${CLIENT}"
-secret="$(openssl rand -hex 32)"
+secret="$(shared_secret BFF_CLIENT_SECRET)"
 redirects="[\"${PORTAL_URL}/auth/callback\",\"${PORTAL_URL}/\",\"http://localhost:15173/auth/callback\",\"http://localhost:15173/\",\"http://127.0.0.1:8080/auth/callback\",\"http://127.0.0.1:8080/\",\"http://localhost:8080/auth/callback\",\"http://localhost:8080/\",\"http://localhost:5173/auth/callback\",\"http://localhost:5173/\",\"http://127.0.0.1:5173/auth/callback\",\"http://127.0.0.1:5173/\"]"
 client_id="$(kc get clients -r "$REALM" -q clientId="$CLIENT" --fields id --format csv --noquotes | tail -1 | tr -d '\r')"
 if [ -z "$client_id" ]; then
@@ -137,7 +142,7 @@ if ! echo "$mappers" | grep -qx 'realm-roles-idtoken'; then
 fi
 
 echo "==> OAuth admin client ${ADMIN_CLIENT}"
-admin_secret="$(openssl rand -hex 32)"
+admin_secret="$(shared_secret CONTROL_PLANE_CLIENT_SECRET)"
 admin_id="$(kc get clients -r "$REALM" -q clientId="$ADMIN_CLIENT" --fields id --format csv --noquotes | tail -1 | tr -d '\r')"
 if [ -z "$admin_id" ]; then
   kc create clients -r "$REALM" \
@@ -171,7 +176,7 @@ if [ -n "$admin_scope_id" ]; then
 fi
 
 echo "==> user admin client ${USER_ADMIN_CLIENT}"
-user_admin_secret="$(openssl rand -hex 32)"
+user_admin_secret="$(shared_secret USER_ADMIN_CLIENT_SECRET)"
 user_admin_id="$(kc get clients -r "$REALM" -q clientId="$USER_ADMIN_CLIENT" --fields id --format csv --noquotes | tail -1 | tr -d '\r')"
 if [ -z "$user_admin_id" ]; then
   kc create clients -r "$REALM" \
@@ -266,7 +271,7 @@ kc remove-roles -r "$REALM" --uid "$consumer_user_id" --rolename "$CONSUMER_ROLE
 kc remove-roles -r "$REALM" --uid "$consumer_user_id" --rolename pingoway-consumer >/dev/null 2>&1 || true
 
 echo "==> consumer BFF client ${CONSUMER_CLIENT}"
-consumer_secret="$(openssl rand -hex 32)"
+consumer_secret="$(shared_secret CONSUMER_BFF_CLIENT_SECRET)"
 consumer_redirects="[\"${PORTAL_URL}/auth/consumer/callback\",\"${PORTAL_URL}/\",\"http://localhost:15173/auth/consumer/callback\",\"http://localhost:15173/\",\"http://127.0.0.1:8080/auth/consumer/callback\",\"http://127.0.0.1:8080/\",\"http://localhost:8080/auth/consumer/callback\",\"http://localhost:8080/\",\"http://localhost:5173/auth/consumer/callback\",\"http://localhost:5173/\",\"http://127.0.0.1:5173/auth/consumer/callback\",\"http://127.0.0.1:5173/\"]"
 consumer_client_id="$(kc get clients -r "$REALM" -q clientId="$CONSUMER_CLIENT" --fields id --format csv --noquotes | tail -1 | tr -d '\r')"
 if [ -z "$consumer_client_id" ]; then

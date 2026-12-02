@@ -51,9 +51,9 @@ This is a working vertical slice, not a hardened deployment.
   and a stricter topology spread/anti-affinity policy.
 - `/readyz` returns `503 starting` until the first successful reconcile, so a new
   replica does not receive data-plane streams with an empty registry.
-- The demo kind cluster runs Keycloak and CNPG on one node, so it does not provide
-  node-level HA even though both are replicated. Production needs multiple nodes,
-  anti-affinity, and CNPG object-store backups.
+- The current Keycloak profiles are deliberately non-HA: one CNPG instance and no
+  automated database backup. Losing the database pod or its node causes downtime.
+  Multi-node CNPG HA and a backup target are future work.
 - The control-plane watches Gateway, ConfigRevision, Consumer, ApiProduct,
   Subscription and credential Secrets. `PINGOWAY_RECONCILE_SECS` (default 300) is
   only the safety resync; `/v1/status` reports last reconcile duration, trigger and

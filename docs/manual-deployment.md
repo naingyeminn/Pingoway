@@ -410,9 +410,22 @@ namespace.
 
 ### OIDC, Keycloak, and browser login
 
-Apply the optional Keycloak resources separately and add the `PINGOWAY_OIDC_*`
-or BFF variables to the control-plane Deployment. See
-[Identity](./identity.md) and [Configuration](./configuration.md#environment-variables).
+Keycloak profiles are separate from the application overlays:
+
+```bash
+./scripts/keycloak-config.sh demo
+./scripts/keycloak-config.sh operator-prod
+```
+
+`demo` uses one CNPG instance, two Keycloak replicas, demo users, and
+self-registration. `operator-prod` uses one CNPG instance, one Keycloak replica,
+no demo users, and registration disabled. Both are currently non-HA and have no
+automated database backup.
+
+Production requires the `keycloak-admin` and `keycloak-client-secrets` Secrets
+before applying the profile. See [Identity](./identity.md) for the Secret
+contract, realm files, and the `keycloak-config-cli` Job. Add the
+`PINGOWAY_OIDC_*` or BFF variables to the control-plane Deployment as usual.
 
 ### Monitoring
 
@@ -467,5 +480,6 @@ kubectl -n pingoway describe pod -l app=data-plane
 
 The overlay hardens the workload, not the whole platform. The portal image still
 runs nginx as root, static tokens remain a supported but weaker auth mode,
-upstream DNS is resolved per request, and the demo Keycloak/CNPG setup is
-single-cluster. See [Security and status](./security.md) for the full list.
+upstream DNS is resolved per request, and the Keycloak profiles are non-HA with
+no automated database backup. See [Security and status](./security.md) for the
+full list.
