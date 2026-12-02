@@ -2,6 +2,9 @@ import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import AdminApp from "./AdminApp";
 import ConsumerApp from "./ConsumerApp";
 import { useConfirm } from "./ConfirmDialog";
+import ProductCreateDialog, {
+  type ProductCreateMode,
+} from "./ProductCreateDialog";
 import SpecViewer from "./SpecViewer";
 import {
   ApiError,
@@ -392,8 +395,8 @@ function PublisherApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected]);
 
-  async function save() {
-    if (!selected) return;
+  async function save(): Promise<boolean> {
+    if (!selected) return false;
     setBusy(true);
     try {
       await api.saveDraft(NAMESPACE, selected, bundle);
@@ -404,8 +407,10 @@ function PublisherApp() {
       });
       await refresh();
       await load(selected);
+      return true;
     } catch (err) {
       report(err);
+      return false;
     } finally {
       setBusy(false);
     }
@@ -1192,9 +1197,14 @@ function PublisherApp() {
               {tab === "catalog" && (
                 <CatalogPanel
                   gateway={selected}
-                  routeIds={bundle.routes.map((route) => route.id)}
-                  upstreamIds={bundle.upstreams.map((upstream) => upstream.id)}
+                  savedRoutes={detail?.bundle.routes ?? []}
+                  savedUpstreams={(detail?.bundle.upstreams ?? []).map(
+                    (upstream) => upstream.id,
+                  )}
+                  dirtyDraft={dirty}
                   canPublish={canPublish}
+                  onSaveDraft={save}
+                  onGoToRoutes={() => navigate(selected, "routes")}
                   onImported={() => {
                     void load(selected);
                   }}
@@ -3255,34 +3265,45 @@ function PoliciesEditor({
 
 function CatalogPanel({
   gateway,
-  routeIds,
-  upstreamIds,
+  savedRoutes,
+  savedUpstreams,
+  dirtyDraft,
   canPublish,
+  onSaveDraft,
+  onGoToRoutes,
   onImported,
 }: {
   gateway: string;
-  routeIds: string[];
-  upstreamIds: string[];
+  savedRoutes: RouteSpec[];
+  savedUpstreams: string[];
+  dirtyDraft: boolean;
   canPublish: boolean;
+  onSaveDraft: () => Promise<boolean>;
+  onGoToRoutes: () => void;
   onImported?: () => void;
 }) {
   const [products, setProducts] = useState<ApiProductSummary[]>([]);
   const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
   const [busy, setBusy] = useState(false);
+  const [createMode, setCreateMode] = useState<ProductCreateMode | null>(null);
+  const [created, setCreated] = useState<{
+    product: ApiProductSummary;
+    message: string;
+  } | null>(null);
+  const [highlight, setHighlight] = useState("");
   const [reimport, setReimport] = useState<ApiProductSummary | null>(null);
   const [docsFor, setDocsFor] = useState<ApiProductSummary | null>(null);
   const [specFor, setSpecFor] = useState<ApiProductSummary | null>(null);
   const [lifecycleFor, setLifecycleFor] = useState<ApiProductSummary | null>(
     null,
   );
-  const [name, setName] = useState("");
-  const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
-  const [version, setVersion] = useState("v1");
-  const [family, setFamily] = useState("");
-  const [routes, setRoutes] = useState<string[]>([]);
-  const [docsUrl, setDocsUrl] = useState("");
   const { confirm } = useConfirm();
+
+  useEffect(() => {
+    if (!highlight) return;
+    const timer = window.setTimeout(() => setHighlight(""), 5000);
+    return () => window.clearTimeout(timer);
+  }, [highlight]);
 
   async function load() {
     try {
@@ -3294,62 +3315,23 @@ function CatalogPanel({
   }
 
   useEffect(() => {
+    setCreated(null);
+    setHighlight("");
+    setCreateMode(null);
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gateway]);
 
-  function toggleRoute(route: string) {
-    setRoutes((current) =>
-      current.includes(route)
-        ? current.filter((item) => item !== route)
-        : [...current, route],
-    );
-  }
-
-  async function createProduct() {
-    if (!gateway) {
-      setNotice({ kind: "error", text: "Select a gateway first." });
-      return;
-    }
-    if (!name.trim() || routes.length === 0) {
-      setNotice({
-        kind: "error",
-        text: "A product needs a DNS-label name and at least one route.",
-      });
-      return;
-    }
-
-    setBusy(true);
-    try {
-      const product = await api.createProduct(NAMESPACE, {
-        name: name.trim(),
-        title: title.trim() || name.trim(),
-        description: description.trim(),
-        version: version.trim() || "v1",
-        family: family.trim() || undefined,
-        gateway,
-        routes,
-        docsUrl: docsUrl.trim(),
-        state: "draft",
-        listed: true,
-      });
-      setName("");
-      setTitle("");
-      setDescription("");
-      setVersion("v1");
-      setFamily("");
-      setRoutes([]);
-      setDocsUrl("");
-      setNotice({
-        kind: "ok",
-        text: `Product ${product.name} created as a draft. Publish it when it is ready.`,
-      });
-      await load();
-    } catch (err) {
-      setNotice({ kind: "error", text: describeError(err) });
-    } finally {
-      setBusy(false);
-    }
+  async function handleCreated(
+    product: ApiProductSummary,
+    message: string,
+    options: { imported: boolean },
+  ) {
+    setCreateMode(null);
+    setCreated({ product, message });
+    setHighlight(product.name);
+    await load();
+    if (options.imported) onImported?.();
   }
 
   async function update(
@@ -3434,96 +3416,94 @@ function CatalogPanel({
         Unlisted products stay available by direct link.
       </p>
 
-      <OpenApiImporter
-        gateway={gateway}
-        upstreamIds={upstreamIds}
-        canPublish={canPublish}
-        onImported={async () => {
-          await load();
-          onImported?.();
-        }}
-      />
+      <div className="catalog-toolbar">
+        <span className="muted small">
+          {products.length} product{products.length === 1 ? "" : "s"} on this
+          gateway
+        </span>
+        <div className="catalog-toolbar-actions">
+          <button
+            className="link"
+            disabled={!canPublish}
+            onClick={() => setCreateMode("openapi")}
+          >
+            Import OpenAPI
+          </button>
+          <button
+            className="primary"
+            disabled={!canPublish}
+            onClick={() => setCreateMode("manual")}
+          >
+            + New product
+          </button>
+        </div>
+      </div>
 
-      <details className="examples" open={products.length === 0}>
-        <summary>New product</summary>
-        <div className="card">
-          <div className="card-grid">
-            <Field label="Name (DNS label)">
-              <input
-                value={name}
-                placeholder="weather-api"
-                onChange={(event) => setName(event.target.value)}
-              />
-            </Field>
-            <Field label="Title">
-              <input
-                value={title}
-                placeholder="Weather API"
-                onChange={(event) => setTitle(event.target.value)}
-              />
-            </Field>
-            <Field label="Version">
-              <input
-                value={version}
-                placeholder="v1, v1beta2, v2alpha1"
-                onChange={(event) => setVersion(event.target.value)}
-              />
-            </Field>
-            <Field label="Family">
-              <input
-                value={family}
-                placeholder="defaults to the product name"
-                onChange={(event) => setFamily(event.target.value)}
-              />
-            </Field>
-            <Field label="Docs URL">
-              <input
-                value={docsUrl}
-                placeholder="https://docs.example.com/weather"
-                onChange={(event) => setDocsUrl(event.target.value)}
-              />
-            </Field>
+      {!canPublish && (
+        <p className="muted small">
+          You need the publisher role to create or change products.
+        </p>
+      )}
+
+      {created && (
+        <div className="product-created" role="status" aria-live="polite">
+          <div>
+            <strong>{created.product.title}</strong>{" "}
+            <span className="muted small">
+              {created.product.name} · {created.product.version} · draft
+            </span>
+            <div className="muted small">{created.message}</div>
           </div>
-          <Field label="Description">
-            <textarea
-              rows={2}
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-            />
-          </Field>
-          <p className="muted small">
-            URI versioning: every selected route must start with{" "}
-            <code>/{version.trim() || "v1"}</code>.
-          </p>
-          <div className="route-picker">
-            <span className="muted small">Routes in this product</span>
-            {routeIds.length === 0 ? (
-              <span className="muted small">
-                Add routes to the gateway draft first.
-              </span>
-            ) : (
-              routeIds.map((route) => (
-                <label className="check" key={route}>
-                  <input
-                    type="checkbox"
-                    checked={routes.includes(route)}
-                    onChange={() => toggleRoute(route)}
-                  />
-                  {route}
-                </label>
-              ))
-            )}
-          </div>
-          <div className="actions">
-            <button onClick={createProduct} disabled={busy || !canPublish}>
-              Create product
+          <div className="product-created-actions">
+            <button
+              className="primary"
+              disabled={busy || !canPublish}
+              onClick={() => {
+                const product = created.product;
+                setCreated(null);
+                void update(product, { state: "published" });
+              }}
+            >
+              Publish
+            </button>
+            <button
+              className="link"
+              onClick={() => {
+                void copyLink(created.product);
+              }}
+            >
+              Copy link
+            </button>
+            <button className="link" onClick={() => setCreated(null)}>
+              Dismiss
             </button>
           </div>
         </div>
-      </details>
+      )}
 
       {products.length === 0 ? (
-        <p className="muted">No products on this gateway yet.</p>
+        <div className="catalog-empty">
+          <strong>No API products yet</strong>
+          <p className="muted small">
+            Products group routes so developers can discover them and request
+            access. Start from existing routes, or import an OpenAPI document.
+          </p>
+          <div className="actions">
+            <button
+              className="primary"
+              disabled={!canPublish}
+              onClick={() => setCreateMode("manual")}
+            >
+              Create product
+            </button>
+            <button
+              disabled={!canPublish}
+              onClick={() => setCreateMode("openapi")}
+            >
+              Import OpenAPI
+            </button>
+          </div>
+        </div>
       ) : (
         <table className="cred-table catalog-table">
           <thead>
@@ -3538,7 +3518,12 @@ function CatalogPanel({
           </thead>
           <tbody>
             {products.map((product) => (
-              <tr key={product.name}>
+              <tr
+                key={product.name}
+                className={
+                  highlight === product.name ? "row-highlight" : undefined
+                }
+              >
                 <td>
                   <div>
                     <strong>{product.title}</strong>{" "}
@@ -3666,7 +3651,7 @@ function CatalogPanel({
       {reimport && (
         <OpenApiReimportDialog
           product={reimport}
-          upstreamIds={upstreamIds}
+          upstreamIds={savedUpstreams}
           canPublish={canPublish}
           onClose={() => setReimport(null)}
           onApplied={async (message) => {
@@ -3714,6 +3699,26 @@ function CatalogPanel({
             <ApiDocs product={docsFor.name} namespace={NAMESPACE} />
           </Suspense>
         </div>
+      )}
+
+      {createMode && (
+        <ProductCreateDialog
+          namespace={NAMESPACE}
+          gateway={gateway}
+          initialMode={createMode}
+          savedRoutes={savedRoutes}
+          savedUpstreams={savedUpstreams}
+          products={products}
+          canPublish={canPublish}
+          dirtyDraft={dirtyDraft}
+          onSaveDraft={onSaveDraft}
+          onGoToRoutes={() => {
+            setCreateMode(null);
+            onGoToRoutes();
+          }}
+          onClose={() => setCreateMode(null)}
+          onCreated={handleCreated}
+        />
       )}
 
       {notice.text && <div className={`notice ${notice.kind}`}>{notice.text}</div>}
@@ -4219,186 +4224,6 @@ function OpenApiReimportDialog({
         </div>
       )}
     </div>
-  );
-}
-
-function OpenApiImporter({
-  gateway,
-  upstreamIds,
-  canPublish,
-  onImported,
-}: {
-  gateway: string;
-  upstreamIds: string[];
-  canPublish: boolean;
-  onImported?: () => void;
-}) {
-  const [name, setName] = useState("");
-  const [family, setFamily] = useState("");
-  const [title, setTitle] = useState("");
-  const [host, setHost] = useState("");
-  const [upstream, setUpstream] = useState(upstreamIds[0] ?? "");
-  const [policies, setPolicies] = useState("");
-  const [listed, setListed] = useState(false);
-  const [spec, setSpec] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
-  const [warnings, setWarnings] = useState<string[]>([]);
-
-  useEffect(() => {
-    setUpstream((current) => current || upstreamIds[0] || "");
-  }, [upstreamIds]);
-
-  async function submit() {
-    if (!gateway || !upstream || !name.trim() || !spec.trim()) {
-      setNotice({
-        kind: "error",
-        text: "Product name, upstream, and an OpenAPI document are required.",
-      });
-      return;
-    }
-    setBusy(true);
-    setWarnings([]);
-    try {
-      const result = await api.importOpenApi(NAMESPACE, {
-        gateway,
-        upstream,
-        name: name.trim(),
-        family: family.trim() || undefined,
-        title: title.trim() || undefined,
-        host: host.trim() || undefined,
-        policies: splitList(policies),
-        listed,
-        spec,
-      });
-      setNotice({
-        kind: "ok",
-        text: `Imported ${result.product.title}: ${result.operations} operation(s), ${result.routes.length} route(s). The product and gateway draft are not published yet.`,
-      });
-      setWarnings(result.warnings ?? []);
-      setName("");
-      setFamily("");
-      setTitle("");
-      setHost("");
-      setPolicies("");
-      setListed(false);
-      setSpec("");
-      onImported?.();
-    } catch (err) {
-      setNotice({ kind: "error", text: describeError(err) });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <details className="examples">
-      <summary>Import OpenAPI</summary>
-      <div className="card">
-        <p className="muted small">
-          Creates draft routes and a draft product. Whole-segment templates such
-          as <code> /pets/&#123;id&#125;</code> match exactly; mixed segments fall
-          back to their static prefix. For URI versioning, keep every path under
-          one prefix such as <code>/v1</code> or <code>/v1beta2</code>.
-        </p>
-        <div className="card-grid">
-          <Field label="Product name">
-            <input
-              value={name}
-              placeholder="weather-api"
-              onChange={(event) => setName(event.target.value)}
-            />
-          </Field>
-          <Field label="Family">
-            <input
-              value={family}
-              placeholder="defaults to the product name"
-              onChange={(event) => setFamily(event.target.value)}
-            />
-          </Field>
-          <Field label="Title override">
-            <input
-              value={title}
-              placeholder="from the spec"
-              onChange={(event) => setTitle(event.target.value)}
-            />
-          </Field>
-          <Field label="Host override">
-            <input
-              value={host}
-              placeholder="from servers[0]"
-              onChange={(event) => setHost(event.target.value)}
-            />
-          </Field>
-          <Field label="Upstream">
-            <select
-              value={upstream}
-              onChange={(event) => setUpstream(event.target.value)}
-            >
-              {upstreamIds.map((id) => (
-                <option key={id} value={id}>
-                  {id}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Policies">
-            <input
-              value={policies}
-              placeholder="catalog-auth, burst"
-              onChange={(event) => setPolicies(event.target.value)}
-            />
-          </Field>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={listed}
-              onChange={(event) => setListed(event.target.checked)}
-            />
-            list in developer portal
-          </label>
-        </div>
-        <div className="actions">
-          <input
-            type="file"
-            accept=".yaml,.yml,.json,application/json,application/yaml,text/yaml"
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              if (file) {
-                void file.text().then((text) => setSpec(text));
-              }
-            }}
-          />
-        </div>
-        <textarea
-          className="policy-editor"
-          spellCheck={false}
-          value={spec}
-          placeholder="Paste OpenAPI 3.x JSON or YAML here"
-          onChange={(event) => setSpec(event.target.value)}
-        />
-        <div className="actions">
-          <button
-            onClick={submit}
-            disabled={busy || !canPublish || upstreamIds.length === 0}
-          >
-            {busy ? "Importing…" : "Import as draft"}
-          </button>
-        </div>
-        {warnings.length > 0 && (
-          <div className="notice">
-            {warnings.map((warning) => (
-              <div key={warning} className="small">
-                {warning}
-              </div>
-            ))}
-          </div>
-        )}
-        {notice.text && (
-          <div className={`notice ${notice.kind}`}>{notice.text}</div>
-        )}
-      </div>
-    </details>
   );
 }
 
