@@ -89,6 +89,7 @@ crates/data-plane/       # Pingora proxy, ArcSwap snapshot, watch client
 proto/distribution.proto
 deploy/crds/             # Gateway, ConfigRevision, Consumer, ApiProduct, Subscription
 deploy/base/             # namespace, RBAC, control-plane, data-plane, portal, demo app
+deploy/overlays/         # PoC and hardened prod kustomize overlays
 deploy/mtls/             # patches that switch distribution to mTLS
 deploy/optional/         # ServiceMonitor, Keycloak Operator + CNPG, Gateway API ingress
 deploy/samples/          # example gateways and versioned OpenAPI documents
@@ -147,6 +148,7 @@ For the bare-process development loop, see
 | --- | --- |
 | [Getting started](./docs/getting-started.md) | Prerequisites, running the control plane, data plane, and portal locally |
 | [Deploying](./docs/deploying.md) | kind, MetalLB, Gateway API ingress with TLS, images, troubleshooting |
+| [Manual deployment](./docs/manual-deployment.md) | PoC and hardened prod kustomize overlays, Secrets, mTLS, upgrades |
 | [Publisher API](./docs/api.md) | Endpoints, roles, revision retention, error format |
 | [Consumers](./docs/consumers.md) | API keys, `consumer_auth`, OAuth2 clients, developer console, self-service |
 | [Catalog](./docs/catalog.md) | API products, subscriptions, versioning, OpenAPI import |

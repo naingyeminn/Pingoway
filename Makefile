@@ -1,5 +1,6 @@
 .PHONY: fmt check test build portal crds run-control run-data \
-	kind-up kind-forward kind-down kind-status metallb oidc-demo keycloak-demo bff-demo consumer-demo oauth-demo gateway-ingress ingress-smoke subscription-demo consumer-self-service-demo revision-limit-demo openapi-demo mtls-demo path-param-demo versioning-demo
+	kind-up kind-forward kind-down kind-status metallb oidc-demo keycloak-demo bff-demo consumer-demo oauth-demo gateway-ingress ingress-smoke subscription-demo consumer-self-service-demo revision-limit-demo openapi-demo mtls-demo path-param-demo versioning-demo \
+	poc-up prod-up overlay-diff
 
 fmt:
 	cargo fmt --all
@@ -72,6 +73,15 @@ versioning-demo:
 
 mtls-demo:
 	./scripts/mtls-demo.sh
+
+poc-up:
+	kubectl apply -k deploy/overlays/poc
+
+prod-up:
+	kubectl apply -k deploy/overlays/prod
+
+overlay-diff:
+	kubectl diff -k deploy/overlays/prod || true
 
 gateway-ingress:
 	./scripts/gateway-ingress.sh

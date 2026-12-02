@@ -1,0 +1,56 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Minimal deployment for a proof of concept: GHCR images, the demo upstream,
+# and base defaults. Apply the CRDs separately; see docs/manual-deployment.md.
+
+resources:
+  - ../../base
+
+images:
+  - name: pingoway/control-plane
+    newName: ghcr.io/naingyeminn/pingoway-control-plane
+    newTag: latest
+  - name: pingoway/data-plane
+    newName: ghcr.io/naingyeminn/pingoway-data-plane
+    newTag: latest
+  - name: pingoway/portal
+    newName: ghcr.io/naingyeminn/pingoway-portal
+    newTag: latest
+
+# latest is mutable, so re-pull on every pod start.
+patches:
+  - path: patches/delete-baked-secret.yaml
+  - target:
+      kind: Deployment
+      name: control-plane
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Always
+      - op: add
+        path: /spec/template/spec/imagePullSecrets
+        value:
+          - name: ghcr-pull
+  - target:
+      kind: Deployment
+      name: data-plane
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Always
+      - op: add
+        path: /spec/template/spec/imagePullSecrets
+        value:
+          - name: ghcr-pull
+  - target:
+      kind: Deployment
+      name: portal
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Always
+      - op: add
+        path: /spec/template/spec/imagePullSecrets
+        value:
+          - name: ghcr-pull

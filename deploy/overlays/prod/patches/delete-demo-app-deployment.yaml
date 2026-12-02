@@ -1,0 +1,7 @@
+# The demo upstream exists only for the sample gateway; remove it in prod.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-app
+  namespace: pingoway
+$patch: delete
