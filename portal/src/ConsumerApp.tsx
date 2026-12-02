@@ -624,22 +624,17 @@ export default function ConsumerApp() {
 
   const awaitingApproval = identity !== null && identity.roles.length === 0;
 
-  const firstAccess = detail?.access?.[0];
   const oauthTokenEndpoint =
     createdOAuth?.tokenEndpoint ?? detail?.oauth?.tokenEndpoint ?? "";
   const oauthClientId =
     createdOAuth?.clientId ?? detail?.oauth?.clientId ?? "";
   const oauthClientSecret = createdOAuth?.clientSecret ?? "<client-secret>";
-  const oauthApiUrl = firstAccess?.host
-    ? `https://${firstAccess.host}${firstAccess.pathPrefix || "/"}`
-    : undefined;
   const oauthSample =
     oauthClientId && oauthTokenEndpoint
       ? oauthCurlSample({
           tokenEndpoint: oauthTokenEndpoint,
           clientId: oauthClientId,
           clientSecret: oauthClientSecret,
-          apiUrl: oauthApiUrl,
         })
       : "";
 
@@ -952,9 +947,9 @@ export default function ConsumerApp() {
                     <details className="oauth-sample" open={!!createdOAuth}>
                       <summary>Generate a token</summary>
                       <p className="muted small">
-                        Client-credentials token for machine-to-machine
-                        access. The example uses <code>jq</code> to extract the
-                        access token.{" "}
+                        Client-credentials token for machine-to-machine access.
+                        The response is JSON containing{" "}
+                        <code>access_token</code>.{" "}
                         {createdOAuth
                           ? "Copy the client secret now; it is shown only once."
                           : "The client secret is not retrievable after creation; delete and recreate the client if you lost it."}
@@ -1514,34 +1509,18 @@ function oauthCurlSample({
   tokenEndpoint,
   clientId,
   clientSecret,
-  apiUrl,
 }: {
   tokenEndpoint: string;
   clientId: string;
   clientSecret: string;
-  apiUrl?: string;
 }): string {
-  const lines = [
-    `CLIENT_ID='${clientId}'`,
-    `CLIENT_SECRET='${clientSecret}'`,
-    `TOKEN=$(curl -sS -X POST '${tokenEndpoint}' \\`,
+  return [
+    `curl -sS -X POST '${tokenEndpoint}' \\`,
     `  -H 'content-type: application/x-www-form-urlencoded' \\`,
     `  -d grant_type=client_credentials \\`,
-    `  -d "client_id=\${CLIENT_ID}" \\`,
-    `  -d "client_secret=\${CLIENT_SECRET}" | jq -r '.access_token')`,
-  ];
-  if (apiUrl) {
-    lines.push(
-      "",
-      `curl -sS -H "Authorization: Bearer \${TOKEN}" '${apiUrl}'`,
-    );
-  } else {
-    lines.push(
-      "",
-      "# Add a consumer_auth route, then call it with: Authorization: Bearer $TOKEN",
-    );
-  }
-  return lines.join("\n");
+    `  -d 'client_id=${clientId}' \\`,
+    `  -d 'client_secret=${clientSecret}'`,
+  ].join("\n");
 }
 
 function subscriptionPhaseClass(phase: string): string {

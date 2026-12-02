@@ -172,8 +172,8 @@ The response contains `clientId` and `clientSecret` once. Keycloak creates a
 confidential client with service accounts enabled and an audience mapper for
 `PINGOWAY_OAUTH_AUDIENCE` (default `pingoway-api`). The client id is stored on the
 `Consumer`; the secret stays in Keycloak. The developer credentials view shows
-the same client-credentials `curl` command, pre-filled with the client id and a
-one-time secret when the client is created.
+a ready-to-copy client-credentials token request, pre-filled with the client id
+and a one-time secret when the client is created.
 
 ```bash
 ./scripts/oauth-demo.sh   # enables oauth2 for demo, provisions a client, calls the API
