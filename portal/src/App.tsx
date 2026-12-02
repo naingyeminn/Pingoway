@@ -1364,7 +1364,7 @@ function routeMatches(route: RouteSpec, needle: string): boolean {
     .includes(needle);
 }
 
-type RouteGroupMode = "host" | "import" | "none";
+type RouteGroupMode = "host" | "product" | "import" | "none";
 
 type RouteImportInfo = {
   key: string;
@@ -1522,6 +1522,39 @@ function RoutesEditor({
     }
   }
 
+  const allProducts = [...products].sort(
+    (a, b) =>
+      (a.title.trim() || a.name).localeCompare(b.title.trim() || b.name) ||
+      a.name.localeCompare(b.name),
+  );
+  const productsByRoute = new Map<string, RouteImportInfo>();
+  for (const product of allProducts) {
+    const managed = product.openapi
+      ? product.openapiRoutes?.length
+        ? product.openapiRoutes
+        : product.routes.filter((id) => id.startsWith(`import-${product.name}-`))
+      : product.routes;
+    const label = product.title.trim() || product.name;
+    for (const id of managed) {
+      const existing = productsByRoute.get(id);
+      if (existing) {
+        existing.shared = true;
+        continue;
+      }
+      productsByRoute.set(id, {
+        key: `product:${product.name}`,
+        label,
+        badge: product.name,
+        meta:
+          label === product.name
+            ? product.version
+            : `${product.name} · ${product.version}`,
+        state: product.state,
+        shared: false,
+      });
+    }
+  }
+
   const importInfoFor = (route: RouteSpec): RouteImportInfo | null => {
     const known = importsByRoute.get(route.id);
     if (known) return known;
@@ -1551,9 +1584,40 @@ function RoutesEditor({
     };
   };
 
-  const importMatches = (route: RouteSpec) => {
+  const productSourceFor = (route: RouteSpec): RouteImportInfo | null => {
+    if (!productsLoaded) {
+      return {
+        key: "product:loading",
+        label: "Products",
+        badge: "loading",
+        meta: "loading products…",
+      };
+    }
+    if (productsError) {
+      return {
+        key: "product:unresolved",
+        label: "Products",
+        badge: "unresolved",
+        meta: "products unavailable",
+      };
+    }
+    const known = productsByRoute.get(route.id);
+    if (known) return known;
+    if (route.id.startsWith("import-")) {
+      return {
+        key: "product:orphan",
+        label: "Orphaned import",
+        badge: "missing",
+        meta: "product not found",
+        missing: true,
+      };
+    }
+    return null;
+  };
+
+  const productMatches = (route: RouteSpec) => {
     if (!needle) return false;
-    const info = importInfoFor(route);
+    const info = productSourceFor(route);
     if (!info) return false;
     return `${info.label} ${info.meta ?? ""}`.toLowerCase().includes(needle);
   };
@@ -1566,7 +1630,7 @@ function RoutesEditor({
       return (
         index === expanded ||
         routeMatches(route, needle) ||
-        importMatches(route)
+        productMatches(route)
       );
     });
 
@@ -1625,12 +1689,52 @@ function RoutesEditor({
     importGroups.push(manualGroup);
   }
 
+  const productGroups: RouteGroupView[] = [];
+  const noProductGroup: RouteGroupView = {
+    key: "product:none",
+    label: "No product",
+    items: [],
+  };
+  for (const item of visible) {
+    const info = productSourceFor(item.route);
+    if (!info) {
+      noProductGroup.items.push(item);
+      continue;
+    }
+    let group = productGroups.find((candidate) => candidate.key === info.key);
+    if (!group) {
+      group = {
+        key: info.key,
+        label: info.label,
+        meta: info.meta,
+        state: info.state,
+        missing: info.missing,
+        shared: info.shared,
+        items: [],
+      };
+      productGroups.push(group);
+    }
+    group.items.push(item);
+    if (info.shared) group.shared = true;
+    if (info.missing) group.missing = true;
+  }
+  productGroups.sort(
+    (a, b) =>
+      a.label.localeCompare(b.label) ||
+      (a.meta ?? "").localeCompare(b.meta ?? ""),
+  );
+  if (noProductGroup.items.length > 0) {
+    productGroups.push(noProductGroup);
+  }
+
   const grouped: RouteGroupView[] =
     groupBy === "host"
       ? hostGroups
-      : groupBy === "import"
-        ? importGroups
-        : [{ key: "all", label: "", items: visible }];
+      : groupBy === "product"
+        ? productGroups
+        : groupBy === "import"
+          ? importGroups
+          : [{ key: "all", label: "", items: visible }];
 
   const firstError = Object.keys(routeErrors)
     .map(Number)
@@ -1679,6 +1783,7 @@ function RoutesEditor({
             }
           >
             <option value="host">host</option>
+            <option value="product">product</option>
             <option value="import">OpenAPI import</option>
             <option value="none">none</option>
           </select>
@@ -1691,10 +1796,10 @@ function RoutesEditor({
         </button>
       </div>
 
-      {groupBy === "import" && productsError && (
+      {(groupBy === "import" || groupBy === "product") && productsError && (
         <p className="muted small">
-          Imports could not be loaded ({productsError}). Imported routes are
-          grouped as unresolved.
+          Products could not be loaded ({productsError}). Routes are grouped as
+          unresolved.
         </p>
       )}
 
@@ -1722,7 +1827,7 @@ function RoutesEditor({
               policies={bundle.policies}
               errors={routeErrors[index] ?? []}
               importInfo={importInfoFor(route)}
-              showImport={groupBy !== "import"}
+              showImport={groupBy === "host" || groupBy === "none"}
               duplicateId={
                 route.id.trim().length > 0 &&
                 (idCounts.get(route.id.trim()) ?? 0) > 1
