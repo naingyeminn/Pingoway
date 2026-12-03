@@ -87,6 +87,7 @@ extraEnv: []
 portal:
   enabled: true
   fullnameOverride: ""
+  controlPlaneUpstream: ""
   image: pingoway/portal:0.1.0
   imagePullPolicy: IfNotPresent
   replicas: 1

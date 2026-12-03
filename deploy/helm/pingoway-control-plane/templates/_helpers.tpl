@@ -34,6 +34,10 @@ http://{{ .Values.keycloak.serviceName }}:{{ .Values.keycloak.servicePort }}{{ .
 {{ .Values.fullnameOverride | default (printf "%s-control-plane" .Release.Name) }}
 {{- end -}}
 
+{{- define "pingoway-control-plane.controlPlaneUpstream" -}}
+http://{{ include "pingoway-control-plane.controlPlaneName" . }}:8080
+{{- end -}}
+
 {{- define "pingoway-control-plane.portalName" -}}
 {{ .Values.portal.fullnameOverride | default (printf "%s-portal" .Release.Name) }}
 {{- end -}}

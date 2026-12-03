@@ -65,6 +65,15 @@ The `global.domain` value drives portal/API hostnames, Keycloak issuer and
 redirect URLs. Override `global.portalHost` / `global.apiHost` for arbitrary
 hostnames.
 
+The portal derives its nginx upstream from the control-plane Service name. Override
+it only when proxying to a control plane outside this release:
+
+```yaml
+controlPlane:
+  portal:
+    controlPlaneUpstream: http://control-plane.other-namespace.svc.cluster.local:8080
+```
+
 ## Separate data planes
 
 The data-plane chart has no dependency on the control-plane chart. Install one
