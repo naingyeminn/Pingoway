@@ -2241,8 +2241,9 @@ function UpstreamsEditor({
 
   return (
     <div className="stack">
+      {/* Key by list position: upstream.id is editable, so it cannot be the key. */}
       {bundle.upstreams.map((upstream, index) => (
-        <div className="card" key={`${upstream.id}-${index}`}>
+        <div className="card" key={index}>
           <div className="card-grid">
             <Field label="ID">
               <input
