@@ -11,6 +11,10 @@ controlPlane:
     enabled: false
   keycloak:
     enabled: true
+  # Distribution stream mTLS. Requires the control-plane-grpc-tls Secret
+  # (tls.crt, tls.key, ca.crt).
+  tls:
+    enabled: true
 
 keycloak:
   enabled: true
@@ -32,6 +36,10 @@ dataPlane:
   fullnameOverride: pingoway-data-plane
   controlPlane:
     address: ""
+  # Distribution stream mTLS. Requires the data-plane-grpc-tls Secret
+  # (ca.crt, tls.crt, tls.key).
+  tls:
+    enabled: true
 
 ingress:
   enabled: true

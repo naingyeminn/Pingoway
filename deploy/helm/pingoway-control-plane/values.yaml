@@ -28,6 +28,10 @@ tls:
 
 leaseName: pingoway-control-plane
 
+# Comma-separated browser origins allowed to call the API. Empty defaults to the
+# portal URL derived from global.portalHost/global.domain.
+corsOrigins: ""
+
 service:
   type: ClusterIP
 

@@ -64,6 +64,7 @@ Every setting is read from the environment, so the same binary runs in a pod, in
 | `PINGOWAY_GRPC_ADDR` | `0.0.0.0:50051` | distribution stream listen address |
 | `PINGOWAY_TOKENS_FILE` | — | JSON file mapping bearer tokens to principals and roles |
 | `PINGOWAY_PORTAL_TOKEN` | — | single publisher token; local-dev fallback |
+| `PINGOWAY_CORS_ORIGINS` | — (any) | comma-separated browser origins allowed to call the API; set this in production |
 | `PINGOWAY_REVISION_LIMIT` | `5` | default revision history per gateway; `0` unlimited |
 | `PINGOWAY_UPSTREAM_TEST_ALLOW_LOOPBACK` | `false` | allow `validate-upstream` to dial loopback; local development only |
 | `PINGOWAY_SELF_SERVICE_CONSUMER_LIMIT` | `5` | default consumers per developer; `0` disables self-service |

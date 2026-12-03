@@ -152,7 +152,10 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
     if tls.is_some() {
         tracing::info!(%addr, "distribution gRPC listening with TLS");
     } else {
-        tracing::info!(%addr, "distribution gRPC listening (plaintext)");
+        tracing::warn!(
+            %addr,
+            "distribution gRPC listening without TLS; enable mTLS for production"
+        );
     }
 
     let mut server = tonic::transport::Server::builder();

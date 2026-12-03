@@ -65,6 +65,12 @@ The `global.domain` value drives portal/API hostnames, Keycloak issuer and
 redirect URLs. Override `global.portalHost` / `global.apiHost` for arbitrary
 hostnames.
 
+The production values also enable mTLS on the distribution stream. Create the
+two TLS Secrets first (`control-plane-grpc-tls` and `data-plane-grpc-tls`); the
+server certificate must include `control-plane` in its SAN. The expected keys
+are `tls.crt`, `tls.key`, and `ca.crt`; see the data-plane chart values for the
+client certificate layout.
+
 The portal derives its nginx upstream from the control-plane Service name. Override
 it only when proxying to a control plane outside this release:
 

@@ -18,6 +18,10 @@ use sha2::{Digest, Sha256};
 
 const BASE_RETRY: Duration = Duration::from_secs(5);
 
+/// Key sets are normally a few KiB. Refuse absurd bodies instead of buffering
+/// an attacker-controlled response into memory.
+const MAX_JWKS_BYTES: usize = 1024 * 1024;
+
 #[derive(Debug, Clone)]
 pub struct JwksOptions {
     pub refresh: Duration,
@@ -344,18 +348,31 @@ pub async fn load_jwks(location: &str) -> anyhow::Result<JwkSet> {
     let raw = if location.starts_with("http://") || location.starts_with("https://") {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
+            // Do not follow redirects: the location is configuration, and a
+            // redirect must not move the fetch to a different host.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .context("building JWKS client")?;
-        client
+        let mut response = client
             .get(location)
             .send()
             .await
             .with_context(|| format!("fetching JWKS {location}"))?
             .error_for_status()
-            .with_context(|| format!("fetching JWKS {location}"))?
-            .text()
+            .with_context(|| format!("fetching JWKS {location}"))?;
+
+        let mut body = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
             .await
             .with_context(|| format!("reading JWKS {location}"))?
+        {
+            if body.len() + chunk.len() > MAX_JWKS_BYTES {
+                anyhow::bail!("JWKS {location} exceeds the {MAX_JWKS_BYTES} byte limit");
+            }
+            body.extend_from_slice(&chunk);
+        }
+        String::from_utf8(body).with_context(|| format!("JWKS {location} is not UTF-8"))?
     } else {
         tokio::fs::read_to_string(location)
             .await

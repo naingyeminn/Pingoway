@@ -121,6 +121,10 @@ pub struct Settings {
     pub bff: Option<BffOptions>,
     /// Enables browser login for consumers in the developer console.
     pub consumer_bff: Option<BffOptions>,
+    /// Origins allowed to call the publisher API from a browser. Empty keeps
+    /// the permissive development default (`*`); set this in every real
+    /// deployment.
+    pub cors_origins: Vec<String>,
     /// Background JWKS refresh and cache settings.
     pub jwks: JwksOptions,
     pub jwks_cache: JwksCacheMode,
@@ -185,6 +189,16 @@ impl Settings {
                 "pingoway_consumer_oauth",
                 "/developer",
             )?,
+            cors_origins: std::env::var("PINGOWAY_CORS_ORIGINS")
+                .map(|value| {
+                    value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|origin| !origin.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
             jwks,
             jwks_cache,
             oauth: oauth_from_env()?,

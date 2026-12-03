@@ -8,10 +8,17 @@ This is a working vertical slice, not a hardened deployment.
   `PINGOWAY_TOKENS_FILE`. Replace the static token file with OIDC ID-token
   validation (mapping claims to the same roles) before exposing it widely; see
   [OIDC](./identity.md#oidc).
-- The distribution stream is plaintext by default. TLS and client-certificate
-  verification are available for cross-cluster use; see
+- The distribution stream is plaintext by default for local development. The
+  production Helm profile and the prod kustomize overlay enable TLS with
+  client-certificate verification; see
   [Cross-cluster distribution](./operations.md#cross-cluster-distribution).
-- CORS is wide open for the Vite dev server. Restrict it in production.
+  Set `PINGOWAY_GRPC_TLS_*` (and the data-plane `PINGOWAY_CONTROL_PLANE_CA/CERT/KEY`)
+  for any cluster you do not fully trust.
+- CORS is wide open for the Vite dev server when `PINGOWAY_CORS_ORIGINS` is
+  unset. The Helm chart defaults it to the portal URL; set it explicitly for
+  every real deployment.
+- JWKS fetches do not follow redirects and are capped at 1 MiB. Configure the
+  final JWKS URL instead of relying on a redirect.
 - Certs and secrets never enter the bundle; they belong in `Secret`s.
 - The data plane runs with `automountServiceAccountToken: false`.
 - Read-only `viewer` requests redact legacy `api_key` values; the compiled

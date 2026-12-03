@@ -208,20 +208,33 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
         )
         .route("/auth/session", get(crate::bff::session));
 
+    // Empty means the permissive development default (the Vite server runs on
+    // another origin). Real deployments set `PINGOWAY_CORS_ORIGINS`.
+    let cors = if state.settings.cors_origins.is_empty() {
+        CorsLayer::new()
+            .allow_origin(Any)
+            .allow_methods(Any)
+            .allow_headers(Any)
+    } else {
+        let origins: Vec<axum::http::HeaderValue> = state
+            .settings
+            .cors_origins
+            .iter()
+            .filter_map(|origin| origin.parse().ok())
+            .collect();
+        CorsLayer::new()
+            .allow_origin(origins)
+            .allow_methods(Any)
+            .allow_headers(Any)
+    };
+
     let app = Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .merge(public)
         .merge(api)
         .merge(me)
-        // MVP: the portal dev server runs on another origin. Restrict this in
-        // production to the portal's real origin.
-        .layer(
-            CorsLayer::new()
-                .allow_origin(Any)
-                .allow_methods(Any)
-                .allow_headers(Any),
-        )
+        .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state.clone());
 

@@ -127,6 +127,8 @@ spec:
                   fieldPath: metadata.name
             - name: PINGOWAY_LEASE_NAME
               value: {{ .Values.leaseName }}
+            - name: PINGOWAY_CORS_ORIGINS
+              value: {{ .Values.corsOrigins | default (include "pingoway-control-plane.portalUrl" .) | quote }}
             - name: RUST_LOG
               value: info
             {{- if .Values.tls.enabled }}
