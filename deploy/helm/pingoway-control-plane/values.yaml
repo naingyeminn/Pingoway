@@ -31,6 +31,10 @@ leaseName: pingoway-control-plane
 service:
   type: ClusterIP
 
+serviceAlias:
+  enabled: true
+  name: control-plane
+
 pdb:
   enabled: true
   minAvailable: 1

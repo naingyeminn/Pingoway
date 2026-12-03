@@ -35,7 +35,11 @@ http://{{ .Values.keycloak.serviceName }}:{{ .Values.keycloak.servicePort }}{{ .
 {{- end -}}
 
 {{- define "pingoway-control-plane.controlPlaneUpstream" -}}
+{{- if .Values.serviceAlias.enabled -}}
+http://{{ .Values.serviceAlias.name }}:8080
+{{- else -}}
 http://{{ include "pingoway-control-plane.controlPlaneName" . }}:8080
+{{- end -}}
 {{- end -}}
 
 {{- define "pingoway-control-plane.portalName" -}}

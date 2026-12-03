@@ -1,0 +1,19 @@
+{{- if and .Values.serviceAlias.enabled (ne (include "pingoway-control-plane.controlPlaneName" .) .Values.serviceAlias.name) }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Values.serviceAlias.name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingoway-control-plane.controlPlaneLabels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "pingoway-control-plane.controlPlaneSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+    - name: grpc
+      port: 50051
+      targetPort: grpc
+{{- end }}

@@ -1,3 +1,13 @@
+{{- define "pingoway-data-plane.controlPlaneAddress" -}}
+{{- if .Values.controlPlane.address -}}
+{{ .Values.controlPlane.address }}
+{{- else if .Values.tls.enabled -}}
+https://control-plane:50051
+{{- else -}}
+http://control-plane:50051
+{{- end -}}
+{{- end -}}
+
 {{- define "pingoway-data-plane.name" -}}
 {{ .Values.fullnameOverride | default (printf "%s-data-plane" .Release.Name) }}
 {{- end -}}

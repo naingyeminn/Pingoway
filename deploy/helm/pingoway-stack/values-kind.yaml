@@ -48,7 +48,7 @@ dataPlane:
   gateway: edge
   fullnameOverride: pingoway-data-plane
   controlPlane:
-    address: http://pingoway-control-plane:50051
+    address: ""
 
 ingress:
   enabled: true

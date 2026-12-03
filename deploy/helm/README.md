@@ -80,6 +80,34 @@ requests to `/v1/namespaces/api-gateway/...` without rebuilding the image.
 Override `controlPlane.portal.namespace` only when the portal and control plane
 are in different namespaces.
 
+## mTLS and the control-plane Service
+
+The control-plane chart creates a stable `control-plane` Service alias with both
+`8080` and `50051`. The portal and data planes can use that alias regardless of
+the Helm release name:
+
+```text
+portal upstream:      http://control-plane:8080
+data-plane endpoint:  https://control-plane:50051
+```
+
+The data-plane address is derived automatically:
+
+```yaml
+dataPlane:
+  tls:
+    enabled: true
+    existingSecret: data-plane-grpc-tls
+  controlPlane:
+    address: ""        # derives https://control-plane:50051
+    domain: control-plane
+```
+
+If your certificate SAN differs from the alias, set
+`dataPlane.controlPlane.address` and `dataPlane.controlPlane.domain` explicitly.
+The server certificate must contain `control-plane` or the configured domain in
+its SAN.
+
 ## Separate data planes
 
 The data-plane chart has no dependency on the control-plane chart. Install one
