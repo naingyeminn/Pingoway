@@ -63,14 +63,21 @@ impl From<kube::Error> for ApiError {
             kube::Error::Api(response) if response.code == 409 => {
                 Self::new(StatusCode::CONFLICT, "conflict", response.message.clone())
             }
-            kube::Error::Api(response) if response.code == 422 => {
-                Self::new(StatusCode::UNPROCESSABLE_ENTITY, "rejected", response.message.clone())
-            }
-            _ => Self::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "kubernetes",
-                err.to_string(),
+            kube::Error::Api(response) if response.code == 422 => Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "rejected",
+                response.message.clone(),
             ),
+            _ => {
+                // Keep API-server internals in the logs, not in client
+                // responses.
+                tracing::error!(error = %err, "kubernetes API request failed");
+                Self::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal",
+                    "the request could not be completed",
+                )
+            }
         }
     }
 }

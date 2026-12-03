@@ -135,6 +135,9 @@ pub struct Settings {
     pub self_service_consumer_limit: u32,
     /// Default ConfigRevision history limit per gateway. `0` means unlimited.
     pub revision_limit: u32,
+    /// Allow `validate-upstream` to dial loopback addresses. Off by default so
+    /// the publisher API cannot probe the control plane's own local services.
+    pub upstream_test_allow_loopback: bool,
     /// Full reconcile period. Watch events trigger immediate reconciles too.
     pub reconcile_interval: Duration,
 }
@@ -189,6 +192,8 @@ impl Settings {
             require_jwks: env_or("PINGOWAY_REQUIRE_JWKS", "false") == "true",
             self_service_consumer_limit: env_parse("PINGOWAY_SELF_SERVICE_CONSUMER_LIMIT", "5")?,
             revision_limit: env_parse("PINGOWAY_REVISION_LIMIT", "5")?,
+            upstream_test_allow_loopback: env_or("PINGOWAY_UPSTREAM_TEST_ALLOW_LOOPBACK", "false")
+                == "true",
             reconcile_interval: Duration::from_secs(
                 std::env::var("PINGOWAY_RECONCILE_SECS")
                     .ok()

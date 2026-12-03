@@ -65,6 +65,7 @@ Every setting is read from the environment, so the same binary runs in a pod, in
 | `PINGOWAY_TOKENS_FILE` | — | JSON file mapping bearer tokens to principals and roles |
 | `PINGOWAY_PORTAL_TOKEN` | — | single publisher token; local-dev fallback |
 | `PINGOWAY_REVISION_LIMIT` | `5` | default revision history per gateway; `0` unlimited |
+| `PINGOWAY_UPSTREAM_TEST_ALLOW_LOOPBACK` | `false` | allow `validate-upstream` to dial loopback; local development only |
 | `PINGOWAY_SELF_SERVICE_CONSUMER_LIMIT` | `5` | default consumers per developer; `0` disables self-service |
 | `PINGOWAY_RECONCILE_SECS` | `300` | full reconcile period; watch events trigger immediate reconciles too |
 | `PINGOWAY_REQUIRE_JWKS` | `false` | return `503` from `/readyz` when a configured JWKS has no keys |

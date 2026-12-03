@@ -37,7 +37,7 @@ buttons:
 | Role | Can |
 | --- | --- |
 | `consumer` | developer console: list and manage only consumers whose `ownerSub` matches the caller's `sub` |
-| `viewer` | list, read gateways, revisions, snapshots |
+| `viewer` | list and read gateways and revisions; secret policy values (legacy `api_key` keys) are redacted |
 | `editor` | everything a viewer can, plus save drafts and validate |
 | `publisher` | everything an editor can, plus create and delete gateways, publish and roll back, and manage consumers/keys |
 | `admin` | everything a publisher can, plus Keycloak user/group administration; intended for the `/admins` group |
@@ -51,7 +51,7 @@ groups gets the union of their realm roles.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/healthz` | liveness (unauthenticated) |
-| GET | `/readyz` | readiness + JWKS state (unauthenticated) |
+| GET | `/readyz` | readiness + JWKS availability (unauthenticated; diagnostics on `/v1/status`) |
 | GET | `/v1/whoami` | caller name, roles, auth mode |
 | GET | `/v1/status` | JWKS, reconcile, catalog, consumer, gateway, and revision counts |
 | GET/POST | `/v1/namespaces/{ns}/gateways` | list / create |
@@ -62,8 +62,8 @@ groups gets the union of their realm roles.
 | GET | `/v1/namespaces/{ns}/gateways/{gw}/revisions` | history |
 | DELETE | `/v1/namespaces/{ns}/gateways/{gw}/revisions/{rev}` | delete a non-active revision |
 | POST | `/v1/namespaces/{ns}/gateways/{gw}/rollback/{rev}` | serve an old revision |
-| GET | `/v1/namespaces/{ns}/gateways/{gw}/snapshot` | the compiled artifact |
-| POST | `/v1/namespaces/{ns}/gateways/{gw}/validate-upstream` | dial an endpoint (`host`, `port`) before publishing |
+| GET | `/v1/namespaces/{ns}/gateways/{gw}/snapshot` | the compiled artifact (editor+) |
+| POST | `/v1/namespaces/{ns}/gateways/{gw}/validate-upstream` | dial an endpoint (`host`, `port`) before publishing; loopback, link-local and metadata addresses are refused |
 | GET/POST | `/v1/namespaces/{ns}/consumers` | list / create consumers |
 | GET/PATCH | `/v1/namespaces/{ns}/consumers/{consumer}` | detail + credential prefixes + route access; patch owner/display fields |
 | DELETE | `/v1/namespaces/{ns}/consumers/{consumer}` | delete a consumer and its keys (`?force=true` skips the reference check) |

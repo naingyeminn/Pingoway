@@ -916,12 +916,8 @@ function PublisherApp() {
         <div className="auth-banner">
           <strong>Identity provider degraded.</strong> Keycloak keys could not be
           refreshed. API keys, existing sessions, and the last published snapshot
-          still work; new sign-ins may fail.
-          {(readiness.auth.bff?.lastError ?? readiness.auth.oidc?.lastError) && (
-            <span className="muted small">
-              {readiness.auth.bff?.lastError ?? readiness.auth.oidc?.lastError}
-            </span>
-          )}
+          still work; new sign-ins may fail. Check the control-plane status API
+          for the refresh error.
         </div>
       )}
 
@@ -2445,11 +2441,15 @@ function policySummary(policy: PolicySpec): string {
     }
     case "api_key": {
       const keys = asStringArray(config.keys);
+      const hidden =
+        typeof config.keysRedacted === "number" ? config.keysRedacted : null;
+      const count = hidden ?? keys.length;
       const header =
         typeof config.header === "string" && config.header
           ? config.header
           : "x-api-key";
-      return `${keys.length} key${keys.length === 1 ? "" : "s"} · header ${header}`;
+      const redacted = hidden === null ? "" : " · redacted";
+      return `${count} key${count === 1 ? "" : "s"} · header ${header}${redacted}`;
     }
     default:
       return "unknown kind";

@@ -14,6 +14,13 @@ This is a working vertical slice, not a hardened deployment.
 - CORS is wide open for the Vite dev server. Restrict it in production.
 - Certs and secrets never enter the bundle; they belong in `Secret`s.
 - The data plane runs with `automountServiceAccountToken: false`.
+- Read-only `viewer` requests redact legacy `api_key` values; the compiled
+  snapshot endpoint requires `editor`. Editors already author policy config.
+- `validate-upstream` refuses loopback, link-local and cloud-metadata
+  destinations. Set `PINGOWAY_UPSTREAM_TEST_ALLOW_LOOPBACK=true` only for local
+  development.
+- `/readyz` is unauthenticated and returns availability only. JWKS and reconcile
+  diagnostics live on the authenticated `/v1/status` endpoint.
 
 ## Known limitations
 

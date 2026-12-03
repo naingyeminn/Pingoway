@@ -261,16 +261,34 @@ async fn readyz(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
         StatusCode::OK
     };
 
+    // `/readyz` is unauthenticated. Expose availability only; raw refresh
+    // errors (which can contain internal URLs) stay on `/v1/status`.
+    let public_jwks = |status: Option<gateway_jwks::JwksStatus>| {
+        status.map(|status| {
+            json!({
+                "keys": status.keys,
+                "source": status.source,
+                "lastSuccess": status.last_success,
+                "available": status.available(),
+                "degraded": status.degraded(),
+            })
+        })
+    };
+
     (
         code,
         Json(json!({
             "status": if starting { "starting" } else if degraded { "degraded" } else { "ok" },
-            "reconcile": reconcile,
+            "reconcile": {
+                "starting": starting,
+                "degraded": degraded,
+                "successes": reconcile.successes,
+            },
             "auth": {
                 "mode": state.authenticator.mode(),
                 "staticTokens": state.authenticator.has_static_tokens(),
-                "oidc": oidc,
-                "bff": bff,
+                "oidc": public_jwks(oidc),
+                "bff": public_jwks(bff),
             }
         })),
     )
@@ -608,6 +626,27 @@ async fn delete_gateway(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Policy specs may carry plaintext secrets (legacy `api_key` keys). Callers
+/// below `editor` get the policy shape and a count, never the values.
+fn redact_bundle(bundle: &SpecBundle) -> SpecBundle {
+    let mut bundle = bundle.clone();
+    for policy in &mut bundle.policies {
+        if policy.kind != gateway_config::PolicyKind::ApiKey {
+            continue;
+        }
+        let Some(config) = policy.config.as_object_mut() else {
+            continue;
+        };
+        let count = config
+            .get("keys")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        config.remove("keys");
+        config.insert("keysRedacted".into(), json!(count));
+    }
+    bundle
+}
+
 async fn get_gateway(
     State(state): State<AppState>,
     auth: Auth,
@@ -617,10 +656,15 @@ async fn get_gateway(
     auth.require(Role::Viewer)?;
     let gateway = state.gateway_api().get(&gw).await?;
     let revisions = list_revisions_for(&state, &gw).await?;
+    let bundle = if auth.0.has(Role::Editor) {
+        gateway.spec.bundle.clone()
+    } else {
+        redact_bundle(&gateway.spec.bundle)
+    };
 
     Ok(Json(json!({
         "gateway": gateway_summary(&gateway, state.settings.revision_limit),
-        "bundle": gateway.spec.bundle,
+        "bundle": bundle,
         "revisions": revisions.iter().map(revision_summary).collect::<Vec<_>>(),
     })))
 }
@@ -1132,7 +1176,9 @@ async fn snapshot(
     Path((ns, gw)): Path<(String, String)>,
 ) -> Result<Json<Value>, ApiError> {
     ensure_namespace(&state, &ns)?;
-    auth.require(Role::Viewer)?;
+    // The compiled artifact includes policy config, including legacy plaintext
+    // `api_key` values. Only roles that may edit configuration can read it.
+    auth.require(Role::Editor)?;
     let gateway = state.gateway_api().get(&gw).await?;
 
     let Some(active) = gateway.spec.active_revision.clone() else {
@@ -1882,29 +1928,111 @@ async fn validate_upstream(
 
     let address = format!("{host}:{}", body.port);
     let started = std::time::Instant::now();
-    let result = tokio::time::timeout(
-        Duration::from_secs(2),
-        tokio::net::TcpStream::connect(&address),
+    let check = dial_upstream(
+        &host,
+        body.port,
+        state.settings.upstream_test_allow_loopback,
     )
     .await;
 
-    Ok(Json(match result {
-        Ok(Ok(_)) => json!({
+    Ok(Json(match check {
+        UpstreamCheck::Reachable => json!({
             "reachable": true,
             "address": address,
             "latencyMs": started.elapsed().as_millis() as u64,
         }),
-        Ok(Err(err)) => json!({
+        UpstreamCheck::Unreachable(error) => json!({
             "reachable": false,
             "address": address,
-            "error": err.to_string(),
+            "error": error,
         }),
-        Err(_) => json!({
+        UpstreamCheck::TimedOut => json!({
             "reachable": false,
             "address": address,
             "error": "connection timed out after 2s",
         }),
+        UpstreamCheck::Forbidden => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "forbidden_destination",
+                "this destination is not allowed for upstream checks",
+            ));
+        }
     }))
+}
+
+enum UpstreamCheck {
+    Reachable,
+    Unreachable(String),
+    TimedOut,
+    Forbidden,
+}
+
+/// Resolve once, reject forbidden ranges, then dial the addresses we checked.
+///
+/// Resolving before connecting closes the DNS-rebinding window between a
+/// hostname check and the actual connection.
+async fn dial_upstream(host: &str, port: u16, allow_loopback: bool) -> UpstreamCheck {
+    let started = std::time::Instant::now();
+    let resolved = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await;
+
+    let addresses: Vec<std::net::SocketAddr> = match resolved {
+        Err(_) => return UpstreamCheck::TimedOut,
+        Ok(Err(err)) => return UpstreamCheck::Unreachable(err.to_string()),
+        Ok(Ok(addresses)) => addresses.collect(),
+    };
+    if addresses.is_empty() {
+        return UpstreamCheck::Unreachable("host did not resolve".to_string());
+    }
+    if addresses
+        .iter()
+        .any(|address| forbidden_upstream(address.ip(), allow_loopback))
+    {
+        return UpstreamCheck::Forbidden;
+    }
+
+    let mut last_error = None;
+    for address in addresses {
+        let remaining = Duration::from_secs(2).saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return UpstreamCheck::TimedOut;
+        }
+        match tokio::time::timeout(remaining, tokio::net::TcpStream::connect(address)).await {
+            Ok(Ok(_)) => return UpstreamCheck::Reachable,
+            Ok(Err(err)) => last_error = Some(err.to_string()),
+            Err(_) => return UpstreamCheck::TimedOut,
+        }
+    }
+
+    UpstreamCheck::Unreachable(last_error.unwrap_or_else(|| "connection failed".to_string()))
+}
+
+/// Destinations the control plane must never dial for a publisher: its own
+/// loopback services and cloud metadata/link-local endpoints.
+fn forbidden_upstream(ip: std::net::IpAddr, allow_loopback: bool) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            (!allow_loopback && v4.is_loopback())
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return forbidden_upstream(IpAddr::V4(v4), allow_loopback);
+            }
+            (!allow_loopback && v6.is_loopback())
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4932,5 +5060,60 @@ mod tests {
         assert_eq!(revisions_to_prune(5, 5), 1);
         assert_eq!(revisions_to_prune(10, 5), 6);
         assert_eq!(revisions_to_prune(100, 0), 0);
+    }
+
+    #[test]
+    fn redacts_legacy_api_keys_but_keeps_other_policies() {
+        let bundle: SpecBundle = serde_json::from_value(json!({
+            "policies": [
+                {
+                    "id": "keys",
+                    "kind": "api_key",
+                    "config": { "header": "x-api-key", "keys": ["a", "b"] }
+                },
+                {
+                    "id": "auth",
+                    "kind": "consumer_auth",
+                    "config": { "methods": ["api_key"] }
+                }
+            ]
+        }))
+        .unwrap();
+
+        let redacted = redact_bundle(&bundle);
+        assert!(redacted.policies[0].config.get("keys").is_none());
+        assert_eq!(redacted.policies[0].config["keysRedacted"], json!(2));
+        assert_eq!(redacted.policies[0].config["header"], json!("x-api-key"));
+        assert_eq!(redacted.policies[1].config["methods"], json!(["api_key"]));
+        // Redaction must not mutate the caller's bundle.
+        assert!(bundle.policies[0].config.get("keys").is_some());
+    }
+
+    #[test]
+    fn blocks_loopback_link_local_and_metadata_destinations() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+        for ip in [
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+            IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1)),
+            IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0x7f00, 1)),
+            IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0xa9fe, 0xa9fe)),
+        ] {
+            assert!(forbidden_upstream(ip, false), "{ip} should be blocked");
+        }
+
+        // Loopback is opt-in for local development.
+        assert!(!forbidden_upstream(IpAddr::V4(Ipv4Addr::LOCALHOST), true));
+
+        for ip in [
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
+            IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10)),
+            IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)),
+        ] {
+            assert!(!forbidden_upstream(ip, false), "{ip} should be allowed");
+        }
     }
 }
