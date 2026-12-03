@@ -1,0 +1,87 @@
+{{- if .Values.configCli.enabled }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "pingoway-keycloak.name" . }}-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingoway-keycloak.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "pingoway-keycloak.name" . }}-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingoway-keycloak.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    checksum/realm: {{ printf "%s%s" (.Files.Get "files/10-pingoway-realm.json") (ternary (.Files.Get "files/20-demo-users.json") "" .Values.demoUsers.enabled) | sha256sum }}
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        {{- include "pingoway-keycloak.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "pingoway-keycloak.name" . }}-config
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: keycloak-config
+          image: {{ .Values.configCli.image }}
+          imagePullPolicy: {{ .Values.configCli.imagePullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: KEYCLOAK_URL
+              value: {{ include "pingoway-keycloak.internalUrl" . | quote }}
+            - name: KEYCLOAK_LOGINREALM
+              value: master
+            - name: KEYCLOAK_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.admin.existingSecret }}
+                  key: username
+            - name: KEYCLOAK_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.admin.existingSecret }}
+                  key: password
+            - name: KEYCLOAK_AVAILABILITYCHECK_ENABLED
+              value: "true"
+            - name: KEYCLOAK_AVAILABILITYCHECK_TIMEOUT
+              value: {{ .Values.configCli.availabilityTimeout | quote }}
+            - name: IMPORT_FILES_LOCATIONS
+              value: /config/*.json
+            - name: IMPORT_VALIDATE
+              value: "true"
+            - name: IMPORT_VARSUBSTITUTION_ENABLED
+              value: "true"
+            - name: REGISTRATION_ALLOWED
+              value: {{ .Values.configCli.registrationAllowed | quote }}
+            - name: PORTAL_URL
+              value: {{ include "pingoway-keycloak.portalUrl" . | quote }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.clientSecrets.existingSecret }}
+          volumeMounts:
+            - name: realm-config
+              mountPath: /config
+              readOnly: true
+          resources:
+            {{- toYaml .Values.configCli.resources | nindent 12 }}
+      volumes:
+        - name: realm-config
+          configMap:
+            name: {{ include "pingoway-keycloak.realmConfigMapName" . }}
+{{- end }}

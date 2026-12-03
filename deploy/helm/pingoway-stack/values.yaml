@@ -1,0 +1,47 @@
+global:
+  domain: pingoway.test
+  portalHost: ""
+  apiHost: ""
+
+controlPlane:
+  enabled: true
+  portal:
+    enabled: true
+  demoApp:
+    enabled: false
+  keycloak:
+    enabled: true
+
+keycloak:
+  enabled: true
+  demoUsers:
+    enabled: false
+  configCli:
+    enabled: true
+    registrationAllowed: false
+  admin:
+    create: false
+    existingSecret: keycloak-admin
+  clientSecrets:
+    create: false
+    existingSecret: keycloak-client-secrets
+
+dataPlane:
+  enabled: true
+  gateway: edge
+  fullnameOverride: pingoway-data-plane
+  controlPlane:
+    address: http://pingoway-control-plane:50051
+
+ingress:
+  enabled: true
+  gateway:
+    tls:
+      secretName: pingoway-tls
+  routes:
+    portal:
+      serviceName: pingoway-portal
+    api:
+      serviceName: pingoway-data-plane
+    keycloak:
+      serviceName: keycloak-service

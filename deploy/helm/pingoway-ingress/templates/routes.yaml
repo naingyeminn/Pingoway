@@ -1,0 +1,92 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: pingoway-redirect-to-https
+  namespace: {{ .Release.Namespace }}
+spec:
+  parentRefs:
+    - name: {{ .Values.gateway.name }}
+      sectionName: http
+  hostnames:
+    - {{ include "pingoway-ingress.portalHost" . }}
+    - {{ include "pingoway-ingress.apiHost" . }}
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            statusCode: 301
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: pingoway-portal
+  namespace: {{ .Release.Namespace }}
+spec:
+  parentRefs:
+    - name: {{ .Values.gateway.name }}
+      sectionName: https
+  hostnames:
+    - {{ include "pingoway-ingress.portalHost" . }}
+  rules:
+    {{- if and .Values.routes.keycloak.enabled .Values.routes.portal.enabled }}
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /iam
+      backendRefs:
+        - name: {{ .Values.routes.keycloak.serviceName }}
+          port: {{ .Values.routes.keycloak.servicePort }}
+    {{- end }}
+    {{- if .Values.routes.portal.enabled }}
+    - backendRefs:
+        - name: {{ .Values.routes.portal.serviceName }}
+          port: {{ .Values.routes.portal.servicePort }}
+    {{- end }}
+{{- if .Values.routes.api.enabled }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: pingoway-api
+  namespace: {{ .Release.Namespace }}
+spec:
+  parentRefs:
+    - name: {{ .Values.gateway.name }}
+      sectionName: https
+  hostnames:
+    - {{ include "pingoway-ingress.apiHost" . }}
+  rules:
+    - backendRefs:
+        - name: {{ .Values.routes.api.serviceName }}
+          port: {{ .Values.routes.api.servicePort }}
+{{- end }}
+{{- if and .Values.routes.keycloak.enabled .Values.routes.apiToken.enabled }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: pingoway-api-token
+  namespace: {{ .Release.Namespace }}
+spec:
+  parentRefs:
+    - name: {{ .Values.gateway.name }}
+      sectionName: https
+  hostnames:
+    - {{ include "pingoway-ingress.apiHost" . }}
+  rules:
+    - matches:
+        - path:
+            type: Exact
+            value: /token
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            hostname: {{ include "pingoway-ingress.portalHost" . }}
+            path:
+              type: ReplaceFullPath
+              replaceFullPath: /iam/realms/{{ .Values.routes.apiToken.realm }}/protocol/openid-connect/token
+      backendRefs:
+        - name: {{ .Values.routes.keycloak.serviceName }}
+          port: {{ .Values.routes.keycloak.servicePort }}
+{{- end }}

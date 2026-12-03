@@ -1,7 +1,9 @@
 # Manual deployment
 
 This guide deploys Pingoway with `kubectl` and kustomize instead of the kind
-script. Two overlays are provided:
+script. Helm charts are available under `deploy/helm/`; see
+[Helm](../deploy/helm/README.md) for the chart-based path. Two kustomize overlays
+are provided:
 
 | Overlay | Use when | Includes |
 | --- | --- | --- |

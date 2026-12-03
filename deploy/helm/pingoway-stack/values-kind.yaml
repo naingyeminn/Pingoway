@@ -1,0 +1,64 @@
+global:
+  domain: pingoway.test
+  portalHost: ""
+  apiHost: ""
+
+controlPlane:
+  enabled: true
+  portal:
+    enabled: true
+  demoApp:
+    enabled: true
+  keycloak:
+    enabled: true
+  tokens:
+    create: true
+    existingSecret: control-plane
+    json: |
+      {"tokens":[
+        {"token":"dev-token","name":"publisher","roles":["publisher"]},
+        {"token":"editor-token","name":"editor","roles":["editor"]},
+        {"token":"viewer-token","name":"viewer","roles":["viewer"]}
+      ]}
+
+keycloak:
+  enabled: true
+  demoUsers:
+    enabled: true
+  configCli:
+    enabled: true
+    registrationAllowed: true
+  admin:
+    create: true
+    existingSecret: keycloak-admin
+    username: admin
+    password: admin
+  clientSecrets:
+    create: true
+    existingSecret: keycloak-client-secrets
+    bff: demo-bff-secret
+    controlPlane: demo-control-plane-secret
+    userAdmin: demo-user-admin-secret
+    consumerBff: demo-consumer-bff-secret
+    bffSessionKey: demo-bff-session-key
+    consumerBffSessionKey: demo-consumer-bff-session-key
+
+dataPlane:
+  enabled: true
+  gateway: edge
+  fullnameOverride: pingoway-data-plane
+  controlPlane:
+    address: http://pingoway-control-plane:50051
+
+ingress:
+  enabled: true
+  gateway:
+    tls:
+      secretName: pingoway-tls
+  routes:
+    portal:
+      serviceName: pingoway-portal
+    api:
+      serviceName: pingoway-data-plane
+    keycloak:
+      serviceName: keycloak-service

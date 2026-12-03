@@ -87,6 +87,7 @@ deploy/base/             # namespace, RBAC, control-plane, data-plane, portal, d
 deploy/overlays/         # PoC and hardened prod kustomize overlays
 deploy/mtls/             # patches that switch distribution to mTLS
 deploy/keycloak/         # Keycloak demo and non-HA production profiles
+deploy/helm/             # Helm charts for control-plane, data-plane, Keycloak, ingress, stack
 deploy/optional/         # ServiceMonitor, Gateway API ingress
 deploy/samples/          # example gateways and versioned OpenAPI documents
 portal/                  # Vite + React publisher portal and developer console
@@ -135,6 +136,19 @@ Interactive access:
 ```
 
 `make kind-status` shows the CRs and pods; `make kind-down` deletes the cluster.
+
+Helm charts are available under [`deploy/helm`](./deploy/helm/README.md) for the
+control plane, data plane, Keycloak, ingress, and the single-cluster stack. The
+umbrella chart accepts a custom domain:
+
+```bash
+make helm-deps
+helm upgrade --install pingoway deploy/helm/pingoway-stack \
+  -n pingoway --create-namespace \
+  -f deploy/helm/pingoway-stack/values-kind.yaml \
+  --set global.domain=example.test
+```
+
 For the bare-process development loop, see
 [Getting started](./docs/getting-started.md).
 

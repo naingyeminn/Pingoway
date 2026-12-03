@@ -99,6 +99,10 @@ kubectl -n pingoway create secret generic keycloak-client-secrets \
 ./scripts/keycloak-config.sh operator-prod
 ```
 
+For a values-driven install, use the Helm charts under
+[`deploy/helm`](../deploy/helm/README.md); set `global.domain` and keep the
+Keycloak chart and ingress chart on the same hostnames.
+
 The realm files are
 [`deploy/keycloak/realms/base/10-pingoway-realm.json`](../deploy/keycloak/realms/base/10-pingoway-realm.json)
 and, for the demo only,

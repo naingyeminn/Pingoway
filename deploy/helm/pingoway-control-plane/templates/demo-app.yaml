@@ -1,0 +1,53 @@
+{{- if .Values.demoApp.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "pingoway-control-plane.demoAppName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingoway-control-plane.demoAppLabels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "pingoway-control-plane.demoAppSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "pingoway-control-plane.demoAppSelectorLabels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: web
+          image: {{ .Values.demoApp.image }}
+          imagePullPolicy: {{ .Values.demoApp.imagePullPolicy }}
+          ports:
+            - name: http
+              containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 1
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pingoway-control-plane.demoAppName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingoway-control-plane.demoAppLabels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "pingoway-control-plane.demoAppSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+{{- end }}

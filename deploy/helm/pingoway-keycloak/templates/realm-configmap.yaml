@@ -1,0 +1,16 @@
+{{- if .Values.configCli.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "pingoway-keycloak.realmConfigMapName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingoway-keycloak.labels" . | nindent 4 }}
+data:
+  10-pingoway-realm.json: |-
+{{ .Files.Get "files/10-pingoway-realm.json" | indent 4 }}
+{{- if .Values.demoUsers.enabled }}
+  20-demo-users.json: |-
+{{ .Files.Get "files/20-demo-users.json" | indent 4 }}
+{{- end }}
+{{- end }}

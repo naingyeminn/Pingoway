@@ -1,0 +1,65 @@
+global:
+  domain: pingoway.test
+  portalHost: ""
+  apiHost: ""
+
+fullnameOverride: keycloak
+serviceName: keycloak-service
+servicePort: 8080
+realm: pingoway
+profile: operator-prod
+instances: 1
+image: quay.io/keycloak/keycloak:26.8.2
+startOptimized: false
+httpRelativePath: /iam
+proxyTrustedAddresses: "10.244.0.0/16"
+
+db:
+  mode: cnpg
+  cnpg:
+    name: keycloak-db
+    instances: 1
+    storage: 1Gi
+  external:
+    host: keycloak-db.example.internal
+    port: 5432
+    database: keycloak
+    schema: public
+    usernameSecret:
+      name: keycloak-db-app
+      key: username
+    passwordSecret:
+      name: keycloak-db-app
+      key: password
+
+admin:
+  create: false
+  existingSecret: keycloak-admin
+  username: admin
+  password: ""
+
+clientSecrets:
+  create: false
+  existingSecret: keycloak-client-secrets
+  bff: ""
+  controlPlane: ""
+  userAdmin: ""
+  consumerBff: ""
+  bffSessionKey: ""
+  consumerBffSessionKey: ""
+
+demoUsers:
+  enabled: false
+
+configCli:
+  enabled: true
+  image: adorsys/keycloak-config-cli:6.6.0-26.8.1
+  imagePullPolicy: IfNotPresent
+  registrationAllowed: false
+  availabilityTimeout: 300s
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 512Mi

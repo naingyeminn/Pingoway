@@ -1,0 +1,31 @@
+global:
+  domain: pingoway.test
+  portalHost: ""
+  apiHost: ""
+
+gatewayClassName: eg
+
+gateway:
+  name: pingoway
+  create: true
+  httpPort: 80
+  httpsPort: 443
+  tls:
+    secretName: pingoway-tls
+
+routes:
+  portal:
+    enabled: true
+    serviceName: pingoway-portal
+    servicePort: 80
+  api:
+    enabled: true
+    serviceName: pingoway-data-plane
+    servicePort: 80
+  keycloak:
+    enabled: true
+    serviceName: keycloak-service
+    servicePort: 8080
+  apiToken:
+    enabled: true
+    realm: pingoway

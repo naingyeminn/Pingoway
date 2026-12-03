@@ -1,0 +1,107 @@
+global:
+  domain: pingoway.test
+  portalHost: ""
+  apiHost: ""
+
+fullnameOverride: ""
+image: pingoway/control-plane:0.1.0
+imagePullPolicy: IfNotPresent
+imagePullSecrets: []
+replicas: 2
+resources: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+tokens:
+  create: false
+  existingSecret: control-plane
+  key: tokens.json
+  json: ""
+
+tls:
+  enabled: false
+  existingSecret: control-plane-grpc-tls
+  certKey: tls.crt
+  keyKey: tls.key
+  clientCaKey: ca.crt
+
+leaseName: pingoway-control-plane
+
+service:
+  type: ClusterIP
+
+pdb:
+  enabled: true
+  minAvailable: 1
+
+keycloak:
+  enabled: true
+  realm: pingoway
+  serviceName: keycloak-service
+  servicePort: 8080
+  publicBasePath: /iam
+
+  oidcAudience: pingoway-portal
+  oauthAudience: pingoway-api
+  oauthClientScope: pingoway-api
+  oauthTokenEndpoint: ""
+  allowedOrigins: ""
+
+  bff:
+    clientId: pingoway-publishers
+    existingSecret: keycloak-client-secrets
+    secretKey: BFF_CLIENT_SECRET
+    sessionKeySecret: keycloak-client-secrets
+    sessionKey: BFF_SESSION_KEY
+    cookieName: pingoway_session
+    ttlSeconds: 28800
+    secure: true
+    postLogin: /
+    endSession: true
+
+  consumerBff:
+    clientId: pingoway-consumers
+    existingSecret: keycloak-client-secrets
+    secretKey: CONSUMER_BFF_CLIENT_SECRET
+    sessionKeySecret: keycloak-client-secrets
+    sessionKey: CONSUMER_BFF_SESSION_KEY
+    cookieName: pingoway_consumer_session
+    ttlSeconds: 28800
+    secure: true
+    postLogin: /developer
+    endSession: true
+
+  controlPlaneClient:
+    clientId: pingoway-control-plane
+    existingSecret: keycloak-client-secrets
+    secretKey: CONTROL_PLANE_CLIENT_SECRET
+
+  userAdmin:
+    clientId: pingoway-user-admin
+    existingSecret: keycloak-client-secrets
+    secretKey: USER_ADMIN_CLIENT_SECRET
+
+extraEnv: []
+
+portal:
+  enabled: true
+  fullnameOverride: ""
+  image: pingoway/portal:0.1.0
+  imagePullPolicy: IfNotPresent
+  replicas: 1
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+demoApp:
+  enabled: false
+  fullnameOverride: demo-app
+  image: nginx:1.27-alpine
+  imagePullPolicy: IfNotPresent

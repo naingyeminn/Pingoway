@@ -1,0 +1,17 @@
+{{- if eq .Values.db.mode "cnpg" }}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ .Values.db.cnpg.name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingoway-keycloak.labels" . | nindent 4 }}
+spec:
+  instances: {{ .Values.db.cnpg.instances }}
+  storage:
+    size: {{ .Values.db.cnpg.storage }}
+  bootstrap:
+    initdb:
+      database: keycloak
+      owner: keycloak
+{{- end }}

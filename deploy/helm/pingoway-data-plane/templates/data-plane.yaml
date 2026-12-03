@@ -1,0 +1,145 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "pingoway-data-plane.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingoway-data-plane.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels:
+      {{- include "pingoway-data-plane.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "pingoway-data-plane.labels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: data-plane
+          image: {{ .Values.image }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          ports:
+            - name: proxy
+              containerPort: 8000
+            - name: metrics
+              containerPort: 9090
+          env:
+            - name: PINGOWAY_PROXY_ADDR
+              value: 0.0.0.0:8000
+            - name: PINGOWAY_METRICS_ADDR
+              value: 0.0.0.0:9090
+            - name: PINGOWAY_CONTROL_PLANE
+              value: {{ .Values.controlPlane.address | quote }}
+            - name: PINGOWAY_GATEWAY
+              value: {{ .Values.gateway | quote }}
+            - name: PINGOWAY_STATE_DIR
+              value: /var/lib/pingoway
+            - name: PINGOWAY_NODE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: RUST_LOG
+              value: info
+            {{- if .Values.tls.enabled }}
+            - name: PINGOWAY_CONTROL_PLANE_CA
+              value: /etc/pingoway-tls/{{ .Values.tls.caKey }}
+            - name: PINGOWAY_CONTROL_PLANE_CERT
+              value: /etc/pingoway-tls/{{ .Values.tls.certKey }}
+            - name: PINGOWAY_CONTROL_PLANE_KEY
+              value: /etc/pingoway-tls/{{ .Values.tls.keyKey }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/pingoway
+            {{- if .Values.tls.enabled }}
+            - name: data-plane-tls
+              mountPath: /etc/pingoway-tls
+              readOnly: true
+            {{- end }}
+          readinessProbe:
+            tcpSocket:
+              port: proxy
+            initialDelaySeconds: 2
+          livenessProbe:
+            tcpSocket:
+              port: proxy
+            initialDelaySeconds: 5
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: state
+          emptyDir: {}
+        {{- if .Values.tls.enabled }}
+        - name: data-plane-tls
+          secret:
+            secretName: {{ .Values.tls.existingSecret }}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pingoway-data-plane.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingoway-data-plane.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    {{- include "pingoway-data-plane.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: proxy
+{{- if .Values.metrics.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pingoway-data-plane.name" . }}-metrics
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingoway-data-plane.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "pingoway-data-plane.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: metrics
+      port: 9090
+      targetPort: metrics
+{{- end }}
+{{- if .Values.pdb.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "pingoway-data-plane.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingoway-data-plane.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "pingoway-data-plane.selectorLabels" . | nindent 6 }}
+{{- end }}

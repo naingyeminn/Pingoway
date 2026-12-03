@@ -1,0 +1,6 @@
+apiVersion: v2
+name: pingoway-keycloak
+description: Keycloak and declarative realm configuration for Pingoway
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

@@ -1,0 +1,103 @@
+# Helm charts
+
+| Chart | Contents |
+| --- | --- |
+| `pingoway-control-plane` | Pingoway CRDs, control plane, portal |
+| `pingoway-data-plane` | One data plane for one gateway |
+| `pingoway-keycloak` | Keycloak CR, optional CNPG, realm ConfigMap, keycloak-config-cli Job |
+| `pingoway-ingress` | Gateway API Gateway, HTTPRoutes, TLS entry point |
+| `pingoway-stack` | Single-cluster umbrella chart |
+
+## Prerequisites
+
+- Kubernetes 1.25+
+- Helm 3
+- Pingoway CRDs are included in `pingoway-control-plane/crds/` and in the
+  umbrella chart's `crds/`
+- CloudNativePG and the Keycloak Operator if `keycloak.enabled=true`
+- Envoy Gateway and its `GatewayClass` if `ingress.enabled=true`
+- A TLS Secret for the ingress chart
+- Existing `keycloak-admin` and `keycloak-client-secrets` Secrets for production
+
+Install operators separately; application charts do not own cluster-scoped
+operators.
+
+## Single-cluster stack
+
+Build the local chart dependencies once:
+
+```bash
+make helm-deps
+```
+
+Kind/demo values create demo users, demo admin, demo client secrets, and a
+development token Secret:
+
+```bash
+helm upgrade --install pingoway deploy/helm/pingoway-stack \
+  -n pingoway --create-namespace \
+  -f deploy/helm/pingoway-stack/values-kind.yaml
+```
+
+Production values require pre-created Secrets. The `keycloak-client-secrets`
+Secret must contain both client secrets and BFF session keys:
+
+```bash
+kubectl -n pingoway create secret generic keycloak-admin \
+  --from-literal=username=admin \
+  --from-literal=password='REPLACE_ME'
+
+kubectl -n pingoway create secret generic keycloak-client-secrets \
+  --from-literal=BFF_CLIENT_SECRET='REPLACE_ME' \
+  --from-literal=CONTROL_PLANE_CLIENT_SECRET='REPLACE_ME' \
+  --from-literal=USER_ADMIN_CLIENT_SECRET='REPLACE_ME' \
+  --from-literal=CONSUMER_BFF_CLIENT_SECRET='REPLACE_ME' \
+  --from-literal=BFF_SESSION_KEY='REPLACE_ME' \
+  --from-literal=CONSUMER_BFF_SESSION_KEY='REPLACE_ME'
+
+helm upgrade --install pingoway deploy/helm/pingoway-stack \
+  -n pingoway --create-namespace \
+  -f deploy/helm/pingoway-stack/values-operator-prod.yaml \
+  --set global.domain=example.com
+```
+
+The `global.domain` value drives portal/API hostnames, Keycloak issuer and
+redirect URLs. Override `global.portalHost` / `global.apiHost` for arbitrary
+hostnames.
+
+## Separate data planes
+
+The data-plane chart has no dependency on the control-plane chart. Install one
+release per gateway and use `fullnameOverride` when multiple releases share a
+namespace:
+
+```bash
+helm install edge pingoway-data-plane \
+  -n pingoway \
+  --set fullnameOverride=edge-data-plane \
+  --set gateway=edge \
+  --set controlPlane.address=pingoway-control-plane.pingoway.svc.cluster.local:50051
+```
+
+Remote data planes can use an external control-plane address and mTLS Secret.
+
+## CRD upgrades
+
+Helm does not upgrade `crds/` on `helm upgrade`. Before upgrading Pingoway:
+
+```bash
+make helm-crds
+kubectl apply -f deploy/crds/
+```
+
+or apply the CRDs as a separate release-management step.
+
+## Validation
+
+```bash
+make helm-lint
+make helm-template
+```
+
+The current charts are first-pass templates. Existing Kustomize overlays remain
+available while the Helm path is validated.

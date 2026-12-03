@@ -48,6 +48,8 @@ spec:
               value: "true"
             - name: KEYCLOAK_AVAILABILITYCHECK_TIMEOUT
               value: 300s
+            - name: PORTAL_URL
+              value: https://portal.pingoway.test
             - name: IMPORT_FILES_LOCATIONS
               value: /config/*.json
             - name: IMPORT_VALIDATE

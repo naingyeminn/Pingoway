@@ -1,0 +1,317 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "pingoway-control-plane.controlPlaneName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingoway-control-plane.controlPlaneLabels" . | nindent 4 }}
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "pingoway-control-plane.controlPlaneName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingoway-control-plane.controlPlaneLabels" . | nindent 4 }}
+rules:
+  - apiGroups: ["gateway.pingoway.dev"]
+    resources: ["gateways"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["gateway.pingoway.dev"]
+    resources: ["gateways/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["gateway.pingoway.dev"]
+    resources: ["configrevisions"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: ["gateway.pingoway.dev"]
+    resources: ["consumers"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["gateway.pingoway.dev"]
+    resources: ["apiproducts"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["gateway.pingoway.dev"]
+    resources: ["subscriptions"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["gateway.pingoway.dev"]
+    resources: ["subscriptions/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "pingoway-control-plane.controlPlaneName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingoway-control-plane.controlPlaneLabels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "pingoway-control-plane.controlPlaneName" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "pingoway-control-plane.controlPlaneName" . }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "pingoway-control-plane.controlPlaneName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingoway-control-plane.controlPlaneLabels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "pingoway-control-plane.controlPlaneSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "pingoway-control-plane.controlPlaneSelectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "pingoway-control-plane.controlPlaneName" . }}
+      terminationGracePeriodSeconds: 5
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "pingoway-control-plane.controlPlaneSelectorLabels" . | nindent 14 }}
+      containers:
+        - name: control-plane
+          image: {{ .Values.image }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: grpc
+              containerPort: 50051
+          env:
+            - name: PINGOWAY_NAMESPACE
+              value: {{ .Release.Namespace }}
+            - name: PINGOWAY_HTTP_ADDR
+              value: 0.0.0.0:8080
+            - name: PINGOWAY_GRPC_ADDR
+              value: 0.0.0.0:50051
+            - name: PINGOWAY_TOKENS_FILE
+              value: /etc/pingoway/tokens.json
+            - name: PINGOWAY_NODE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: PINGOWAY_LEASE_NAME
+              value: {{ .Values.leaseName }}
+            - name: RUST_LOG
+              value: info
+            {{- if .Values.tls.enabled }}
+            - name: PINGOWAY_GRPC_TLS_CERT
+              value: /etc/pingoway-tls/{{ .Values.tls.certKey }}
+            - name: PINGOWAY_GRPC_TLS_KEY
+              value: /etc/pingoway-tls/{{ .Values.tls.keyKey }}
+            - name: PINGOWAY_GRPC_TLS_CLIENT_CA
+              value: /etc/pingoway-tls/{{ .Values.tls.clientCaKey }}
+            {{- end }}
+            {{- if .Values.keycloak.enabled }}
+            - name: PINGOWAY_OIDC_ISSUER
+              value: {{ include "pingoway-control-plane.keycloakPublicUrl" . }}/realms/{{ .Values.keycloak.realm }}
+            - name: PINGOWAY_OIDC_AUDIENCE
+              value: {{ .Values.keycloak.oidcAudience }}
+            - name: PINGOWAY_OIDC_JWKS
+              value: {{ include "pingoway-control-plane.keycloakInternalUrl" . }}/realms/{{ .Values.keycloak.realm }}/protocol/openid-connect/certs
+            - name: PINGOWAY_OIDC_ROLES_CLAIM
+              value: realm_access.roles
+            - name: PINGOWAY_OIDC_NAME_CLAIM
+              value: preferred_username
+            - name: PINGOWAY_OIDC_ROLE_PREFIX
+              value: pingoway-
+            - name: PINGOWAY_BFF_ISSUER
+              value: {{ include "pingoway-control-plane.keycloakPublicUrl" . }}/realms/{{ .Values.keycloak.realm }}
+            - name: PINGOWAY_BFF_CLIENT_ID
+              value: {{ .Values.keycloak.bff.clientId }}
+            - name: PINGOWAY_BFF_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.keycloak.bff.existingSecret }}
+                  key: {{ .Values.keycloak.bff.secretKey }}
+            - name: PINGOWAY_BFF_JWKS
+              value: {{ include "pingoway-control-plane.keycloakInternalUrl" . }}/realms/{{ .Values.keycloak.realm }}/protocol/openid-connect/certs
+            - name: PINGOWAY_BFF_TOKEN_ENDPOINT
+              value: {{ include "pingoway-control-plane.keycloakInternalUrl" . }}/realms/{{ .Values.keycloak.realm }}/protocol/openid-connect/token
+            {{- if .Values.keycloak.bff.endSession }}
+            - name: PINGOWAY_BFF_END_SESSION_ENDPOINT
+              value: {{ include "pingoway-control-plane.keycloakPublicUrl" . }}/realms/{{ .Values.keycloak.realm }}/protocol/openid-connect/logout
+            {{- end }}
+            - name: PINGOWAY_BFF_REDIRECT_URL
+              value: {{ include "pingoway-control-plane.portalUrl" . }}/auth/callback
+            - name: PINGOWAY_BFF_ALLOWED_ORIGINS
+              value: {{ .Values.keycloak.allowedOrigins | default (include "pingoway-control-plane.portalUrl" .) | quote }}
+            - name: PINGOWAY_BFF_POST_LOGIN
+              value: {{ .Values.keycloak.bff.postLogin | quote }}
+            - name: PINGOWAY_BFF_SESSION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.keycloak.bff.sessionKeySecret | default .Values.keycloak.bff.existingSecret }}
+                  key: {{ .Values.keycloak.bff.sessionKey }}
+            - name: PINGOWAY_BFF_COOKIE_NAME
+              value: {{ .Values.keycloak.bff.cookieName }}
+            - name: PINGOWAY_BFF_TTL_SECS
+              value: {{ .Values.keycloak.bff.ttlSeconds | quote }}
+            - name: PINGOWAY_BFF_SECURE
+              value: {{ .Values.keycloak.bff.secure | quote }}
+            - name: PINGOWAY_KEYCLOAK_URL
+              value: {{ include "pingoway-control-plane.keycloakInternalUrl" . }}
+            - name: PINGOWAY_KEYCLOAK_REALM
+              value: {{ .Values.keycloak.realm }}
+            - name: PINGOWAY_KEYCLOAK_CLIENT_ID
+              value: {{ .Values.keycloak.controlPlaneClient.clientId }}
+            - name: PINGOWAY_KEYCLOAK_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.keycloak.controlPlaneClient.existingSecret }}
+                  key: {{ .Values.keycloak.controlPlaneClient.secretKey }}
+            - name: PINGOWAY_KEYCLOAK_USER_ADMIN_URL
+              value: {{ include "pingoway-control-plane.keycloakInternalUrl" . }}
+            - name: PINGOWAY_KEYCLOAK_USER_ADMIN_REALM
+              value: {{ .Values.keycloak.realm }}
+            - name: PINGOWAY_KEYCLOAK_USER_ADMIN_CLIENT_ID
+              value: {{ .Values.keycloak.userAdmin.clientId }}
+            - name: PINGOWAY_KEYCLOAK_USER_ADMIN_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.keycloak.userAdmin.existingSecret }}
+                  key: {{ .Values.keycloak.userAdmin.secretKey }}
+            - name: PINGOWAY_OAUTH_ISSUER
+              value: {{ include "pingoway-control-plane.keycloakPublicUrl" . }}/realms/{{ .Values.keycloak.realm }}
+            - name: PINGOWAY_OAUTH_JWKS
+              value: {{ include "pingoway-control-plane.keycloakInternalUrl" . }}/realms/{{ .Values.keycloak.realm }}/protocol/openid-connect/certs
+            - name: PINGOWAY_OAUTH_AUDIENCE
+              value: {{ .Values.keycloak.oauthAudience }}
+            - name: PINGOWAY_OAUTH_CLIENT_SCOPE
+              value: {{ .Values.keycloak.oauthClientScope }}
+            - name: PINGOWAY_OAUTH_TOKEN_ENDPOINT
+              value: {{ .Values.keycloak.oauthTokenEndpoint | default (printf "%s/token" (include "pingoway-control-plane.apiUrl" .)) | quote }}
+            - name: PINGOWAY_CONSUMER_BFF_ISSUER
+              value: {{ include "pingoway-control-plane.keycloakPublicUrl" . }}/realms/{{ .Values.keycloak.realm }}
+            - name: PINGOWAY_CONSUMER_BFF_CLIENT_ID
+              value: {{ .Values.keycloak.consumerBff.clientId }}
+            - name: PINGOWAY_CONSUMER_BFF_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.keycloak.consumerBff.existingSecret }}
+                  key: {{ .Values.keycloak.consumerBff.secretKey }}
+            - name: PINGOWAY_CONSUMER_BFF_JWKS
+              value: {{ include "pingoway-control-plane.keycloakInternalUrl" . }}/realms/{{ .Values.keycloak.realm }}/protocol/openid-connect/certs
+            - name: PINGOWAY_CONSUMER_BFF_TOKEN_ENDPOINT
+              value: {{ include "pingoway-control-plane.keycloakInternalUrl" . }}/realms/{{ .Values.keycloak.realm }}/protocol/openid-connect/token
+            {{- if .Values.keycloak.consumerBff.endSession }}
+            - name: PINGOWAY_CONSUMER_BFF_END_SESSION_ENDPOINT
+              value: {{ include "pingoway-control-plane.keycloakPublicUrl" . }}/realms/{{ .Values.keycloak.realm }}/protocol/openid-connect/logout
+            {{- end }}
+            - name: PINGOWAY_CONSUMER_BFF_REDIRECT_URL
+              value: {{ include "pingoway-control-plane.portalUrl" . }}/auth/consumer/callback
+            - name: PINGOWAY_CONSUMER_BFF_ALLOWED_ORIGINS
+              value: {{ .Values.keycloak.allowedOrigins | default (include "pingoway-control-plane.portalUrl" .) | quote }}
+            - name: PINGOWAY_CONSUMER_BFF_POST_LOGIN
+              value: {{ .Values.keycloak.consumerBff.postLogin | quote }}
+            - name: PINGOWAY_CONSUMER_BFF_SESSION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.keycloak.consumerBff.sessionKeySecret | default .Values.keycloak.consumerBff.existingSecret }}
+                  key: {{ .Values.keycloak.consumerBff.sessionKey }}
+            - name: PINGOWAY_CONSUMER_BFF_COOKIE_NAME
+              value: {{ .Values.keycloak.consumerBff.cookieName }}
+            - name: PINGOWAY_CONSUMER_BFF_TTL_SECS
+              value: {{ .Values.keycloak.consumerBff.ttlSeconds | quote }}
+            - name: PINGOWAY_CONSUMER_BFF_SECURE
+              value: {{ .Values.keycloak.consumerBff.secure | quote }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            - name: tokens
+              mountPath: /etc/pingoway
+              readOnly: true
+            {{- if .Values.tls.enabled }}
+            - name: control-plane-tls
+              mountPath: /etc/pingoway-tls
+              readOnly: true
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: tokens
+          secret:
+            secretName: {{ .Values.tokens.existingSecret }}
+            items:
+              - key: {{ .Values.tokens.key }}
+                path: tokens.json
+        {{- if .Values.tls.enabled }}
+        - name: control-plane-tls
+          secret:
+            secretName: {{ .Values.tls.existingSecret }}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pingoway-control-plane.controlPlaneName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingoway-control-plane.controlPlaneLabels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type | default "ClusterIP" }}
+  selector:
+    {{- include "pingoway-control-plane.controlPlaneSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+    - name: grpc
+      port: 50051
+      targetPort: grpc
+---
+{{- if .Values.pdb.enabled | default true }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "pingoway-control-plane.controlPlaneName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingoway-control-plane.controlPlaneLabels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.pdb.minAvailable | default 1 }}
+  selector:
+    matchLabels:
+      {{- include "pingoway-control-plane.controlPlaneSelectorLabels" . | nindent 6 }}
+{{- end }}

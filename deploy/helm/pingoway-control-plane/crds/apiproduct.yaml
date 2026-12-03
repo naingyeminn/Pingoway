@@ -1,0 +1,134 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: apiproducts.gateway.pingoway.dev
+spec:
+  group: gateway.pingoway.dev
+  scope: Namespaced
+  names:
+    kind: ApiProduct
+    listKind: ApiProductList
+    plural: apiproducts
+    singular: apiproduct
+    shortNames: ["product"]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+        - name: Title
+          type: string
+          jsonPath: .spec.title
+        - name: Gateway
+          type: string
+          jsonPath: .spec.gateway
+        - name: State
+          type: string
+          jsonPath: .spec.state
+        - name: Listed
+          type: boolean
+          jsonPath: .spec.listed
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: ["spec"]
+          properties:
+            spec:
+              type: object
+              required: ["title", "gateway"]
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                description:
+                  type: string
+                  maxLength: 4096
+                version:
+                  type: string
+                  maxLength: 32
+                  default: v1
+                family:
+                  type: string
+                  maxLength: 63
+                gateway:
+                  type: string
+                  minLength: 1
+                  maxLength: 63
+                routes:
+                  type: array
+                  maxItems: 64
+                  items:
+                    type: string
+                    maxLength: 128
+                docsUrl:
+                  type: string
+                  maxLength: 1024
+                state:
+                  type: string
+                  enum: ["draft", "published"]
+                  default: draft
+                listed:
+                  type: boolean
+                  default: false
+                operations:
+                  type: array
+                  maxItems: 1000
+                  items:
+                    type: object
+                    required: ["method", "path"]
+                    properties:
+                      method:
+                        type: string
+                        maxLength: 16
+                      path:
+                        type: string
+                        maxLength: 1024
+                      operationId:
+                        type: string
+                        maxLength: 256
+                      summary:
+                        type: string
+                        maxLength: 1024
+                      tags:
+                        type: array
+                        maxItems: 32
+                        items:
+                          type: string
+                          maxLength: 128
+                openapiConfigMap:
+                  type: string
+                  maxLength: 253
+                openapiHash:
+                  type: string
+                  maxLength: 64
+                openapiRoutes:
+                  type: array
+                  maxItems: 128
+                  items:
+                    type: string
+                    maxLength: 128
+                openapiHost:
+                  type: string
+                  maxLength: 253
+                openapiUpstream:
+                  type: string
+                  maxLength: 128
+                openapiPolicies:
+                  type: array
+                  maxItems: 64
+                  items:
+                    type: string
+                    maxLength: 128
+                deprecated:
+                  type: boolean
+                  default: false
+                sunsetAt:
+                  type: string
+                  maxLength: 64
+                replacement:
+                  type: string
+                  maxLength: 63

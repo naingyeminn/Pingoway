@@ -1,0 +1,54 @@
+apiVersion: k8s.keycloak.org/v2beta1
+kind: Keycloak
+metadata:
+  name: {{ include "pingoway-keycloak.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingoway-keycloak.labels" . | nindent 4 }}
+spec:
+  instances: {{ .Values.instances }}
+  image: {{ .Values.image }}
+  startOptimized: {{ .Values.startOptimized }}
+  hostname:
+    hostname: {{ include "pingoway-keycloak.hostname" . }}
+    strict: true
+  http:
+    httpEnabled: true
+  proxy:
+    headers: xforwarded
+  additionalOptions:
+    - name: http-relative-path
+      value: {{ .Values.httpRelativePath }}
+    {{- if .Values.proxyTrustedAddresses }}
+    - name: proxy-trusted-addresses
+      value: {{ .Values.proxyTrustedAddresses | quote }}
+    {{- end }}
+  ingress:
+    enabled: false
+  db:
+    vendor: postgres
+    {{- if eq .Values.db.mode "cnpg" }}
+    host: {{ .Values.db.cnpg.name }}-rw
+    port: 5432
+    database: keycloak
+    usernameSecret:
+      name: {{ .Values.db.cnpg.name }}-app
+      key: username
+    passwordSecret:
+      name: {{ .Values.db.cnpg.name }}-app
+      key: password
+    {{- else }}
+    host: {{ .Values.db.external.host }}
+    port: {{ .Values.db.external.port }}
+    database: {{ .Values.db.external.database }}
+    schema: {{ .Values.db.external.schema }}
+    usernameSecret:
+      name: {{ .Values.db.external.usernameSecret.name }}
+      key: {{ .Values.db.external.usernameSecret.key }}
+    passwordSecret:
+      name: {{ .Values.db.external.passwordSecret.name }}
+      key: {{ .Values.db.external.passwordSecret.key }}
+    {{- end }}
+  bootstrapAdmin:
+    user:
+      secret: {{ .Values.admin.existingSecret }}
