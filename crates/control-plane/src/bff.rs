@@ -504,19 +504,27 @@ pub async fn consumer_logout(
 }
 
 async fn logout_with(bff: &Bff, headers: HeaderMap) -> Result<Response, ApiError> {
+    // POST-only plus CSRF: a cross-site form must not be able to clear the
+    // session cookie or terminate the Keycloak SSO session.
     let session = bff
         .session_from_headers(&headers)
-        .filter(|session| !session.expired());
+        .filter(|session| !session.expired())
+        .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "no_session", "not signed in"))?;
+    if !bff.csrf_valid(&headers, &session) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "csrf",
+            "missing or invalid X-CSRF-Token",
+        ));
+    }
 
     let mut url = url::Url::parse(&bff.opts.end_session_endpoint)
         .map_err(|err| login_error(format!("invalid logout endpoint: {err}")))?;
     {
         let mut query = url.query_pairs_mut();
         query.append_pair("client_id", &bff.opts.client_id);
-        if let Some(session) = session.as_ref() {
-            if !session.id_token.is_empty() {
-                query.append_pair("id_token_hint", &session.id_token);
-            }
+        if !session.id_token.is_empty() {
+            query.append_pair("id_token_hint", &session.id_token);
         }
         query.append_pair("post_logout_redirect_uri", &bff.opts.logout_redirect_url);
     }
@@ -684,5 +692,43 @@ mod tests {
         assert!(safe_return_to(Some("/\\evil".into())).is_none());
         assert!(safe_return_to(Some("relative".into())).is_none());
         assert!(safe_return_to(None).is_none());
+    }
+
+    fn session_cookie(bff: &Bff, csrf: &str) -> String {
+        let session = Session {
+            sub: "s".into(),
+            name: "alice".into(),
+            roles: vec![Role::Publisher],
+            csrf: csrf.into(),
+            exp: Utc::now().timestamp() + 60,
+            id_token: "id-token".into(),
+        };
+        let value = serde_json::to_string(&session).unwrap();
+        bff.encrypted(bff.cookie(&bff.opts.cookie_name, value, 60))
+    }
+
+    #[tokio::test]
+    async fn logout_requires_a_session_and_csrf() {
+        let bff = bff();
+
+        let err = match logout_with(&bff, HeaderMap::new()).await {
+            Ok(_) => panic!("logout without a session should fail"),
+            Err(err) => err,
+        };
+        assert_eq!(err.status, StatusCode::UNAUTHORIZED);
+
+        let cookie = session_cookie(&bff, "expected");
+        let pair = cookie.split(';').next().unwrap().to_string();
+        let mut headers = HeaderMap::new();
+        headers.insert(COOKIE, HeaderValue::from_str(&pair).unwrap());
+
+        let err = match logout_with(&bff, headers.clone()).await {
+            Ok(_) => panic!("logout without a CSRF token should fail"),
+            Err(err) => err,
+        };
+        assert_eq!(err.status, StatusCode::FORBIDDEN);
+
+        headers.insert("x-csrf-token", HeaderValue::from_static("expected"));
+        assert!(logout_with(&bff, headers).await.is_ok());
     }
 }

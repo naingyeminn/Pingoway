@@ -186,26 +186,17 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
     let public = Router::new()
         .route("/auth/publisher/login", get(crate::bff::login))
         .route("/auth/publisher/callback", get(crate::bff::callback))
-        .route(
-            "/auth/publisher/logout",
-            get(crate::bff::logout).post(crate::bff::logout),
-        )
+        .route("/auth/publisher/logout", post(crate::bff::logout))
         .route("/auth/publisher/session", get(crate::bff::session))
         .route("/auth/consumer/login", get(crate::bff::consumer_login))
         .route(
             "/auth/consumer/callback",
             get(crate::bff::consumer_callback),
         )
-        .route(
-            "/auth/consumer/logout",
-            get(crate::bff::consumer_logout).post(crate::bff::consumer_logout),
-        )
+        .route("/auth/consumer/logout", post(crate::bff::consumer_logout))
         .route("/auth/consumer/session", get(crate::bff::consumer_session))
         .route("/auth/callback", get(crate::bff::callback))
-        .route(
-            "/auth/logout",
-            get(crate::bff::logout).post(crate::bff::logout),
-        )
+        .route("/auth/logout", post(crate::bff::logout))
         .route("/auth/session", get(crate::bff::session));
 
     // Empty means the permissive development default (the Vite server runs on
@@ -3410,6 +3401,8 @@ async fn create_product(
         .title
         .filter(|title| !title.trim().is_empty())
         .unwrap_or_else(|| name.clone());
+    let docs_url = body.docs_url.unwrap_or_default().trim().to_string();
+    validate_docs_url(&docs_url)?;
 
     let product = ApiProduct {
         metadata: ObjectMeta {
@@ -3423,7 +3416,7 @@ async fn create_product(
             family,
             gateway: body.gateway.trim().to_string(),
             routes,
-            docs_url: body.docs_url.unwrap_or_default(),
+            docs_url,
             state: product_state,
             listed: body.listed.unwrap_or(false),
             operations: Vec::new(),
@@ -3509,6 +3502,8 @@ async fn update_product(
         spec.insert("replacement".into(), json!(replacement.trim()));
     }
     if let Some(docs_url) = body.docs_url {
+        let docs_url = docs_url.trim().to_string();
+        validate_docs_url(&docs_url)?;
         spec.insert("docsUrl".into(), json!(docs_url));
     }
 
@@ -4956,6 +4951,23 @@ fn is_dns_label(value: &str) -> bool {
             .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
 }
 
+/// Docs links are rendered as `href`s in the portal. Accept only absolute
+/// http(s) URLs so stored data cannot introduce another scheme.
+fn validate_docs_url(value: &str) -> Result<(), ApiError> {
+    if value.is_empty() {
+        return Ok(());
+    }
+    let ok = url::Url::parse(value)
+        .map(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
+        .unwrap_or(false);
+    if !ok {
+        return Err(ApiError::bad_request(
+            "docsUrl must be an absolute http(s) URL",
+        ));
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -5100,6 +5112,17 @@ mod tests {
         assert_eq!(redacted.policies[1].config["methods"], json!(["api_key"]));
         // Redaction must not mutate the caller's bundle.
         assert!(bundle.policies[0].config.get("keys").is_some());
+    }
+
+    #[test]
+    fn only_absolute_http_docs_urls_are_allowed() {
+        assert!(validate_docs_url("").is_ok());
+        assert!(validate_docs_url("https://docs.example.com/guide").is_ok());
+        assert!(validate_docs_url("http://docs.example.com").is_ok());
+        assert!(validate_docs_url("javascript:alert(1)").is_err());
+        assert!(validate_docs_url("data:text/html,<script>alert(1)</script>").is_err());
+        assert!(validate_docs_url("//evil.test/docs").is_err());
+        assert!(validate_docs_url("relative/path").is_err());
     }
 
     #[test]

@@ -14,10 +14,11 @@ ENV VITE_API_BASE=$VITE_API_BASE
 ENV VITE_NAMESPACE=$VITE_NAMESPACE
 RUN npm run build
 
-FROM nginx:1.27-alpine
-# The official nginx entrypoint expands this template into
+# Unprivileged nginx runs as uid 101 and listens on 8080.
+FROM nginxinc/nginx-unprivileged:1.27-alpine
+# The nginx entrypoint expands this template into
 # /etc/nginx/conf.d/default.conf before starting the server.
 ENV CONTROL_PLANE_UPSTREAM=http://control-plane:8080
 COPY default.conf.template /etc/nginx/templates/default.conf.template
 COPY --from=build /app/dist /usr/share/nginx/html
-EXPOSE 80
+EXPOSE 8080

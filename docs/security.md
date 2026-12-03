@@ -19,6 +19,16 @@ This is a working vertical slice, not a hardened deployment.
   every real deployment.
 - JWKS fetches do not follow redirects and are capped at 1 MiB. Configure the
   final JWKS URL instead of relying on a redirect.
+- The portal serves a strict CSP plus `nosniff`, `frame-ancestors 'none'` and a
+  restrictive `Permissions-Policy`. Its container runs as uid 101 with a
+  read-only root filesystem in Kubernetes.
+- Developer bearer tokens are kept in `sessionStorage`, not persistent
+  `localStorage`, and are cleared on sign-out.
+- Logout is `POST`-only and requires the session CSRF token.
+- Unlisted published products stay reachable by direct link by design; access
+  still requires an approved subscription and a credential.
+- Demo users and trivial demo passwords are only created when
+  `demoUsers.enabled=true`; never enable that profile on a reachable cluster.
 - Certs and secrets never enter the bundle; they belong in `Secret`s.
 - The data plane runs with `automountServiceAccountToken: false`.
 - Read-only `viewer` requests redact legacy `api_key` values; the compiled

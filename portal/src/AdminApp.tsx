@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ApiError, api, getSession, loginUrl, logout } from "./api";
+import { ApiError, api, getSession, loginUrl, logout, setToken } from "./api";
 import type { AdminGroup, AdminUser, SessionInfo } from "./types";
 
 type Notice = { kind: "idle" | "ok" | "error"; text: string };
@@ -153,6 +153,8 @@ export default function AdminApp() {
   }
 
   async function signOut() {
+    // Token mode has no server session; clear the local token either way.
+    setToken("");
     try {
       const { logoutUrl } = await logout("publisher");
       if (logoutUrl) {

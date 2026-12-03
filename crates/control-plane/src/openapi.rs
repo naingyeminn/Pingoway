@@ -81,7 +81,15 @@ pub fn parse_spec(raw: &str) -> Result<ParsedSpec, String> {
         .and_then(|docs| docs.get("url"))
         .and_then(Value::as_str)
         .unwrap_or_default()
+        .trim()
         .to_string();
+    if !docs_url.is_empty()
+        && !url::Url::parse(&docs_url)
+            .map(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
+            .unwrap_or(false)
+    {
+        return Err("externalDocs.url must be an absolute http(s) URL".to_string());
+    }
 
     let server = object
         .get("servers")
@@ -362,6 +370,15 @@ paths:
     head:
       summary: Health head
 "#;
+
+    #[test]
+    fn rejects_unsafe_external_docs_urls() {
+        let spec = SPEC.replace(
+            "https://docs.example.com/weather",
+            "javascript:alert(document.domain)",
+        );
+        assert!(parse_spec(&spec).is_err());
+    }
 
     #[test]
     fn parses_yaml_and_groups_routes() {

@@ -740,6 +740,9 @@ function PublisherApp() {
   }
 
   async function signOut() {
+    // Token mode has no server session; clear the local token either way.
+    setToken("");
+    setTokenValue("");
     try {
       const { logoutUrl } = await logout();
       if (logoutUrl) {

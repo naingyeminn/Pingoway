@@ -21,7 +21,21 @@ import type {
 
 const BASE = import.meta.env.VITE_API_BASE ?? "";
 
-let token = localStorage.getItem("pingoway.token") ?? "";
+const TOKEN_KEY = "pingoway.token";
+
+function readStoredToken(): string {
+  // Older builds kept the dev token in persistent storage. Move it into
+  // sessionStorage so it disappears when the tab closes.
+  const legacy = localStorage.getItem(TOKEN_KEY);
+  if (legacy) {
+    localStorage.removeItem(TOKEN_KEY);
+    sessionStorage.setItem(TOKEN_KEY, legacy);
+    return legacy;
+  }
+  return sessionStorage.getItem(TOKEN_KEY) ?? "";
+}
+
+let token = readStoredToken();
 let csrfToken = "";
 let bearerMode = token.length > 0;
 
@@ -32,7 +46,11 @@ export function getToken(): string {
 export function setToken(value: string): void {
   token = value;
   bearerMode = value.length > 0;
-  localStorage.setItem("pingoway.token", value);
+  if (value) {
+    sessionStorage.setItem(TOKEN_KEY, value);
+  } else {
+    sessionStorage.removeItem(TOKEN_KEY);
+  }
 }
 
 export type BffFlow = "publisher" | "consumer";

@@ -3,13 +3,31 @@ map $http_x_forwarded_proto $upstream_proto {
   "" $scheme;
 }
 
+# Cache policy varies by path so the security headers can stay at server level.
+# A location-level add_header would suppress inheritance from the server block.
+map $uri $cache_control {
+  default "";
+  ~^/assets/ "public, max-age=31536000, immutable";
+  /index.html "no-store";
+  /config.js "no-store";
+}
+
 server {
-  listen 80;
+  # The unprivileged nginx image runs as uid 101 and cannot bind port 80.
+  listen 8080;
   server_name _;
 
   root /usr/share/nginx/html;
   index index.html;
+
+  # These apply to every response, including errors and proxied API replies.
+  add_header Cache-Control $cache_control always;
   add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+  add_header X-Content-Type-Options "nosniff" always;
+  add_header X-Frame-Options "DENY" always;
+  add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()" always;
+  # Swagger UI needs inline styles; everything else is same-origin.
+  add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; worker-src 'none'" always;
 
   location /v1/ {
     proxy_pass ${CONTROL_PLANE_UPSTREAM};
@@ -44,14 +62,11 @@ server {
   # document must never be cached, otherwise a browser keeps a stale portal
   # pointing at assets from a previous release.
   location /assets/ {
-    add_header Cache-Control "public, max-age=31536000, immutable";
-    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     try_files $uri =404;
   }
 
   location = /index.html {
-    add_header Cache-Control "no-store";
-    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    try_files $uri =404;
   }
 
   location / {
