@@ -39,6 +39,11 @@ spec:
           ports:
             - name: http
               containerPort: 80
+          volumeMounts:
+            - name: portal-config
+              mountPath: /usr/share/nginx/html/config.js
+              subPath: config.js
+              readOnly: true
           readinessProbe:
             httpGet:
               path: /
@@ -46,6 +51,10 @@ spec:
             initialDelaySeconds: 2
           resources:
             {{- toYaml .Values.portal.resources | nindent 12 }}
+      volumes:
+        - name: portal-config
+          configMap:
+            name: {{ include "pingoway-control-plane.portalName" . }}-config
 ---
 apiVersion: v1
 kind: Service

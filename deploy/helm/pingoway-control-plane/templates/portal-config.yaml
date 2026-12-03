@@ -1,0 +1,14 @@
+{{- if .Values.portal.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "pingoway-control-plane.portalName" . }}-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingoway-control-plane.portalLabels" . | nindent 4 }}
+data:
+  config.js: |
+    window.__PINGOWAY_CONFIG__ = {
+      namespace: {{ .Values.portal.namespace | default .Release.Namespace | quote }}
+    };
+{{- end }}

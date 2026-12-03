@@ -46,7 +46,10 @@ import {
   type UpstreamTest,
 } from "./types";
 
-const NAMESPACE = import.meta.env.VITE_NAMESPACE ?? "default";
+const NAMESPACE =
+  window.__PINGOWAY_CONFIG__?.namespace ??
+  import.meta.env.VITE_NAMESPACE ??
+  "default";
 
 const ApiDocs = lazy(() => import("./ApiDocs"));
 

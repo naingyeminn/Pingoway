@@ -74,6 +74,12 @@ controlPlane:
     controlPlaneUpstream: http://control-plane.other-namespace.svc.cluster.local:8080
 ```
 
+The portal also gets its API namespace at runtime from a generated `config.js`.
+It defaults to the Helm release namespace, so an install in `api-gateway` sends
+requests to `/v1/namespaces/api-gateway/...` without rebuilding the image.
+Override `controlPlane.portal.namespace` only when the portal and control plane
+are in different namespaces.
+
 ## Separate data planes
 
 The data-plane chart has no dependency on the control-plane chart. Install one
