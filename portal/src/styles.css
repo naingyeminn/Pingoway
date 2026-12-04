@@ -384,9 +384,10 @@ h3 {
 
 .gateway-list li {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   grid-template-areas: "name phase" "hash hash";
   gap: 2px 8px;
+  min-width: 0;
   padding: 8px 10px;
   border-radius: 8px;
   border: 1px solid transparent;
@@ -404,7 +405,9 @@ h3 {
 
 .gateway-list .name {
   grid-area: name;
+  min-width: 0;
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .gateway-list .phase {
@@ -413,9 +416,15 @@ h3 {
 
 .gateway-list .hash {
   grid-area: hash;
+  min-width: 0;
   font-family: var(--mono);
   font-size: 11px;
   color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.wrap-anywhere {
+  overflow-wrap: anywhere;
 }
 
 .create {

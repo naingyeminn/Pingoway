@@ -335,11 +335,11 @@ export default function AdminApp() {
                     ? `${selected.firstName} ${selected.lastName}`.trim()
                     : selected.username}
                 </h3>
-                <p className="muted small">
+                <p className="muted small wrap-anywhere">
                   {selected.email || "no email"} · <code>{selected.username}</code> · sub{" "}
                   <code>{selected.id}</code>
                 </p>
-                <p className="muted small">
+                <p className="muted small wrap-anywhere">
                   Groups:{" "}
                   {selected.groups.length === 0
                     ? "none"
