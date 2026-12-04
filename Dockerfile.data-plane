@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # Build from the repository root:
-#   docker build -f Dockerfile.data-plane -t pingoway/data-plane:1.0.0 .
+#   docker build -f Dockerfile.data-plane -t pingoway/data-plane:1.0.1 .
 #
 # The runtime uses distroless, which provides glibc, libgcc/libstdc++, OpenSSL,
 # and CA certificates. Switch to boringssl for a fully static build if needed.

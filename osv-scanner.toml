@@ -1,0 +1,16 @@
+# RustSec unmaintained-crate advisories. These are not CVEs and have no fixed
+# release. Replace the crates before the exceptions expire.
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+reason = "chrono is unmaintained; no fixed release. Review a replacement."
+effectiveUntil = 2027-06-30
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0388"
+reason = "derivative is unmaintained; no fixed release. Review a replacement."
+effectiveUntil = 2027-06-30
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0449"
+reason = "unsafe-libyaml is unmaintained; no fixed release. Review a replacement."
+effectiveUntil = 2027-06-30

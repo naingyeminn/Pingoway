@@ -1,0 +1,115 @@
+name: security
+
+on:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+  security-events: write
+  actions: read
+
+jobs:
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: portal/package-lock.json
+      - run: npm ci
+        working-directory: portal
+      - run: npm audit --audit-level=high
+        working-directory: portal
+
+      - name: Compute Trivy cache week
+        id: trivy-week
+        run: echo "week=$(date +%Y-%V)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/trivy
+          key: trivy-db-${{ runner.os }}-${{ steps.trivy-week.outputs.week }}
+
+      - name: Trivy dependency scan
+        run: |
+          mkdir -p "$HOME/.cache/trivy"
+          docker run --rm \
+            -v "$PWD:/src" \
+            -v "$HOME/.cache/trivy:/root/.cache/trivy" \
+            aquasec/trivy:0.77.0 fs \
+            --scanners vuln \
+            --include-dev-deps \
+            --severity CRITICAL,HIGH \
+            --ignore-unfixed \
+            --exit-code 1 \
+            --skip-dirs target \
+            --skip-dirs portal/node_modules \
+            --skip-dirs .git \
+            /src
+
+      - name: OSV-Scanner second opinion
+        continue-on-error: true
+        run: |
+          docker run --rm -v "$PWD:/src" \
+            ghcr.io/google/osv-scanner:latest \
+            scan source \
+            --config=/src/osv-scanner.toml \
+            --lockfile=/src/Cargo.lock \
+            --lockfile=/src/portal/package-lock.json
+
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [control-plane, data-plane, portal]
+    steps:
+      - name: Trivy image scan
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          image-ref: ghcr.io/naingyeminn/pingoway-${{ matrix.component }}:latest
+          format: sarif
+          output: trivy-${{ matrix.component }}.sarif
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '0'
+
+      - name: Upload SARIF
+        if: always()
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-${{ matrix.component }}.sarif
+          category: trivy-${{ matrix.component }}
+
+      - name: Grype image scan
+        continue-on-error: true
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            anchore/grype:0.122.1 -o json \
+            "docker:ghcr.io/naingyeminn/pingoway-${{ matrix.component }}:latest" \
+            > grype-${{ matrix.component }}.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: security-scan-${{ matrix.component }}
+          path: |
+            trivy-${{ matrix.component }}.sarif
+            grype-${{ matrix.component }}.json
