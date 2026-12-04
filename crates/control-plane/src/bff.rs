@@ -18,8 +18,8 @@ use base64::Engine;
 use chrono::Utc;
 use cookie::{Cookie, CookieJar, Key, SameSite};
 use jsonwebtoken::{decode, decode_header, DecodingKey, Validation};
-use rand::distributions::Alphanumeric;
-use rand::Rng;
+use rand::distr::Alphanumeric;
+use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -583,8 +583,8 @@ fn parse_cookies(headers: &HeaderMap) -> CookieJar {
 }
 
 fn random_token(length: usize) -> String {
-    rand::thread_rng()
-        .sample_iter(&Alphanumeric)
+    rand::rng()
+        .sample_iter(Alphanumeric)
         .take(length)
         .map(char::from)
         .collect()

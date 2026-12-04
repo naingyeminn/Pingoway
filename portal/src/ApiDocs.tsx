@@ -1,7 +1,7 @@
 import { useEffect, useState, type ComponentProps } from "react";
 import SwaggerUI from "swagger-ui-react";
 import "swagger-ui-react/swagger-ui.css";
-import yaml from "js-yaml";
+import { load as loadYaml } from "js-yaml";
 
 import { api } from "./api";
 
@@ -15,7 +15,7 @@ type Props = {
 function parseSpec(raw: string): Record<string, unknown> {
   const parsed = raw.trimStart().startsWith("{")
     ? JSON.parse(raw)
-    : yaml.load(raw);
+    : loadYaml(raw);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("the document is not an OpenAPI object");
   }

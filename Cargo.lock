@@ -361,9 +361,9 @@ dependencies = [
 
 [[package]]
 name = "blake3"
-version = "1.8.8"
+version = "1.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "64c0e36294adc8db531500e3f2b8ec75c4af9177271e9c6d33f93609d56e57cd"
+checksum = "68fe79e887dd9b3d00ffb29973ff39df3d99b81e6fefbde49636989bd56264d6"
 dependencies = [
  "arrayvec",
  "cc",
@@ -616,7 +616,7 @@ dependencies = [
  "async-stream",
  "async-trait",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "blake3",
  "chrono",
  "cookie",
@@ -628,12 +628,12 @@ dependencies = [
  "jsonwebtoken",
  "k8s-openapi",
  "kube",
- "rand 0.8.8",
+ "rand 0.10.4",
  "reqwest",
  "serde",
  "serde_json",
  "serde_yaml",
- "sha2 0.10.9",
+ "sha2",
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
@@ -919,7 +919,7 @@ dependencies = [
  "pingora-proxy",
  "prometheus",
  "serde_json",
- "sha2 0.10.9",
+ "sha2",
  "tokio",
  "tonic",
 ]
@@ -1047,7 +1047,7 @@ checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
 dependencies = [
  "curve25519-dalek",
  "ed25519",
- "sha2 0.11.2",
+ "sha2",
  "subtle",
  "zeroize",
 ]
@@ -1397,11 +1397,11 @@ dependencies = [
  "chrono",
  "hex",
  "jsonwebtoken",
- "rand 0.8.8",
+ "rand 0.10.4",
  "reqwest",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2",
  "tokio",
  "tracing",
 ]
@@ -2110,7 +2110,7 @@ dependencies = [
  "rsa",
  "serde",
  "serde_json",
- "sha2 0.11.2",
+ "sha2",
  "signature",
  "simple_asn1",
  "zeroize",
@@ -2547,7 +2547,7 @@ dependencies = [
  "elliptic-curve",
  "primefield",
  "primeorder",
- "sha2 0.11.2",
+ "sha2",
 ]
 
 [[package]]
@@ -2561,7 +2561,7 @@ dependencies = [
  "fiat-crypto",
  "primefield",
  "primeorder",
- "sha2 0.11.2",
+ "sha2",
 ]
 
 [[package]]
@@ -3498,7 +3498,7 @@ dependencies = [
  "pkcs1",
  "pkcs8",
  "rand_core 0.10.1",
- "sha2 0.11.2",
+ "sha2",
  "signature",
  "spki",
  "zeroize",
@@ -3872,17 +3872,6 @@ dependencies = [
  "base64 0.22.1",
  "indexmap 2.14.2",
  "rust_decimal",
-]
-
-[[package]]
-name = "sha2"
-version = "0.10.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "digest 0.10.7",
 ]
 
 [[package]]
