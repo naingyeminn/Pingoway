@@ -5,7 +5,7 @@ global:
   portalTitle: Pingoway
 
 fullnameOverride: ""
-image: pingoway/control-plane:1.0.1
+image: pingoway/control-plane:1.0.2
 imagePullPolicy: IfNotPresent
 imagePullSecrets: []
 replicas: 2
@@ -101,7 +101,7 @@ portal:
   # global.portalTitle, then "Pingoway".
   title: ""
   controlPlaneUpstream: ""
-  image: pingoway/portal:1.0.1
+  image: pingoway/portal:1.0.2
   imagePullPolicy: IfNotPresent
   replicas: 1
   resources:

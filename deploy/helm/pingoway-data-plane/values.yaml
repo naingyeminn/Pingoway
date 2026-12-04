@@ -9,7 +9,7 @@ controlPlane:
   # the address host.
   domain: ""
 
-image: pingoway/data-plane:1.0.1
+image: pingoway/data-plane:1.0.2
 imagePullPolicy: IfNotPresent
 imagePullSecrets: []
 replicas: 2

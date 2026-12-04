@@ -112,8 +112,8 @@ spec:
               app: control-plane
       containers:
         - name: control-plane
-          # Build with: docker build -f Dockerfile.control-plane -t pingoway/control-plane:1.0.1 .
-          image: pingoway/control-plane:1.0.1
+          # Build with: docker build -f Dockerfile.control-plane -t pingoway/control-plane:1.0.2 .
+          image: pingoway/control-plane:1.0.2
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
