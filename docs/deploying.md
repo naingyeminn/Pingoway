@@ -135,9 +135,12 @@ gh workflow run ci.yml --ref ci/ghcr-images -f publish=true
 
 That publishes `ci-ghcr-images` and `sha-…` tags, never `main` or `latest`.
 
-The portal image bakes `VITE_NAMESPACE` at build time. Set the repository variable
-`PINGOWAY_NAMESPACE` before building if the target namespace is not `pingoway`;
-the workflow falls back to `pingoway`.
+The portal image bakes `VITE_NAMESPACE` and `VITE_TITLE` at build time. Set the
+repository variable `PINGOWAY_NAMESPACE` before building if the target namespace
+is not `pingoway`; the workflow falls back to `pingoway`. The Helm chart overrides
+both at runtime through `config.js`, so deployments can set
+`controlPlane.portal.namespace` and `controlPlane.portal.title` without rebuilding
+the image.
 
 The published GHCR packages are public, so no image pull secret is required.
 Visibility is per package and is not inherited from the repository; if you use

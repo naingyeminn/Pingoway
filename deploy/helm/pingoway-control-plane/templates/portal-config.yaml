@@ -9,6 +9,7 @@ metadata:
 data:
   config.js: |
     window.__PINGOWAY_CONFIG__ = {
-      namespace: {{ .Values.portal.namespace | default .Release.Namespace | quote }}
+      namespace: {{ .Values.portal.namespace | default .Release.Namespace | quote }},
+      title: {{ .Values.portal.title | default "Pingoway Portal" | quote }}
     };
 {{- end }}

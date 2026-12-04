@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from "react";
+import { Brand, ThemeToggle } from "./branding";
 import { useConfirm } from "./ConfirmDialog";
 import {
   ApiError,
@@ -668,9 +669,8 @@ export default function ConsumerApp() {
     return (
       <div className="login-screen">
         <div className="login-card">
-          <div className="brand">
-            Pingoway <span>developer</span>
-          </div>
+          <Brand section="developer" />
+          <ThemeToggle />
           <p className="muted">
             Sign in to manage your consumer credentials and API access.
           </p>
@@ -732,9 +732,8 @@ export default function ConsumerApp() {
     return (
       <div className="login-screen">
         <div className="login-card">
-          <div className="brand">
-            Pingoway <span>developer</span>
-          </div>
+          <Brand section="developer" />
+          <ThemeToggle />
           <p className="muted">
             Your account is signed in but has not been approved yet. Ask an
             administrator to add you to the developers group.
@@ -757,9 +756,7 @@ export default function ConsumerApp() {
     <div className="app">
       <header className="topbar">
         <div className="brand-group">
-          <div className="brand">
-            Pingoway <span>developer</span>
-          </div>
+          <Brand section="developer" />
           <a className="link" href="/">
             Publisher console
           </a>
@@ -773,6 +770,7 @@ export default function ConsumerApp() {
           <span className="pill">
             {identity.name} · {formatRoles(identity.roles) || "no roles"}
           </span>
+          <ThemeToggle />
           <button className="link" onClick={refreshPermissions}>
             Refresh permissions
           </button>

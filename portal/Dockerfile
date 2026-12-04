@@ -10,8 +10,10 @@ RUN npm ci --no-audit --no-fund
 COPY . .
 ARG VITE_API_BASE=""
 ARG VITE_NAMESPACE="pingoway"
+ARG VITE_TITLE="Pingoway Portal"
 ENV VITE_API_BASE=$VITE_API_BASE
 ENV VITE_NAMESPACE=$VITE_NAMESPACE
+ENV VITE_TITLE=$VITE_TITLE
 RUN npm run build
 
 # Unprivileged nginx runs as uid 101 and listens on 8080. Pin both the

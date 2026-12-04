@@ -86,6 +86,16 @@ requests to `/v1/namespaces/api-gateway/...` without rebuilding the image.
 Override `controlPlane.portal.namespace` only when the portal and control plane
 are in different namespaces.
 
+The header and browser tab read `controlPlane.portal.title` from the same config
+file. It defaults to `Pingoway Portal`; set it to your product name without
+rebuilding the image:
+
+```yaml
+controlPlane:
+  portal:
+    title: Acme API Platform
+```
+
 ## mTLS and the control-plane Service
 
 The control-plane chart creates a stable `control-plane` Service alias with both

@@ -96,6 +96,8 @@ portal:
   enabled: true
   fullnameOverride: ""
   namespace: ""
+  # Product name shown in the console header and browser tab.
+  title: Pingoway Portal
   controlPlaneUpstream: ""
   image: pingoway/portal:1.0.0
   imagePullPolicy: IfNotPresent

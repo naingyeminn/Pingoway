@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ApiError, api, getSession, loginUrl, logout, setToken } from "./api";
+import { Brand, ThemeToggle } from "./branding";
 import type { AdminGroup, AdminUser, SessionInfo } from "./types";
 
 type Notice = { kind: "idle" | "ok" | "error"; text: string };
@@ -175,9 +176,8 @@ export default function AdminApp() {
     return (
       <div className="login-screen">
         <div className="login-card">
-          <div className="brand">
-            Pingoway <span>admin</span>
-          </div>
+          <Brand section="admin" />
+          <ThemeToggle />
           <p className="muted">
             The admin console needs browser login to be configured on the
             control plane.
@@ -194,9 +194,8 @@ export default function AdminApp() {
     return (
       <div className="login-screen">
         <div className="login-card">
-          <div className="brand">
-            Pingoway <span>admin</span>
-          </div>
+          <Brand section="admin" />
+          <ThemeToggle />
           <p className="muted">
             Sign in as an administrator to manage users, groups, and consumer
             limits.
@@ -216,9 +215,8 @@ export default function AdminApp() {
     return (
       <div className="login-screen">
         <div className="login-card">
-          <div className="brand">
-            Pingoway <span>admin</span>
-          </div>
+          <Brand section="admin" />
+          <ThemeToggle />
           <p className="muted">
             {session.name} does not have the <code>admin</code> role.
           </p>
@@ -237,9 +235,7 @@ export default function AdminApp() {
     <div className="app">
       <header className="topbar">
         <div className="brand-group">
-          <div className="brand">
-            Pingoway <span>admin</span>
-          </div>
+          <Brand section="admin" />
           <a className="link" href="/">
             Publisher console
           </a>
@@ -251,6 +247,7 @@ export default function AdminApp() {
           <span className="pill">
             {session.name} · {session.roles.join(", ")}
           </span>
+          <ThemeToggle />
           <button className="link" onClick={signOut}>
             Sign out
           </button>

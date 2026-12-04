@@ -3,6 +3,7 @@
 interface ImportMetaEnv {
   readonly VITE_API_BASE?: string;
   readonly VITE_NAMESPACE?: string;
+  readonly VITE_TITLE?: string;
 }
 
 interface ImportMeta {
@@ -12,5 +13,6 @@ interface ImportMeta {
 interface Window {
   __PINGOWAY_CONFIG__?: {
     namespace?: string;
+    title?: string;
   };
 }

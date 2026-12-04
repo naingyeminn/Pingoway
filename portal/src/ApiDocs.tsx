@@ -26,13 +26,6 @@ export default function ApiDocs({ product, namespace, developer }: Props) {
   const [spec, setSpec] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState("");
 
-  // Swagger UI ships a complete dark theme behind `html.dark-mode`. Scope it to
-  // the lifetime of the viewer so the rest of the portal is unaffected.
-  useEffect(() => {
-    document.documentElement.classList.add("dark-mode");
-    return () => document.documentElement.classList.remove("dark-mode");
-  }, []);
-
   useEffect(() => {
     let cancelled = false;
     setSpec(null);

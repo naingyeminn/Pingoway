@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import AdminApp from "./AdminApp";
+import { Brand, ThemeToggle } from "./branding";
 import ConsumerApp from "./ConsumerApp";
 import { useConfirm } from "./ConfirmDialog";
 import ProductCreateDialog, {
@@ -849,9 +850,8 @@ function PublisherApp() {
     return (
       <div className="login-screen">
         <div className="login-card">
-          <div className="brand">
-            Pingoway <span>publisher</span>
-          </div>
+          <Brand section="publisher" />
+          <ThemeToggle />
           <p className="muted">
             Sign in with your identity provider to manage gateways and publish.
           </p>
@@ -877,9 +877,8 @@ function PublisherApp() {
     return (
       <div className="login-screen">
         <div className="login-card">
-          <div className="brand">
-            Pingoway <span>publisher</span>
-          </div>
+          <Brand section="publisher" />
+          <ThemeToggle />
           <p className="muted">
             {awaitingApproval
               ? "Your account is signed in but has not been approved yet. Ask an administrator to add you to the developers, publishers, or admins group."
@@ -920,9 +919,7 @@ function PublisherApp() {
     <div className="app">
       <header className="topbar">
         <div className="brand-group">
-          <div className="brand">
-            Pingoway <span>publisher</span>
-          </div>
+          <Brand section="publisher" />
           <a className="link" href="/developer">
             Developer console
           </a>
@@ -934,6 +931,7 @@ function PublisherApp() {
         </div>
         <div className="meta">
           <span className="pill">namespace: {NAMESPACE}</span>
+          <ThemeToggle />
           {session ? (
             <>
               <span className="pill">
