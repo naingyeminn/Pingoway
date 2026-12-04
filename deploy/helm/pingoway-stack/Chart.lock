@@ -1,15 +1,15 @@
 dependencies:
 - name: pingoway-control-plane
   repository: file://../pingoway-control-plane
-  version: 0.1.0
+  version: 1.0.0
 - name: pingoway-keycloak
   repository: file://../pingoway-keycloak
-  version: 0.1.0
+  version: 1.0.0
 - name: pingoway-data-plane
   repository: file://../pingoway-data-plane
-  version: 0.1.0
+  version: 1.0.0
 - name: pingoway-ingress
   repository: file://../pingoway-ingress
-  version: 0.1.0
-digest: sha256:6f84f6add6726adb0e3a5d968abf31b69bcd97db6f5535092826efc763394c6d
-generated: "2026-12-03T20:21:15.123416552+06:30"
+  version: 1.0.0
+digest: sha256:4bcd39ef61db04ea21183f443c2ec0946916ff3ea5bbe630fa9465a5f5bbf95e
+generated: "2026-12-04T16:28:30.353633356+06:30"

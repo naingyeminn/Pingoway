@@ -15,13 +15,13 @@ resources:
 images:
   - name: pingoway/control-plane
     newName: ghcr.io/naingyeminn/pingoway-control-plane
-    newTag: 0.1.0
+    newTag: 1.0.0
   - name: pingoway/data-plane
     newName: ghcr.io/naingyeminn/pingoway-data-plane
-    newTag: 0.1.0
+    newTag: 1.0.0
   - name: pingoway/portal
     newName: ghcr.io/naingyeminn/pingoway-portal
-    newTag: 0.1.0
+    newTag: 1.0.0
 
 patches:
   # Remove PoC-only resources and the baked placeholder Secret.

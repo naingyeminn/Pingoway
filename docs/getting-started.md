@@ -133,7 +133,7 @@ bake the namespace in, since Vite inlines it at build time:
 ```bash
 docker build -f portal/Dockerfile \
   --build-arg VITE_NAMESPACE=pingoway \
-  -t pingoway/portal:0.1.0 portal/
+  -t pingoway/portal:1.0.0 portal/
 ```
 
 ## Next steps

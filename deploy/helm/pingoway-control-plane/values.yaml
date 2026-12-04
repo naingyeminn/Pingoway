@@ -4,7 +4,7 @@ global:
   apiHost: ""
 
 fullnameOverride: ""
-image: pingoway/control-plane:0.1.0
+image: pingoway/control-plane:1.0.0
 imagePullPolicy: IfNotPresent
 imagePullSecrets: []
 replicas: 2
@@ -97,7 +97,7 @@ portal:
   fullnameOverride: ""
   namespace: ""
   controlPlaneUpstream: ""
-  image: pingoway/portal:0.1.0
+  image: pingoway/portal:1.0.0
   imagePullPolicy: IfNotPresent
   replicas: 1
   resources:
@@ -113,5 +113,5 @@ portal:
 demoApp:
   enabled: false
   fullnameOverride: demo-app
-  image: nginx:1.27-alpine
+  image: nginx:1.31.10-alpine3.24@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
   imagePullPolicy: IfNotPresent

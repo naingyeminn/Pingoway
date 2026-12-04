@@ -6,3 +6,6 @@ portal/dist
 *.log
 
 .local/
+
+# Local security scan output; not part of the release.
+security_best_practices_report.md

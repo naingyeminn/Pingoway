@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # Build from the repository root:
-#   docker build -f Dockerfile.control-plane -t pingoway/control-plane:0.1.0 .
+#   docker build -f Dockerfile.control-plane -t pingoway/control-plane:1.0.0 .
 FROM rust:bookworm AS build
 WORKDIR /src
 
@@ -20,11 +20,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,id=cargo-registry \
     cargo build --release --locked -p control-plane --bin control-plane \
     && cp target/release/control-plane /usr/local/bin/control-plane
 
-FROM debian:bookworm-slim
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-
+# Distroless ships glibc, CA certificates, and a nonroot user, so the runtime
+# keeps only the binary and its shared-library dependencies.
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2
 COPY --from=build /usr/local/bin/control-plane /usr/local/bin/control-plane
 
 USER 65532:65532

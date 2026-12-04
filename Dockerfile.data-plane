@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1.7
 # Build from the repository root:
-#   docker build -f Dockerfile.data-plane -t pingoway/data-plane:0.1.0 .
+#   docker build -f Dockerfile.data-plane -t pingoway/data-plane:1.0.0 .
 #
-# Links dynamically against OpenSSL (the Pingora feature we enable) so the
-# runtime image stays small; switch to boringssl for a fully static build.
+# The runtime uses distroless, which provides glibc, libgcc/libstdc++, OpenSSL,
+# and CA certificates. Switch to boringssl for a fully static build if needed.
 FROM rust:bookworm AS build
 WORKDIR /src
 
@@ -19,16 +19,15 @@ COPY proto ./proto
 RUN --mount=type=cache,target=/usr/local/cargo/registry,id=cargo-registry \
     --mount=type=cache,target=/src/target,id=cargo-target \
     cargo build --release --locked -p data-plane --bin data-plane \
-    && cp target/release/data-plane /usr/local/bin/data-plane
+    && cp target/release/data-plane /usr/local/bin/data-plane \
+    && install -d -o 65532 -g 65532 /out/state
 
-FROM debian:bookworm-slim
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates libssl3 \
-    && rm -rf /var/lib/apt/lists/*
-
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2
 COPY --from=build /usr/local/bin/data-plane /usr/local/bin/data-plane
+# Kubernetes mounts an emptyDir here; the baked directory keeps local
+# `docker run` working without a volume.
+COPY --from=build --chown=65532:65532 /out/state/ /var/lib/pingoway/
 
-RUN mkdir -p /var/lib/pingoway && chown 65532:65532 /var/lib/pingoway
 USER 65532:65532
 EXPOSE 8000 9090
 ENTRYPOINT ["/usr/local/bin/data-plane"]
