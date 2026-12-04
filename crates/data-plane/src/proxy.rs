@@ -15,6 +15,43 @@ use crate::oauth::OAuthCaches;
 use crate::routing;
 use crate::store::SnapshotStore;
 
+/// Access is the union of explicitly listed consumers and approved catalog
+/// grants for this route. Without the subscription flag, an empty list keeps
+/// the historical "any authenticated consumer" behaviour.
+fn allowed_consumers(
+    policy: &CompiledPolicy,
+    granted: impl IntoIterator<Item = String>,
+) -> Option<Vec<String>> {
+    let mut allowed: Vec<String> = policy
+        .config
+        .get("consumers")
+        .and_then(|value| value.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let subscription_gated = policy
+        .config
+        .get("subscriptions")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    if subscription_gated {
+        for consumer in granted {
+            if !allowed.iter().any(|known| known == &consumer) {
+                allowed.push(consumer);
+            }
+        }
+    }
+    if !subscription_gated && allowed.is_empty() {
+        None
+    } else {
+        Some(allowed)
+    }
+}
+
 pub struct GatewayProxy {
     store: Arc<SnapshotStore>,
     metrics: Arc<GatewayMetrics>,
@@ -139,41 +176,13 @@ impl ProxyHttp for GatewayProxy {
                             .iter()
                             .any(|method| method.as_str() == Some("oauth2"))
                     });
-                    let consumers: Vec<String> = policy
-                        .config
-                        .get("consumers")
-                        .and_then(|value| value.as_array())
-                        .map(|items| {
-                            items
-                                .iter()
-                                .filter_map(|item| item.as_str().map(str::to_string))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let subscription_gated = policy
-                        .config
-                        .get("subscriptions")
-                        .and_then(|value| value.as_bool())
-                        .unwrap_or(false);
-
-                    // Access is the union of explicitly listed consumers and
-                    // approved catalog grants for this route. Without the
-                    // subscription flag, an empty list keeps the historical
-                    // "any authenticated consumer" behaviour.
-                    let mut allowed_consumers = consumers;
-                    if subscription_gated {
-                        for consumer in snapshot.granted_consumers(&route.id) {
-                            if !allowed_consumers.iter().any(|known| known == consumer) {
-                                allowed_consumers.push(consumer.to_string());
-                            }
-                        }
-                    }
-                    let allowed: Option<&[String]> =
-                        if !subscription_gated && allowed_consumers.is_empty() {
-                            None
-                        } else {
-                            Some(&allowed_consumers)
-                        };
+                    let allowed = allowed_consumers(
+                        policy,
+                        snapshot
+                            .granted_consumers(&route.id)
+                            .into_iter()
+                            .map(str::to_string),
+                    );
 
                     let scopes: Vec<String> = policy
                         .config
@@ -200,7 +209,7 @@ impl ProxyHttp for GatewayProxy {
                                 &snapshot,
                                 &self.oauth,
                                 token,
-                                allowed,
+                                allowed.as_deref(),
                                 &scopes,
                             )
                             .await
@@ -238,7 +247,7 @@ impl ProxyHttp for GatewayProxy {
                         .unwrap_or("x-api-key");
                     let provided = header_value(session, header).unwrap_or_default();
 
-                    match credentials::verify(&snapshot, allowed, &provided) {
+                    match credentials::verify(&snapshot, allowed.as_deref(), &provided) {
                         Ok(credential) => {
                             ctx.consumer = Some(credential.consumer.clone());
                         }
@@ -457,4 +466,102 @@ pub fn run(proxy: GatewayProxy, addr: &str) {
 
     log::info!("proxy listening on {addr}");
     server.run_forever();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::credentials::VerifyError;
+    use gateway_config::{
+        compile_with_credentials, CompiledCredential, CompiledSnapshot, EndpointSpec, LbAlgorithm,
+        PolicySpec, RouteSpec, SpecBundle, UpstreamSpec,
+    };
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    fn snapshot(
+        consumers: &[&str],
+        subscriptions: bool,
+        credential_consumer: &str,
+        key: &str,
+    ) -> CompiledSnapshot {
+        let bundle = SpecBundle {
+            routes: vec![RouteSpec {
+                id: "r".into(),
+                host: None,
+                path_prefix: "/".into(),
+                exact: false,
+                methods: vec![],
+                priority: 0,
+                upstream: "u".into(),
+                strip_prefix: false,
+                policies: vec!["auth".into()],
+                timeout_ms: None,
+            }],
+            upstreams: vec![UpstreamSpec {
+                id: "u".into(),
+                endpoints: vec![EndpointSpec {
+                    host: "127.0.0.1".into(),
+                    port: 9000,
+                    weight: 1,
+                }],
+                tls: false,
+                lb: LbAlgorithm::RoundRobin,
+            }],
+            policies: vec![PolicySpec {
+                id: "auth".into(),
+                kind: PolicyKind::ConsumerAuth,
+                config: json!({
+                    "methods": ["api_key"],
+                    "consumers": consumers,
+                    "subscriptions": subscriptions,
+                }),
+            }],
+        };
+        let credential = CompiledCredential {
+            consumer: credential_consumer.into(),
+            prefix: "abcd1234".into(),
+            hash: hex::encode(Sha256::digest(key.as_bytes())),
+            scopes: vec![],
+        };
+        compile_with_credentials(&bundle, "edge", 1, "now", &[credential]).unwrap()
+    }
+
+    fn policy(snapshot: &CompiledSnapshot) -> &CompiledPolicy {
+        snapshot.policies.get("auth").expect("auth policy")
+    }
+
+    #[test]
+    fn old_revision_without_the_consumer_denies_it() {
+        let key = "pk_live_abcd1234_secretsecretsecretsecret";
+        let old = snapshot(&["acme"], false, "newco", key);
+        let new = snapshot(&["acme", "newco"], false, "newco", key);
+
+        let old_allowed = allowed_consumers(policy(&old), Vec::<String>::new());
+        assert_eq!(
+            credentials::verify(&old, old_allowed.as_deref(), key).unwrap_err(),
+            VerifyError::ConsumerNotAllowed
+        );
+
+        let new_allowed = allowed_consumers(policy(&new), Vec::<String>::new());
+        assert!(credentials::verify(&new, new_allowed.as_deref(), key).is_ok());
+    }
+
+    #[test]
+    fn subscriptions_extend_the_explicit_consumer_list() {
+        let key = "pk_live_abcd1234_secretsecretsecretsecret";
+        let snap = snapshot(&["acme"], true, "newco", key);
+        let allowed = allowed_consumers(policy(&snap), vec!["newco".to_string()]);
+        assert_eq!(
+            allowed.unwrap(),
+            vec!["acme".to_string(), "newco".to_string()]
+        );
+    }
+
+    #[test]
+    fn an_empty_list_without_subscriptions_means_any_authenticated_consumer() {
+        let key = "pk_live_abcd1234_secretsecretsecretsecret";
+        let snap = snapshot(&[], false, "newco", key);
+        assert_eq!(allowed_consumers(policy(&snap), Vec::<String>::new()), None);
+    }
 }

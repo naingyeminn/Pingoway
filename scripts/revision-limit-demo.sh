@@ -97,9 +97,10 @@ curl -s "${AUTH[@]}" -X POST -d '{"message":"revision 5"}' \
 
 echo "==> rollback then prune on the next publish"
 older="$(curl -s "${AUTH[@]}" "${API}/v1/namespaces/${NS}/gateways/${GW}" | jq -r '.revisions[1].name')"
-curl -s -o /dev/null "${AUTH[@]}" -X POST \
-  "${API}/v1/namespaces/${NS}/gateways/${GW}/rollback/${older}"
-curl -s "${AUTH[@]}" -X POST -d '{"message":"revision 6","pruneOldest":true}' \
+curl -s "${AUTH[@]}" -X POST -d '{"pruneOldest":true}' \
+  "${API}/v1/namespaces/${NS}/gateways/${GW}/rollback/${older}" \
+  | jq -c '{revision,rolledBackTo,pruned}'
+curl -s "${AUTH[@]}" -X POST -d '{"message":"revision 7","pruneOldest":true}' \
   "${API}/v1/namespaces/${NS}/gateways/${GW}/publish" | jq -c '{revision,pruned}'
 
 state="$(curl -s "${AUTH[@]}" "${API}/v1/namespaces/${NS}/gateways/${GW}")"

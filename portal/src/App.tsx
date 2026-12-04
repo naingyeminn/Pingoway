@@ -438,6 +438,38 @@ function PublisherApp() {
     }
   }
 
+  async function confirmRevisionPrune(
+    err: unknown,
+    action: "Publishing" | "Rolling back",
+  ): Promise<boolean | null> {
+    if (!(err instanceof ApiError) || err.code !== "revision_limit_reached") {
+      return null;
+    }
+    const details = err.details as
+      | {
+          limit?: number;
+          pruneCount?: number;
+          oldest?: { name: string; message?: string };
+        }
+      | undefined;
+    const count = details?.pruneCount ?? 1;
+    const oldest = details?.oldest;
+    const target = oldest
+      ? `, starting with ${oldest.name}${
+          oldest.message ? ` (${oldest.message})` : ""
+        }`
+      : "";
+    return confirm({
+      title: "Revision limit reached",
+      description: `${action} will delete ${count} old revision${
+        count === 1 ? "" : "s"
+      }${target}.`,
+      confirmLabel:
+        action === "Publishing" ? "Delete and publish" : "Delete and roll back",
+      tone: "danger",
+    });
+  }
+
   async function publish(
     overrideMessage?: string,
     confirmDraftChanges = false,
@@ -482,42 +514,16 @@ function PublisherApp() {
       try {
         result = await api.publish(NAMESPACE, selected, publishMessage, false);
       } catch (err) {
-        if (
-          err instanceof ApiError &&
-          err.code === "revision_limit_reached"
-        ) {
-          const details = err.details as
-            | {
-                limit?: number;
-                pruneCount?: number;
-                oldest?: { name: string; message?: string };
-              }
-            | undefined;
-          const count = details?.pruneCount ?? 1;
-          const oldest = details?.oldest;
-          const target = oldest
-            ? `, starting with ${oldest.name}${
-                oldest.message ? ` (${oldest.message})` : ""
-              }`
-            : "";
-          const ok = await confirm({
-            title: "Revision limit reached",
-            description:
-              `Publishing will delete ${count} old revision${count === 1 ? "" : "s"}${target}.`,
-            confirmLabel: "Delete and publish",
-            tone: "danger",
+        const prune = await confirmRevisionPrune(err, "Publishing");
+        if (prune === null) throw err;
+        if (!prune) {
+          setNotice({
+            kind: "error",
+            text: "Publish cancelled. Delete a revision from History first, or publish again and confirm pruning.",
           });
-          if (!ok) {
-            setNotice({
-              kind: "error",
-              text: "Publish cancelled. Delete a revision from History first, or publish again and confirm pruning.",
-            });
-            return false;
-          }
-          result = await api.publish(NAMESPACE, selected, publishMessage, true);
-        } else {
-          throw err;
+          return false;
         }
+        result = await api.publish(NAMESPACE, selected, publishMessage, true);
       }
 
       setMessage("");
@@ -558,15 +564,41 @@ function PublisherApp() {
     if (!selected) return;
     const ok = await confirm({
       title: "Roll back this revision?",
-      description: `Serve ${revision} again for ${selected}.`,
+      description:
+        `Serve ${revision} again as a new revision and restore its routes, ` +
+        "upstreams, and policies to the draft. Unsaved changes will be discarded.",
       confirmLabel: "Roll back",
     });
     if (!ok) return;
 
     setBusy(true);
     try {
-      await api.rollback(NAMESPACE, selected, revision);
-      setNotice({ kind: "ok", text: `Rolled back to ${revision}.` });
+      let result: Awaited<ReturnType<typeof api.rollback>>;
+      try {
+        result = await api.rollback(NAMESPACE, selected, revision);
+      } catch (err) {
+        const prune = await confirmRevisionPrune(err, "Rolling back");
+        if (prune === null) throw err;
+        if (!prune) {
+          setNotice({
+            kind: "error",
+            text: "Rollback cancelled. Delete a revision from History first, or roll back again and confirm pruning.",
+          });
+          return;
+        }
+        result = await api.rollback(NAMESPACE, selected, revision, {
+          pruneOldest: true,
+        });
+      }
+
+      setDirty(false);
+      const pruned = result.pruned?.length
+        ? ` Pruned ${result.pruned.length} old revision(s).`
+        : "";
+      setNotice({
+        kind: "ok",
+        text: `Rolled back ${result.rolledBackTo} as ${result.revision}. Data planes pick it up within seconds.${pruned}`,
+      });
       await refresh();
       await load(selected);
     } catch (err) {

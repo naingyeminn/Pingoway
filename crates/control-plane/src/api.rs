@@ -826,12 +826,21 @@ async fn patch_active_revision(
     state: &AppState,
     gateway: &str,
     revision: &str,
+    bundle: Option<&SpecBundle>,
 ) -> Result<(), ApiError> {
     for _ in 0..8 {
         let current = state.gateway_api().get(gateway).await?;
+        let mut spec = serde_json::Map::new();
+        spec.insert("activeRevision".to_string(), json!(revision));
+        if let Some(bundle) = bundle {
+            spec.insert(
+                "bundle".to_string(),
+                serde_json::to_value(bundle).expect("bundle serializes"),
+            );
+        }
         let patch = json!({
             "metadata": { "resourceVersion": current.metadata.resource_version },
-            "spec": { "activeRevision": revision }
+            "spec": Value::Object(spec)
         });
         match state
             .gateway_api()
@@ -907,7 +916,9 @@ async fn publish(
     ensure_namespace(&state, &ns)?;
     auth.require(Role::Publisher)?;
     let body = body.map(|Json(body)| body).unwrap_or_default();
-    Ok(Json(publish_gateway(&state, &auth, &gw, body).await?))
+    Ok(Json(
+        publish_gateway(&state, &auth, &gw, body, None, false).await?,
+    ))
 }
 
 async fn publish_gateway(
@@ -915,6 +926,8 @@ async fn publish_gateway(
     auth: &Auth,
     gw: &str,
     body: PublishRequest,
+    bundle_override: Option<SpecBundle>,
+    restore_draft: bool,
 ) -> Result<Value, ApiError> {
     for _ in 0..8 {
         let gateway = state.gateway_api().get(gw).await?;
@@ -930,9 +943,11 @@ async fn publish_gateway(
             .map(|revision| revision.spec.sequence + 1)
             .unwrap_or(1);
 
+        let bundle = bundle_override
+            .clone()
+            .unwrap_or_else(|| gateway.spec.bundle.clone());
         let now = Utc::now().to_rfc3339();
-        let compiled =
-            compile_for_validation(state, &gateway.spec.bundle, gw, sequence, &now).await?;
+        let compiled = compile_for_validation(state, &bundle, gw, sequence, &now).await?;
 
         let revision_name = format!("{gw}-{sequence:06}");
         let mut labels = BTreeMap::new();
@@ -965,7 +980,7 @@ async fn publish_gateway(
                 message: body.message.clone(),
                 author: auth.0.name.clone(),
                 created_at: now,
-                bundle: gateway.spec.bundle.clone(),
+                bundle: bundle.clone(),
             },
         };
 
@@ -983,7 +998,8 @@ async fn publish_gateway(
             Err(err) => return Err(err.into()),
         }
 
-        patch_active_revision(state, gw, &revision_name).await?;
+        let draft = restore_draft.then_some(&bundle);
+        patch_active_revision(state, gw, &revision_name, draft).await?;
         state.trigger_reconcile();
 
         let (pruned, warnings) = if body.prune_oldest {
@@ -1049,13 +1065,29 @@ async fn list_revisions(
     })))
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RollbackRequest {
+    #[serde(default)]
+    message: String,
+    /// Explicitly allow pruning old revisions when the history is full.
+    #[serde(default)]
+    prune_oldest: bool,
+    /// Replace the gateway draft with the rolled-back bundle. Defaults to true
+    /// so the editor and the serving revision cannot drift apart.
+    #[serde(default)]
+    restore_draft: Option<bool>,
+}
+
 async fn rollback(
     State(state): State<AppState>,
     auth: Auth,
     Path((ns, gw, revision_name)): Path<(String, String, String)>,
+    body: Option<Json<RollbackRequest>>,
 ) -> Result<Json<Value>, ApiError> {
     ensure_namespace(&state, &ns)?;
     auth.require(Role::Publisher)?;
+    let body = body.map(|Json(body)| body).unwrap_or_default();
 
     let revision = state
         .revision_api()
@@ -1069,25 +1101,51 @@ async fn rollback(
         )));
     }
 
-    patch_active_revision(&state, &gw, &revision_name).await?;
+    let restore_draft = body.restore_draft.unwrap_or(true);
+    let message = if body.message.trim().is_empty() {
+        format!("rollback to {revision_name}")
+    } else {
+        body.message
+    };
 
-    state.trigger_reconcile();
+    // Roll forward: create a new revision from the old bundle so the snapshot
+    // sequence increases. Data planes reject a lower sequence as stale, which
+    // would otherwise leave the fleet on the revision being rolled back.
+    let mut published = publish_gateway(
+        &state,
+        &auth,
+        &gw,
+        PublishRequest {
+            message,
+            prune_oldest: body.prune_oldest,
+        },
+        Some(revision.spec.bundle.clone()),
+        restore_draft,
+    )
+    .await?;
+
+    // Keep the pre-roll-forward `activeRevision` field for older clients.
+    let active_revision = published.get("revision").cloned().unwrap_or(Value::Null);
+    if let Some(object) = published.as_object_mut() {
+        object.insert("activeRevision".to_string(), active_revision);
+        object.insert("rolledBackTo".to_string(), json!(revision_name.clone()));
+        object.insert("restoredDraft".to_string(), json!(restore_draft));
+    }
+
     tracing::info!(
         target: "audit",
         action = "revision.rollback",
         actor = %auth.0.name,
         roles = %auth.0.roles_csv(),
         gateway = %gw,
-        revision = %revision_name,
-        hash = %revision.spec.hash,
-        "rolled back"
+        source_revision = %revision_name,
+        revision = %published.get("revision").and_then(|value| value.as_str()).unwrap_or_default(),
+        sequence = published.get("sequence").and_then(|value| value.as_u64()).unwrap_or_default(),
+        restored_draft = restore_draft,
+        "rolled back as a new revision"
     );
 
-    Ok(Json(json!({
-        "activeRevision": revision_name,
-        "sequence": revision.spec.sequence,
-        "hash": revision.spec.hash,
-    })))
+    Ok(Json(published))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -3127,6 +3185,8 @@ async fn reimport_openapi(
                     message: body.message,
                     prune_oldest: body.prune_oldest,
                 },
+                None,
+                false,
             )
             .await;
             match result {

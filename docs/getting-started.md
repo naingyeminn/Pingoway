@@ -106,7 +106,9 @@ curl -sS -X POST localhost:8080/v1/namespaces/default/gateways/edge/publish \
 watch -n1 'curl -sI localhost:8000/ | grep x-pingoway-snapshot'
 ```
 
-Roll back to the first revision by name (`edge-000001`):
+Roll back to the first revision by name (`edge-000001`). Rollback is
+roll-forward: the old bundle is published as a new revision, and the response
+names it.
 
 ```bash
 curl -sS -X POST localhost:8080/v1/namespaces/default/gateways/edge/rollback/edge-000001 \

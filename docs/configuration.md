@@ -51,9 +51,10 @@ the first parameter.
 ```
 
 Policies are part of the draft bundle. Publishing freezes them into an immutable
-revision, so a policy change is tracked in history and rollback restores it.
-Consumer credentials and subscription grants are the only inputs that update
-without a revision.
+revision, so a policy change is tracked in history. Rollback republishes the
+selected revision's bundle as a new revision, which keeps snapshot sequences
+monotonic so running data planes accept it. Consumer credentials and
+subscription grants are the only inputs that update without a revision.
 
 ## Environment variables
 

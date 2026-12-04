@@ -61,7 +61,7 @@ groups gets the union of their realm roles.
 | POST | `/v1/namespaces/{ns}/gateways/{gw}/publish` | freeze a revision and serve it (`pruneOldest` opt-in) |
 | GET | `/v1/namespaces/{ns}/gateways/{gw}/revisions` | history |
 | DELETE | `/v1/namespaces/{ns}/gateways/{gw}/revisions/{rev}` | delete a non-active revision |
-| POST | `/v1/namespaces/{ns}/gateways/{gw}/rollback/{rev}` | serve an old revision |
+| POST | `/v1/namespaces/{ns}/gateways/{gw}/rollback/{rev}` | publish the old bundle as a new revision; restore the draft |
 | GET | `/v1/namespaces/{ns}/gateways/{gw}/snapshot` | the compiled artifact (editor+) |
 | POST | `/v1/namespaces/{ns}/gateways/{gw}/validate-upstream` | dial an endpoint (`host`, `port`) before publishing; loopback, link-local and metadata addresses are refused |
 | GET/POST | `/v1/namespaces/{ns}/consumers` | list / create consumers |
@@ -124,6 +124,34 @@ revision:
 ```
 
 Only consumer credentials and subscription grants update without a revision.
+
+## Rollback
+
+Rollback is roll-forward. The control plane creates a new revision from the
+selected revision's bundle, assigns the next sequence, and makes it active. A
+pointer-only move to an older sequence is not used because data planes reject a
+lower sequence as stale.
+
+```http
+POST /v1/namespaces/{ns}/gateways/{gw}/rollback/{rev}
+{
+  "message": "rollback to edge-000003",
+  "restoreDraft": true,
+  "pruneOldest": false
+}
+```
+
+- `message` defaults to `rollback to <rev>`.
+- `restoreDraft` defaults to `true`: routes, upstreams, and policies from the
+  selected revision replace the draft, so the editor and the serving revision
+  match. Set it to `false` to leave the draft untouched.
+- Rolling back consumes a revision slot. At the history limit the request
+  returns `409 revision_limit_reached`; retry with `pruneOldest: true` to delete
+  the oldest non-active revision, exactly like publish.
+
+The response includes the new `revision`, `sequence`, `hash`, `rolledBackTo`,
+and `activeRevision` (the new revision name, kept for older clients). The
+selected revision remains in history.
 
 ## Revision retention
 

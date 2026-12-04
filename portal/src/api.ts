@@ -349,10 +349,34 @@ export const api = {
     );
   },
 
-  rollback(namespace: string, name: string, revision: string) {
-    return request<{ activeRevision: string; hash: string }>(
+  rollback(
+    namespace: string,
+    name: string,
+    revision: string,
+    options: {
+      message?: string;
+      pruneOldest?: boolean;
+      restoreDraft?: boolean;
+    } = {},
+  ) {
+    return request<{
+      revision: string;
+      sequence: number;
+      hash: string;
+      rolledBackTo: string;
+      restoredDraft: boolean;
+      pruned?: string[];
+      warnings?: string[];
+    }>(
       `/v1/namespaces/${enc(namespace)}/gateways/${enc(name)}/rollback/${enc(revision)}`,
-      { method: "POST" },
+      {
+        method: "POST",
+        body: JSON.stringify({
+          message: options.message ?? "",
+          pruneOldest: options.pruneOldest ?? false,
+          restoreDraft: options.restoreDraft ?? true,
+        }),
+      },
     );
   },
 
