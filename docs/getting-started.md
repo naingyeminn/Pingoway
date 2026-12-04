@@ -19,6 +19,8 @@ sudo pacman -S protobuf cmake openssl nodejs npm
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
+The portal expects Node 26 or newer (see `portal/.nvmrc`).
+
 ## 1. Cluster and CRDs
 
 ```bash
@@ -119,6 +121,7 @@ curl -sS -X POST localhost:8080/v1/namespaces/default/gateways/edge/rollback/edg
 
 ```bash
 cd portal
+# Node 26 or newer; .nvmrc pins the expected line.
 npm install
 npm run dev   # http://localhost:5173, token "dev"
 ```
