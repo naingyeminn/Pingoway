@@ -226,6 +226,12 @@ export interface GatewaySummary {
   createdAt?: string;
 }
 
+export interface PolicyChanges {
+  added: string[];
+  removed: string[];
+  changed: string[];
+}
+
 export interface RevisionSummary {
   name: string;
   sequence: number;
@@ -233,6 +239,8 @@ export interface RevisionSummary {
   message: string;
   author: string;
   createdAt: string;
+  policies?: number;
+  policyChanges?: PolicyChanges;
 }
 
 export interface GatewayDetail {

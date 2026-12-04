@@ -8,7 +8,7 @@ use axum::response::Response;
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use chrono::Utc;
-use gateway_config::{compile_with_auth, CompiledSnapshot, RouteSpec, SpecBundle};
+use gateway_config::{compile_with_auth, CompiledSnapshot, PolicySpec, RouteSpec, SpecBundle};
 use k8s_openapi::api::core::v1::{ConfigMap, Secret};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, OwnerReference};
 use k8s_openapi::ByteString;
@@ -669,7 +669,11 @@ async fn get_gateway(
     Ok(Json(json!({
         "gateway": gateway_summary(&gateway, state.settings.revision_limit),
         "bundle": bundle,
-        "revisions": revisions.iter().map(revision_summary).collect::<Vec<_>>(),
+        "revisions": revisions
+            .iter()
+            .enumerate()
+            .map(|(index, revision)| revision_summary(revision, revisions.get(index + 1)))
+            .collect::<Vec<_>>(),
     })))
 }
 
@@ -1037,7 +1041,11 @@ async fn list_revisions(
     auth.require(Role::Viewer)?;
     let revisions = list_revisions_for(&state, &gw).await?;
     Ok(Json(json!({
-        "items": revisions.iter().map(revision_summary).collect::<Vec<_>>(),
+        "items": revisions
+            .iter()
+            .enumerate()
+            .map(|(index, revision)| revision_summary(revision, revisions.get(index + 1)))
+            .collect::<Vec<_>>(),
     })))
 }
 
@@ -5019,7 +5027,49 @@ fn gateway_summary(gateway: &Gateway, default_revision_limit: u32) -> Value {
     })
 }
 
-fn revision_summary(revision: &ConfigRevision) -> Value {
+#[derive(Debug, Default, PartialEq, Eq)]
+struct PolicyDiff {
+    added: Vec<String>,
+    removed: Vec<String>,
+    changed: Vec<String>,
+}
+
+/// Compare policy sets by id so revision history can show what a publish
+/// changed without exposing policy config (which may contain secrets).
+fn policy_diff(previous: &[PolicySpec], current: &[PolicySpec]) -> PolicyDiff {
+    let previous_by_id: BTreeMap<&str, &PolicySpec> = previous
+        .iter()
+        .map(|policy| (policy.id.as_str(), policy))
+        .collect();
+    let current_by_id: BTreeMap<&str, &PolicySpec> = current
+        .iter()
+        .map(|policy| (policy.id.as_str(), policy))
+        .collect();
+
+    let mut diff = PolicyDiff::default();
+    for (id, policy) in &current_by_id {
+        match previous_by_id.get(id) {
+            None => diff.added.push((*id).to_string()),
+            Some(previous) if previous.kind != policy.kind || previous.config != policy.config => {
+                diff.changed.push((*id).to_string());
+            }
+            Some(_) => {}
+        }
+    }
+    for id in previous_by_id.keys() {
+        if !current_by_id.contains_key(id) {
+            diff.removed.push((*id).to_string());
+        }
+    }
+    diff
+}
+
+fn revision_summary(revision: &ConfigRevision, previous: Option<&ConfigRevision>) -> Value {
+    let previous_policies = previous
+        .map(|previous| previous.spec.bundle.policies.as_slice())
+        .unwrap_or(&[]);
+    let changes = policy_diff(previous_policies, &revision.spec.bundle.policies);
+
     json!({
         "name": revision.metadata.name,
         "sequence": revision.spec.sequence,
@@ -5027,6 +5077,12 @@ fn revision_summary(revision: &ConfigRevision) -> Value {
         "message": revision.spec.message,
         "author": revision.spec.author,
         "createdAt": revision.spec.created_at,
+        "policies": revision.spec.bundle.policies.len(),
+        "policyChanges": {
+            "added": changes.added,
+            "removed": changes.removed,
+            "changed": changes.changed,
+        },
     })
 }
 
@@ -5043,7 +5099,7 @@ fn snapshot_summary(snapshot: &gateway_config::CompiledSnapshot) -> Value {
 mod tests {
     use super::*;
     use gateway_config::compile;
-    use gateway_config::{EndpointSpec, LbAlgorithm, RouteSpec, UpstreamSpec};
+    use gateway_config::{EndpointSpec, LbAlgorithm, PolicyKind, RouteSpec, UpstreamSpec};
 
     #[test]
     fn summary_counts_sections() {
@@ -5085,6 +5141,72 @@ mod tests {
         assert_eq!(revisions_to_prune(5, 5), 1);
         assert_eq!(revisions_to_prune(10, 5), 6);
         assert_eq!(revisions_to_prune(100, 0), 0);
+    }
+
+    fn policy(id: &str, kind: PolicyKind, config: Value) -> PolicySpec {
+        PolicySpec {
+            id: id.into(),
+            kind,
+            config,
+        }
+    }
+
+    #[test]
+    fn policy_diff_reports_added_removed_and_changed_ids() {
+        let previous = vec![
+            policy("auth", PolicyKind::ConsumerAuth, json!({})),
+            policy(
+                "cors",
+                PolicyKind::Cors,
+                json!({ "allowOrigin": "https://old.example.com" }),
+            ),
+        ];
+        let current = vec![
+            policy("auth", PolicyKind::ConsumerAuth, json!({})),
+            policy(
+                "cors",
+                PolicyKind::Cors,
+                json!({ "allowOrigin": "https://new.example.com" }),
+            ),
+            policy("burst", PolicyKind::RateLimit, json!({ "rps": 25 })),
+        ];
+
+        assert_eq!(
+            policy_diff(&previous, &current),
+            PolicyDiff {
+                added: vec!["burst".into()],
+                removed: vec![],
+                changed: vec!["cors".into()],
+            }
+        );
+        assert_eq!(
+            policy_diff(&current, &previous),
+            PolicyDiff {
+                added: vec![],
+                removed: vec!["burst".into()],
+                changed: vec!["cors".into()],
+            }
+        );
+    }
+
+    #[test]
+    fn policy_diff_ignores_reordering_and_kind_changes_are_changes() {
+        let first = policy("a", PolicyKind::RateLimit, json!({ "rps": 10 }));
+        let second = policy("b", PolicyKind::Cors, json!({}));
+        assert_eq!(
+            policy_diff(&[first.clone(), second.clone()], &[second, first]),
+            PolicyDiff::default()
+        );
+
+        let changed_kind = policy("a", PolicyKind::Cors, json!({}));
+        assert_eq!(
+            policy_diff(
+                &[policy("a", PolicyKind::RateLimit, json!({ "rps": 10 }))],
+                &[changed_kind]
+            )
+            .changed,
+            vec!["a".to_string()]
+        );
     }
 
     #[test]

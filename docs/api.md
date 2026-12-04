@@ -99,6 +99,32 @@ references it, the request fails with `409 gateway_in_use`; retry with
 a gateway does **not** stop connected data planes: they keep serving the last
 snapshot until they are stopped or redeployed.
 
+## Policies and revisions
+
+A revision freezes the whole bundle, including policies. Publishing a policy
+change therefore creates a new revision, and rolling back restores the policies
+from that revision. The portal's Policies tab exposes a **Save & publish**
+action for publishers; it publishes the current draft and generates a policy
+message when the publish message is empty.
+
+Revision responses include the policy count and the diff from the previous
+revision:
+
+```json
+{
+  "name": "edge-000004",
+  "sequence": 4,
+  "policies": 3,
+  "policyChanges": {
+    "added": ["burst"],
+    "removed": [],
+    "changed": ["cors"]
+  }
+}
+```
+
+Only consumer credentials and subscription grants update without a revision.
+
 ## Revision retention
 
 Each gateway keeps a bounded revision history. The default is **5**, set with

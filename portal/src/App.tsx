@@ -33,6 +33,7 @@ import {
   type GatewayDetail,
   type GatewaySummary,
   type Identity,
+  type PolicyChanges,
   type PolicyKind,
   type PolicySpec,
   type Readiness,
@@ -437,14 +438,35 @@ function PublisherApp() {
     }
   }
 
-  async function publish() {
-    if (!selected) return;
-    if (!message.trim()) {
+  async function publish(
+    overrideMessage?: string,
+    confirmDraftChanges = false,
+  ): Promise<boolean> {
+    if (!selected) return false;
+    const publishMessage = (overrideMessage ?? message).trim();
+    if (!publishMessage) {
       setNotice({
         kind: "error",
         text: "Add a publish message so the revision explains itself later.",
       });
-      return;
+      return false;
+    }
+
+    if (confirmDraftChanges && detail) {
+      const routesChanged =
+        JSON.stringify(bundle.routes) !== JSON.stringify(detail.bundle.routes);
+      const upstreamsChanged =
+        JSON.stringify(bundle.upstreams) !==
+        JSON.stringify(detail.bundle.upstreams);
+      if (routesChanged || upstreamsChanged) {
+        const ok = await confirm({
+          title: "Publish the whole draft?",
+          description:
+            "Publishing policies also publishes your unsaved route and upstream changes.",
+          confirmLabel: "Publish draft",
+        });
+        if (!ok) return false;
+      }
     }
 
     setBusy(true);
@@ -458,7 +480,7 @@ function PublisherApp() {
         warnings?: string[];
       };
       try {
-        result = await api.publish(NAMESPACE, selected, message, false);
+        result = await api.publish(NAMESPACE, selected, publishMessage, false);
       } catch (err) {
         if (
           err instanceof ApiError &&
@@ -490,9 +512,9 @@ function PublisherApp() {
               kind: "error",
               text: "Publish cancelled. Delete a revision from History first, or publish again and confirm pruning.",
             });
-            return;
+            return false;
           }
-          result = await api.publish(NAMESPACE, selected, message, true);
+          result = await api.publish(NAMESPACE, selected, publishMessage, true);
         } else {
           throw err;
         }
@@ -512,11 +534,24 @@ function PublisherApp() {
       });
       await refresh();
       await load(selected);
+      return true;
     } catch (err) {
       report(err);
+      return false;
     } finally {
       setBusy(false);
     }
+  }
+
+  async function publishPolicies() {
+    if (!selected) return;
+    const ids = bundle.policies.map((policy) => policy.id);
+    const summary = ids.length
+      ? `policies: ${ids.slice(0, 3).join(", ")}${
+          ids.length > 3 ? ` +${ids.length - 3}` : ""
+        }`
+      : "policy update";
+    await publish(message.trim() || summary, true);
   }
 
   async function rollback(revision: string) {
@@ -1227,7 +1262,23 @@ function PublisherApp() {
                 <button onClick={save} disabled={busy || !canEdit}>
                   Save draft
                 </button>
+                {tab === "policies" && canPublish && (
+                  <button
+                    className="primary"
+                    onClick={() => void publishPolicies()}
+                    disabled={busy}
+                  >
+                    Save & publish
+                  </button>
+                )}
               </div>
+
+              {tab === "policies" && !canPublish && (
+                <p className="muted small">
+                  Publishing policy changes needs the publisher role. You can still
+                  save the draft.
+                </p>
+              )}
 
               {notice.text && <div className={`notice ${notice.kind}`}>{notice.text}</div>}
             </>
@@ -1252,7 +1303,7 @@ function PublisherApp() {
 
           <button
             className="primary"
-            onClick={publish}
+            onClick={() => void publish()}
             disabled={busy || !selected || !canPublish}
           >
             {busy ? "Working…" : "Publish revision"}
@@ -1313,6 +1364,10 @@ function PublisherApp() {
           <ol className="revisions">
             {(detail?.revisions ?? []).map((revision) => {
               const active = revision.name === detail?.gateway.activeRevision;
+              const policyChanges = revision.policyChanges;
+              const policySummary = policyChanges
+                ? policyChangeSummary(policyChanges)
+                : "";
               return (
                 <li key={revision.name} className={active ? "active" : ""}>
                   <div className="revision-head">
@@ -1323,6 +1378,14 @@ function PublisherApp() {
                     {revision.author || "unknown"} · {formatTime(revision.createdAt)}
                   </div>
                   {revision.message && <div className="small">{revision.message}</div>}
+                  {policyChanges && policySummary && (
+                    <div
+                      className="muted small"
+                      title={policyChangeTitle(policyChanges)}
+                    >
+                      policies: {revision.policies ?? 0} ({policySummary})
+                    </div>
+                  )}
                   <div className="muted small mono">{revision.hash.slice(0, 16)}…</div>
                   {!active && (
                     <div className="revision-actions">
@@ -4963,6 +5026,26 @@ function splitList(value: string): string[] {
 function formatTime(value: string): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+function policyChangeSummary(changes: PolicyChanges): string {
+  return [
+    changes.added.length ? `+${changes.added.length}` : "",
+    changes.removed.length ? `-${changes.removed.length}` : "",
+    changes.changed.length ? `~${changes.changed.length}` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+function policyChangeTitle(changes: PolicyChanges): string {
+  return [
+    changes.added.length ? `added: ${changes.added.join(", ")}` : "",
+    changes.removed.length ? `removed: ${changes.removed.join(", ")}` : "",
+    changes.changed.length ? `changed: ${changes.changed.join(", ")}` : "",
+  ]
+    .filter(Boolean)
+    .join("; ");
 }
 
 function isDnsLabel(value: string): boolean {

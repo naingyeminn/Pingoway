@@ -50,6 +50,11 @@ the first parameter.
 { "id": "brand", "kind": "header_transform", "config": { "requestSet": {}, "responseSet": { "x-served-by": "pingoway" } } }
 ```
 
+Policies are part of the draft bundle. Publishing freezes them into an immutable
+revision, so a policy change is tracked in history and rollback restores it.
+Consumer credentials and subscription grants are the only inputs that update
+without a revision.
+
 ## Environment variables
 
 Every setting is read from the environment, so the same binary runs in a pod, in
