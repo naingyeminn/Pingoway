@@ -3,7 +3,7 @@ import { toggleTheme, useTheme } from "./theme";
 const configuredTitle =
   window.__PINGOWAY_CONFIG__?.title?.trim() ||
   import.meta.env.VITE_TITLE?.trim() ||
-  "Pingoway Portal";
+  "Pingoway";
 
 export const PORTAL_TITLE = configuredTitle;
 

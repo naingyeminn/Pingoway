@@ -2,6 +2,7 @@ global:
   domain: pingoway.test
   portalHost: ""
   apiHost: ""
+  portalTitle: Pingoway
 
 fullnameOverride: ""
 image: pingoway/control-plane:1.0.0
@@ -96,8 +97,9 @@ portal:
   enabled: true
   fullnameOverride: ""
   namespace: ""
-  # Product name shown in the console header and browser tab.
-  title: Pingoway Portal
+  # Product name shown in the console header and browser tab. Empty uses
+  # global.portalTitle, then "Pingoway".
+  title: ""
   controlPlaneUpstream: ""
   image: pingoway/portal:1.0.0
   imagePullPolicy: IfNotPresent

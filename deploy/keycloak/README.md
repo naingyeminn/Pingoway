@@ -64,6 +64,10 @@ Client secrets are injected through `keycloak-client-secrets` using
 `$(env:...)` substitution. The same Secret values must be configured on the
 control-plane Deployment.
 
+The Helm chart also mounts a `pingoway` login theme that matches the portal.
+The Kustomize profiles below set the realm display name but use Keycloak's
+default login styling.
+
 Kubernetes Jobs are immutable, so `scripts/keycloak-config.sh` deletes and
 recreates the Job whenever the profile is applied.
 

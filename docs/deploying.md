@@ -139,8 +139,8 @@ The portal image bakes `VITE_NAMESPACE` and `VITE_TITLE` at build time. Set the
 repository variable `PINGOWAY_NAMESPACE` before building if the target namespace
 is not `pingoway`; the workflow falls back to `pingoway`. The Helm chart overrides
 both at runtime through `config.js`, so deployments can set
-`controlPlane.portal.namespace` and `controlPlane.portal.title` without rebuilding
-the image.
+`controlPlane.portal.namespace` and `global.portalTitle` without rebuilding the
+image. `controlPlane.portal.title` overrides the title for the portal only.
 
 The published GHCR packages are public, so no image pull secret is required.
 Visibility is per package and is not inherited from the repository; if you use

@@ -52,3 +52,26 @@ spec:
   bootstrapAdmin:
     user:
       secret: {{ .Values.admin.existingSecret }}
+  unsupported:
+    podTemplate:
+      metadata:
+        annotations:
+          pingoway.dev/theme-checksum: {{ printf "%s%s%s" (.Files.Get "files/theme/pingoway/login/theme.properties") (.Files.Get "files/theme/pingoway/login/resources/css/pingoway.css") (.Files.Get "files/theme/pingoway/login/resources/js/theme.js") | sha256sum | quote }}
+      spec:
+        containers:
+          - name: keycloak
+            volumeMounts:
+              - name: pingoway-theme
+                mountPath: /opt/keycloak/themes/pingoway/login
+                readOnly: true
+        volumes:
+          - name: pingoway-theme
+            configMap:
+              name: {{ include "pingoway-keycloak.name" . }}-theme
+              items:
+                - key: theme.properties
+                  path: theme.properties
+                - key: pingoway.css
+                  path: resources/css/pingoway.css
+                - key: theme.js
+                  path: resources/js/theme.js

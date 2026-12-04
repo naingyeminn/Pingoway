@@ -50,6 +50,8 @@ spec:
               value: 300s
             - name: PORTAL_URL
               value: https://portal.pingoway.test
+            - name: PORTAL_TITLE
+              value: Pingoway
             - name: IMPORT_FILES_LOCATIONS
               value: /config/*.json
             - name: IMPORT_VALIDATE

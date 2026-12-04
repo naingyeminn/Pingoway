@@ -1,5 +1,7 @@
 {
   "realm": "pingoway",
+  "displayName": "$(env:PORTAL_TITLE)",
+  "displayNameHtml": "$(env:PORTAL_TITLE)",
   "enabled": true,
   "sslRequired": "external",
   "registrationAllowed": "$(env:REGISTRATION_ALLOWED)",

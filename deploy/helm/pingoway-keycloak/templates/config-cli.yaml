@@ -71,6 +71,8 @@ spec:
               value: {{ .Values.configCli.registrationAllowed | quote }}
             - name: PORTAL_URL
               value: {{ include "pingoway-keycloak.portalUrl" . | quote }}
+            - name: PORTAL_TITLE
+              value: {{ .Values.global.portalTitle | default "Pingoway" | quote }}
           envFrom:
             - secretRef:
                 name: {{ .Values.clientSecrets.existingSecret }}

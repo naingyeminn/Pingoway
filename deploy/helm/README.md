@@ -86,15 +86,20 @@ requests to `/v1/namespaces/api-gateway/...` without rebuilding the image.
 Override `controlPlane.portal.namespace` only when the portal and control plane
 are in different namespaces.
 
-The header and browser tab read `controlPlane.portal.title` from the same config
-file. It defaults to `Pingoway Portal`; set it to your product name without
-rebuilding the image:
+The portal header, browser tab, and Keycloak login share `global.portalTitle`.
+It defaults to `Pingoway`:
 
 ```yaml
-controlPlane:
-  portal:
-    title: Acme API Platform
+global:
+  portalTitle: Acme API Platform
 ```
+
+`controlPlane.portal.title` overrides only the portal; leave it empty to use the
+shared value. Neither setting requires rebuilding the image.
+
+The Keycloak chart ships a `pingoway` login theme that matches the portal
+palette and reads the portal's saved light/dark preference. It extends the
+built-in Keycloak theme, so no custom Keycloak image is needed.
 
 ## mTLS and the control-plane Service
 

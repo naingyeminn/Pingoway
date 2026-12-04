@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "pingoway-keycloak.name" . }}-theme
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingoway-keycloak.labels" . | nindent 4 }}
+data:
+  theme.properties: |-
+{{ .Files.Get "files/theme/pingoway/login/theme.properties" | indent 4 }}
+  pingoway.css: |-
+{{ .Files.Get "files/theme/pingoway/login/resources/css/pingoway.css" | indent 4 }}
+  theme.js: |-
+{{ .Files.Get "files/theme/pingoway/login/resources/js/theme.js" | indent 4 }}

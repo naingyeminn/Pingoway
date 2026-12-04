@@ -2,6 +2,8 @@ global:
   domain: pingoway.test
   portalHost: ""
   apiHost: ""
+  # Product name shared by the portal header, browser tab, and Keycloak login.
+  portalTitle: Pingoway
 
 controlPlane:
   enabled: true
