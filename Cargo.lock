@@ -903,7 +903,9 @@ dependencies = [
  "arc-swap",
  "async-trait",
  "axum",
+ "base64 0.23.1",
  "bytes",
+ "ed25519-dalek",
  "env_logger",
  "futures-core",
  "gateway-config",
@@ -918,6 +920,8 @@ dependencies = [
  "pingora-http",
  "pingora-proxy",
  "prometheus",
+ "reqwest",
+ "serde",
  "serde_json",
  "sha2",
  "tokio",
@@ -2712,6 +2716,26 @@ dependencies = [
  "fixedbitset",
  "hashbrown 0.15.5",
  "indexmap 2.14.2",
+]
+
+[[package]]
+name = "pgwctl"
+version = "1.0.2"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "chrono",
+ "clap",
+ "ed25519-dalek",
+ "gateway-config",
+ "hex",
+ "rand 0.10.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2",
+ "tokio",
 ]
 
 [[package]]

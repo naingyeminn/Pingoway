@@ -1,4 +1,5 @@
 {{- $address := include "pingoway-data-plane.controlPlaneAddress" . }}
+{{- if not .Values.snapshot.enabled }}
 {{- if and .Values.tls.enabled (not .Values.tls.existingSecret) }}
 {{- fail "dataPlane.tls.existingSecret is required when dataPlane.tls.enabled=true" }}
 {{- end }}
@@ -7,6 +8,21 @@
 {{- end }}
 {{- if and (not .Values.tls.enabled) (hasPrefix "https://" $address) }}
 {{- fail "dataPlane.controlPlane.address must use http:// when dataPlane.tls.enabled=false" }}
+{{- end }}
+{{- end }}
+{{- if and .Values.listenerTls.enabled (not .Values.listenerTls.existingSecret) }}
+{{- fail "dataPlane.listenerTls.existingSecret is required when dataPlane.listenerTls.enabled=true" }}
+{{- end }}
+{{- if .Values.snapshot.enabled }}
+{{- if and (not .Values.snapshot.existingConfigMap) (not .Values.snapshot.existingClaim) }}
+{{- fail "dataPlane.snapshot.existingConfigMap or dataPlane.snapshot.existingClaim is required when snapshot.enabled=true" }}
+{{- end }}
+{{- if and .Values.snapshot.existingConfigMap .Values.snapshot.existingClaim }}
+{{- fail "set only one of dataPlane.snapshot.existingConfigMap or dataPlane.snapshot.existingClaim" }}
+{{- end }}
+{{- if and .Values.snapshot.requireSignature (not .Values.snapshot.publicKey) (not .Values.snapshot.existingPublicKeySecret) }}
+{{- fail "dataPlane.snapshot.publicKey or dataPlane.snapshot.existingPublicKeySecret is required when snapshot.requireSignature=true" }}
+{{- end }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment
@@ -51,16 +67,40 @@ spec:
               containerPort: 8000
             - name: metrics
               containerPort: 9090
+            {{- if .Values.listenerTls.enabled }}
+            - name: tls
+              containerPort: {{ .Values.listenerTls.containerPort }}
+            {{- end }}
           env:
             - name: PINGOWAY_PROXY_ADDR
               value: 0.0.0.0:8000
             - name: PINGOWAY_METRICS_ADDR
               value: 0.0.0.0:9090
+            {{- if .Values.snapshot.enabled }}
+            - name: PINGOWAY_MODE
+              value: file
+            - name: PINGOWAY_SNAPSHOT_FILE
+              value: {{ printf "%s/%s" .Values.snapshot.mountPath .Values.snapshot.snapshotFile | quote }}
+            - name: PINGOWAY_SNAPSHOT_SIG
+              value: {{ printf "%s/%s" .Values.snapshot.mountPath .Values.snapshot.signatureFile | quote }}
+            {{- if .Values.snapshot.requireSignature }}
+            - name: PINGOWAY_SNAPSHOT_REQUIRE_SIGNATURE
+              value: "true"
+            - name: PINGOWAY_SNAPSHOT_PUBKEY
+              value: {{ printf "/etc/pingoway-snapshot-key/%s" .Values.snapshot.publicKeyKey | quote }}
+            {{- else }}
+            - name: PINGOWAY_SNAPSHOT_REQUIRE_SIGNATURE
+              value: "false"
+            {{- end }}
+            - name: PINGOWAY_SNAPSHOT_POLL_SECS
+              value: {{ .Values.snapshot.pollSeconds | quote }}
+            {{- else }}
             - name: PINGOWAY_CONTROL_PLANE
               value: {{ include "pingoway-data-plane.controlPlaneAddress" . | quote }}
             {{- if .Values.controlPlane.domain }}
             - name: PINGOWAY_CONTROL_PLANE_DOMAIN
               value: {{ .Values.controlPlane.domain | quote }}
+            {{- end }}
             {{- end }}
             - name: PINGOWAY_GATEWAY
               value: {{ .Values.gateway | quote }}
@@ -72,7 +112,7 @@ spec:
                   fieldPath: metadata.name
             - name: RUST_LOG
               value: info
-            {{- if .Values.tls.enabled }}
+            {{- if and .Values.tls.enabled (not .Values.snapshot.enabled) }}
             - name: PINGOWAY_CONTROL_PLANE_CA
               value: /etc/pingoway-tls/{{ .Values.tls.caKey }}
             - name: PINGOWAY_CONTROL_PLANE_CERT
@@ -80,15 +120,62 @@ spec:
             - name: PINGOWAY_CONTROL_PLANE_KEY
               value: /etc/pingoway-tls/{{ .Values.tls.keyKey }}
             {{- end }}
+            {{- if .Values.oidcCa.existingSecret }}
+            - name: PINGOWAY_OIDC_CA
+              value: /etc/pingoway-oidc-ca/{{ .Values.oidcCa.key }}
+            {{- end }}
+            {{- if .Values.tokenCa.existingSecret }}
+            - name: PINGOWAY_TOKEN_CA
+              value: /etc/pingoway-token-ca/{{ .Values.tokenCa.key }}
+            {{- end }}
+            - name: PINGOWAY_TOKEN_RPS
+              value: {{ .Values.token.rps | quote }}
+            {{- if .Values.token.corsOrigins }}
+            - name: PINGOWAY_TOKEN_CORS_ORIGINS
+              value: {{ join "," .Values.token.corsOrigins | quote }}
+            {{- end }}
+            {{- if .Values.listenerTls.enabled }}
+            - name: PINGOWAY_PROXY_TLS_ADDR
+              value: 0.0.0.0:{{ .Values.listenerTls.containerPort }}
+            - name: PINGOWAY_PROXY_TLS_CERT
+              value: /etc/pingoway-listener-tls/{{ .Values.listenerTls.certKey }}
+            - name: PINGOWAY_PROXY_TLS_KEY
+              value: /etc/pingoway-listener-tls/{{ .Values.listenerTls.keyKey }}
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
           volumeMounts:
             - name: state
               mountPath: /var/lib/pingoway
-            {{- if .Values.tls.enabled }}
+            {{- if and .Values.tls.enabled (not .Values.snapshot.enabled) }}
             - name: data-plane-tls
               mountPath: /etc/pingoway-tls
+              readOnly: true
+            {{- end }}
+            {{- if .Values.listenerTls.enabled }}
+            - name: listener-tls
+              mountPath: /etc/pingoway-listener-tls
+              readOnly: true
+            {{- end }}
+            {{- if .Values.snapshot.enabled }}
+            - name: snapshot
+              mountPath: {{ .Values.snapshot.mountPath }}
+              readOnly: true
+            {{- if .Values.snapshot.requireSignature }}
+            - name: snapshot-public-key
+              mountPath: /etc/pingoway-snapshot-key
+              readOnly: true
+            {{- end }}
+            {{- end }}
+            {{- if .Values.oidcCa.existingSecret }}
+            - name: oidc-ca
+              mountPath: /etc/pingoway-oidc-ca
+              readOnly: true
+            {{- end }}
+            {{- if .Values.tokenCa.existingSecret }}
+            - name: token-ca
+              mountPath: /etc/pingoway-token-ca
               readOnly: true
             {{- end }}
           readinessProbe:
@@ -104,10 +191,45 @@ spec:
       volumes:
         - name: state
           emptyDir: {}
-        {{- if .Values.tls.enabled }}
+        {{- if and .Values.tls.enabled (not .Values.snapshot.enabled) }}
         - name: data-plane-tls
           secret:
             secretName: {{ .Values.tls.existingSecret }}
+        {{- end }}
+        {{- if .Values.listenerTls.enabled }}
+        - name: listener-tls
+          secret:
+            secretName: {{ .Values.listenerTls.existingSecret }}
+        {{- end }}
+        {{- if .Values.snapshot.enabled }}
+        - name: snapshot
+          {{- if .Values.snapshot.existingConfigMap }}
+          configMap:
+            name: {{ .Values.snapshot.existingConfigMap }}
+          {{- else }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.snapshot.existingClaim }}
+          {{- end }}
+        {{- if .Values.snapshot.requireSignature }}
+        - name: snapshot-public-key
+          {{- if .Values.snapshot.publicKey }}
+          secret:
+            secretName: {{ include "pingoway-data-plane.name" . }}-snapshot-key
+          {{- else }}
+          secret:
+            secretName: {{ .Values.snapshot.existingPublicKeySecret }}
+          {{- end }}
+        {{- end }}
+        {{- end }}
+        {{- if .Values.oidcCa.existingSecret }}
+        - name: oidc-ca
+          secret:
+            secretName: {{ .Values.oidcCa.existingSecret }}
+        {{- end }}
+        {{- if .Values.tokenCa.existingSecret }}
+        - name: token-ca
+          secret:
+            secretName: {{ .Values.tokenCa.existingSecret }}
         {{- end }}
 ---
 apiVersion: v1
@@ -122,9 +244,16 @@ spec:
   selector:
     {{- include "pingoway-data-plane.selectorLabels" . | nindent 4 }}
   ports:
+    {{- if or (not .Values.listenerTls.enabled) .Values.service.exposeHttp }}
     - name: http
       port: {{ .Values.service.port }}
       targetPort: proxy
+    {{- end }}
+    {{- if .Values.listenerTls.enabled }}
+    - name: https
+      port: {{ .Values.listenerTls.servicePort }}
+      targetPort: tls
+    {{- end }}
 {{- if .Values.metrics.enabled }}
 ---
 apiVersion: v1

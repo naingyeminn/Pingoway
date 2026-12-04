@@ -77,7 +77,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [control-plane, data-plane, portal]
+        component: [control-plane, data-plane, pgwctl, portal]
     steps:
       - name: Trivy image scan
         uses: aquasecurity/trivy-action@v0.36.0

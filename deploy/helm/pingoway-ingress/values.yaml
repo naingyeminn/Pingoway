@@ -27,5 +27,8 @@ routes:
     serviceName: keycloak-service
     servicePort: 8080
   apiToken:
+    # Exact /token -> Keycloak shortcut. Disable this when the data plane
+    # serves /token itself (disconnected mode or an OAuth snapshot); otherwise
+    # this route shadows the data-plane handler.
     enabled: true
     realm: pingoway

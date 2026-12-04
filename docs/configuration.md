@@ -92,6 +92,18 @@ Every setting is read from the environment, so the same binary runs in a pod, in
 | `PINGOWAY_GATEWAY` | `edge` | `Gateway` CR name this instance serves |
 | `PINGOWAY_STATE_DIR` | `/var/lib/pingoway` | where the last-known-good snapshot is cached |
 | `PINGOWAY_NODE_ID` | `HOSTNAME` | stable instance identity, used for acks and logs |
+| `PINGOWAY_MODE` | `grpc` | snapshot source: `grpc` or `file`; inferred as `file` when `PINGOWAY_SNAPSHOT_FILE` is set |
+| `PINGOWAY_SNAPSHOT_FILE` | — | signed `snapshot.json` for file mode |
+| `PINGOWAY_SNAPSHOT_SIG` | `<file>.sig` | detached Ed25519 signature |
+| `PINGOWAY_SNAPSHOT_PUBKEY` | — | trusted public key(s), one base64 key per line |
+| `PINGOWAY_SNAPSHOT_REQUIRE_SIGNATURE` | `true` | refuse unsigned artifacts |
+| `PINGOWAY_SNAPSHOT_POLL_SECS` | `5` | file poll interval (minimum 1) |
+| `PINGOWAY_PROXY_TLS_ADDR` | — | optional downstream TLS listener, e.g. `0.0.0.0:8443` |
+| `PINGOWAY_PROXY_TLS_CERT` / `_KEY` | — | PEM certificate chain and key for the TLS listener |
+| `PINGOWAY_OIDC_CA` | — | extra CA for Keycloak JWKS (falls back to `PINGOWAY_TOKEN_CA`) |
+| `PINGOWAY_TOKEN_CA` | — | extra CA for the `/token` upstream (falls back to `PINGOWAY_OIDC_CA`) |
+| `PINGOWAY_TOKEN_CORS_ORIGINS` | — | comma-separated origins allowed to call `/token` |
+| `PINGOWAY_TOKEN_RPS` | `10` | per-client-IP token requests per second; `0` disables |
 
 ### gRPC TLS
 

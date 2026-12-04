@@ -1,0 +1,27 @@
+# Example auth file for `pgwctl compile --auth`.
+#
+# API keys use pk_<environment>_<prefix>_<secret>. Only the prefix and a
+# SHA-256 of the full key are written to the snapshot.
+consumers:
+  - name: acme
+    keys:
+      - key: pk_live_acme_REPLACEWITHALONGRANDOMSECRET
+        scopes: ["orders:read", "orders:write"]
+
+  - name: reporting
+    keys:
+      - key: pk_live_reporting_REPLACEWITHANOTHERSECRET
+        scopes: ["orders:read"]
+
+# Optional. Remove this block for an API-key-only gateway.
+oauth:
+  issuer: https://sso.example.com/realms/pingoway
+  # Remove jwks and tokenEndpoint to let `pgwctl` use OIDC discovery.
+  jwks: https://sso.example.com/realms/pingoway/protocol/openid-connect/certs
+  tokenEndpoint: https://sso.example.com/realms/pingoway/protocol/openid-connect/token
+  audiences: ["pingoway-api"]
+  clients:
+    - clientId: pingoway-consumer-acme
+      consumer: acme
+    - clientId: pingoway-consumer-reporting
+      consumer: reporting

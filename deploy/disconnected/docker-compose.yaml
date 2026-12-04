@@ -1,0 +1,39 @@
+# Example: run a disconnected data plane next to a local Keycloak.
+#
+#   pgwctl keygen --out keys
+#   pgwctl compile --revision revision.yaml --auth auth.yaml \
+#     --signing-key keys/pgwctl.key --out artifact
+#   docker compose -f deploy/disconnected/docker-compose.yaml up
+#
+# Adjust PINGOWAY_GATEWAY and the ports for your environment.
+services:
+  data-plane:
+    image: ghcr.io/naingyeminn/pingoway-data-plane:${PINGOWAY_VERSION:-1.1.0}
+    restart: unless-stopped
+    environment:
+      PINGOWAY_MODE: file
+      PINGOWAY_GATEWAY: edge
+      PINGOWAY_SNAPSHOT_FILE: /etc/pingoway-snapshot/snapshot.json
+      PINGOWAY_SNAPSHOT_SIG: /etc/pingoway-snapshot/snapshot.json.sig
+      PINGOWAY_SNAPSHOT_PUBKEY: /etc/pingoway-keys/pgwctl.pub
+      PINGOWAY_SNAPSHOT_POLL_SECS: "5"
+      PINGOWAY_STATE_DIR: /var/lib/pingoway
+      PINGOWAY_PROXY_ADDR: 0.0.0.0:8000
+      PINGOWAY_METRICS_ADDR: 0.0.0.0:9090
+      PINGOWAY_TOKEN_CORS_ORIGINS: http://localhost:3000
+      PINGOWAY_TOKEN_RPS: "10"
+      # Uncomment when Keycloak uses a private CA.
+      # PINGOWAY_OIDC_CA: /etc/pingoway-ca/ca.crt
+      # PINGOWAY_TOKEN_CA: /etc/pingoway-ca/ca.crt
+      RUST_LOG: info
+    ports:
+      - "8000:8000"
+      - "9090:9090"
+    volumes:
+      - ../../artifact:/etc/pingoway-snapshot:ro
+      - ../../keys:/etc/pingoway-keys:ro
+      - data-plane-state:/var/lib/pingoway
+      # - ../..:/etc/pingoway-ca:ro
+
+volumes:
+  data-plane-state:

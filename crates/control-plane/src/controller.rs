@@ -572,6 +572,7 @@ mod tests {
         let oauth = CompiledOAuth {
             issuer: "https://issuer".into(),
             jwks: "https://issuer/jwks".into(),
+            token_endpoint: None,
             audiences: vec!["api".into()],
             clients: Vec::new(),
         };

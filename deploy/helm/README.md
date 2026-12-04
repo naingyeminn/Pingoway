@@ -145,6 +145,52 @@ helm install edge pingoway-data-plane \
 
 Remote data planes can use an external control-plane address and mTLS Secret.
 
+## Disconnected data planes
+
+Set `snapshot.enabled=true` to serve a signed `pgwctl` artifact instead of
+streaming from a control plane. The control-plane address and TLS settings are
+ignored in this mode.
+
+```yaml
+dataPlane:
+  gateway: edge
+  snapshot:
+    enabled: true
+    existingConfigMap: pingoway-snapshot   # or existingClaim for >1 MiB
+    existingPublicKeySecret: pingoway-snapshot-key
+    publicKeyKey: pgwctl.pub
+    pollSeconds: 5
+  oidcCa:
+    existingSecret: keycloak-ca
+  # tokenCa:
+  #   existingSecret: keycloak-token-ca
+  token:
+    corsOrigins: ["https://portal.example.com"]
+    rps: 10
+```
+
+```bash
+kubectl -n pingoway create configmap pingoway-snapshot \
+  --from-file=snapshot.json=artifact/snapshot.json \
+  --from-file=snapshot.json.sig=artifact/snapshot.json.sig
+kubectl -n pingoway create secret generic pingoway-snapshot-key \
+  --from-file=pgwctl.pub=keys/pgwctl.pub
+```
+
+When the data plane serves `/token`, disable the ingress Keycloak shortcut so
+the exact `/token` route does not shadow it:
+
+```yaml
+ingress:
+  routes:
+    apiToken:
+      enabled: false
+```
+
+The data plane can also terminate client TLS with `listenerTls.enabled=true`;
+set `service.exposeHttp=false` to publish only the HTTPS port. See
+[Disconnected data planes](../../docs/disconnected.md) for the full workflow.
+
 ## CRD upgrades
 
 Helm does not upgrade `crds/` on `helm upgrade`. Before upgrading Pingoway:

@@ -249,6 +249,7 @@ impl AppState {
             CompiledOAuth {
                 issuer: options.issuer.clone(),
                 jwks: options.jwks.clone(),
+                token_endpoint: Some(options.token_endpoint.clone()),
                 audiences: vec![options.audience.clone()],
                 clients,
             },

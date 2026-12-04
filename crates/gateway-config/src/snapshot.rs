@@ -8,8 +8,9 @@ use crate::spec::LbAlgorithm;
 /// snapshots it does not understand instead of guessing. Optional fields that
 /// older data planes can safely ignore do not require a bump.
 ///
-/// v4 adds catalog subscription grants.
-pub const SCHEMA_VERSION: u32 = 5;
+/// v5 adds catalog subscription grants.
+/// v6 adds the OAuth token endpoint proxied by the data plane.
+pub const SCHEMA_VERSION: u32 = 6;
 
 /// The immutable artifact distributed to data planes.
 ///
@@ -220,6 +221,9 @@ pub struct CompiledOAuth {
     pub issuer: String,
     /// JWKS URL reachable from data planes.
     pub jwks: String,
+    /// Token endpoint exposed through the data plane's `/token` route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_endpoint: Option<String>,
     /// Accepted `aud` values.
     pub audiences: Vec<String>,
     /// Keycloak clients mapped to consumers, sorted by client id.

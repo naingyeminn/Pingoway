@@ -26,6 +26,10 @@ impl SnapshotStore {
         self.current.load_full()
     }
 
+    pub fn gateway(&self) -> &str {
+        &self.gateway
+    }
+
     pub fn apply(&self, snapshot: CompiledSnapshot) {
         self.current.store(Arc::new(snapshot));
     }
@@ -42,7 +46,7 @@ impl SnapshotStore {
             return Ok(false);
         }
 
-        let bytes = std::fs::read(&path)?;
+        let bytes = crate::signature::read_bounded(&path)?;
         let snapshot = CompiledSnapshot::from_bytes(&bytes)?;
 
         if snapshot.schema_version != SCHEMA_VERSION {

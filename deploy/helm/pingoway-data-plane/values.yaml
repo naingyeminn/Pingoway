@@ -14,9 +14,60 @@ imagePullPolicy: IfNotPresent
 imagePullSecrets: []
 replicas: 2
 
+# Disconnected mode: serve a signed snapshot produced by `pgwctl` instead of
+# streaming revisions from a control plane. The `controlPlane` settings above
+# are ignored while this is enabled.
+snapshot:
+  enabled: false
+  # Mount a ConfigMap (small snapshots) or an existing PVC (large snapshots).
+  # Exactly one is required. Both must contain `snapshot.json` and its
+  # signature; the PVC layout is up to the operator.
+  existingConfigMap: ""
+  existingClaim: ""
+  mountPath: /etc/pingoway-snapshot
+  snapshotFile: snapshot.json
+  signatureFile: snapshot.json.sig
+  # Public key used to verify the artifact. Provide the base64 key inline so
+  # the chart can create the Secret, or reference one that already exists.
+  publicKey: ""
+  existingPublicKeySecret: ""
+  publicKeyKey: pgwctl.pub
+  requireSignature: true
+  pollSeconds: 5
+
+# Extra CA used for Keycloak OIDC discovery, JWKS and `/token` upstreams.
+oidcCa:
+  existingSecret: ""
+  key: ca.crt
+
+# Optional separate CA for the `/token` upstream. Leave empty to reuse oidcCa
+# through the environment fallback.
+tokenCa:
+  existingSecret: ""
+  key: ca.crt
+
+# `/token` reverse proxy to Keycloak.
+token:
+  # Browser origins allowed to call `/token`. Empty disables CORS headers.
+  corsOrigins: []
+  # Per-client-IP requests per second. `0` disables the limit.
+  rps: 10
+
 service:
   type: LoadBalancer
   port: 80
+  # When listenerTls is enabled, set this to false to expose only HTTPS.
+  exposeHttp: true
+
+# Client-facing TLS terminated by the data plane itself. This is separate from
+# `tls`, which secures the control-plane gRPC stream.
+listenerTls:
+  enabled: false
+  existingSecret: data-plane-tls
+  certKey: tls.crt
+  keyKey: tls.key
+  containerPort: 8443
+  servicePort: 443
 
 metrics:
   enabled: true

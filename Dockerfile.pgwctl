@@ -1,0 +1,36 @@
+# syntax=docker/dockerfile:1.7
+# Build a fully static musl `pgwctl`:
+#   docker build -f Dockerfile.pgwctl -t pingoway/pgwctl:1.1.0 .
+#
+# The runtime is scratch, so the image contains only the binary and nothing it
+# must link against. Public TLS roots are embedded by rustls (webpki-roots);
+# private CAs are passed with --ca-file / PINGOWAY_*_CA at run time.
+FROM rust:alpine AS build
+WORKDIR /src
+
+# ring (rustls' crypto backend) compiles C and assembly; build-base provides
+# gcc, musl-dev and make. cmake is present for workspace members that are not
+# built here but are still part of dependency resolution.
+RUN apk add --no-cache build-base cmake perl ca-certificates
+
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY proto ./proto
+
+RUN --mount=type=cache,target=/usr/local/cargo/registry,id=cargo-registry \
+    --mount=type=cache,target=/src/target,id=cargo-target \
+    cargo build --release --locked -p pgwctl --bin pgwctl \
+    && strip target/release/pgwctl \
+    && cp target/release/pgwctl /usr/local/bin/pgwctl
+
+# Prove the binary has no dynamic dependencies before shipping it.
+RUN if readelf -d /usr/local/bin/pgwctl 2>/dev/null | grep -q NEEDED; then \
+        echo "pgwctl is dynamically linked" >&2; \
+        exit 1; \
+    fi
+
+FROM scratch
+COPY --from=build /usr/local/bin/pgwctl /usr/local/bin/pgwctl
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/pgwctl"]

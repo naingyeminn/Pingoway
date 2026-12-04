@@ -1,0 +1,52 @@
+# Disconnected data-plane values.
+#
+#   kubectl -n pingoway create configmap pingoway-snapshot \
+#     --from-file=snapshot.json=artifact/snapshot.json \
+#     --from-file=snapshot.json.sig=artifact/snapshot.json.sig
+#   kubectl -n pingoway create secret generic pingoway-snapshot-key \
+#     --from-file=pgwctl.pub=keys/pgwctl.pub
+#   helm upgrade --install pingoway-data-plane deploy/helm/pingoway-data-plane \
+#     -n pingoway -f deploy/disconnected/values-helm.yaml
+
+gateway: edge
+replicas: 2
+
+# No control plane is reachable; the snapshot is the only config source.
+snapshot:
+  enabled: true
+  existingConfigMap: pingoway-snapshot
+  # Use existingClaim instead for snapshots larger than a ConfigMap's 1 MiB:
+  # existingClaim: pingoway-snapshot
+  existingPublicKeySecret: pingoway-snapshot-key
+  publicKeyKey: pgwctl.pub
+  requireSignature: true
+  pollSeconds: 5
+
+# Keycloak discovery/JWKS/token use a private CA.
+# oidcCa:
+#   existingSecret: keycloak-ca
+#   key: ca.crt
+# tokenCa:
+#   existingSecret: keycloak-token-ca
+#   key: ca.crt
+
+token:
+  corsOrigins:
+    - https://portal.example.com
+  rps: 10
+
+service:
+  type: LoadBalancer
+  port: 80
+  # Set to false with listenerTls to publish only the HTTPS port.
+  exposeHttp: true
+
+# Optional client-facing TLS terminated by the data plane. The chart also
+# exposes plain HTTP unless service.exposeHttp is false.
+# listenerTls:
+#   enabled: true
+#   existingSecret: data-plane-tls
+#   certKey: tls.crt
+#   keyKey: tls.key
+#   containerPort: 8443
+#   servicePort: 443
