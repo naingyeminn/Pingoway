@@ -37,6 +37,7 @@ import {
   type PolicyKind,
   type PolicySpec,
   type Readiness,
+  type RevisionDetail,
   type RouteSpec,
   type SessionInfo,
   type SpecBundle,
@@ -562,12 +563,26 @@ function PublisherApp() {
 
   async function rollback(revision: string) {
     if (!selected) return;
+
+    setBusy(true);
+    let preview: RevisionDetail;
+    try {
+      preview = await api.getRevision(NAMESPACE, selected, revision);
+    } catch (err) {
+      report(err);
+      return;
+    } finally {
+      setBusy(false);
+    }
+
     const ok = await confirm({
-      title: "Roll back this revision?",
+      title: `Review rollback to ${revision}`,
       description:
-        `Serve ${revision} again as a new revision and restore its routes, ` +
-        "upstreams, and policies to the draft. Unsaved changes will be discarded.",
-      confirmLabel: "Roll back",
+        "Rolling back publishes this bundle as a new revision and restores it " +
+        "to the draft. Unsaved changes will be discarded.",
+      details: <RevisionPreview revision={preview} draft={bundle} />,
+      confirmLabel: "Roll back and publish",
+      tone: "danger",
     });
     if (!ok) return;
 
@@ -5078,6 +5093,115 @@ function policyChangeTitle(changes: PolicyChanges): string {
   ]
     .filter(Boolean)
     .join("; ");
+}
+
+type SectionDiff = {
+  added: string[];
+  removed: string[];
+  changed: string[];
+};
+
+function diffById<T extends { id: string }>(
+  current: T[],
+  target: T[],
+): SectionDiff {
+  const currentById = new Map(current.map((item) => [item.id, item]));
+  const targetById = new Map(target.map((item) => [item.id, item]));
+  const added: string[] = [];
+  const removed: string[] = [];
+  const changed: string[] = [];
+
+  for (const [id, item] of targetById) {
+    const previous = currentById.get(id);
+    if (!previous) added.push(id);
+    else if (JSON.stringify(previous) !== JSON.stringify(item)) changed.push(id);
+  }
+  for (const id of currentById.keys()) {
+    if (!targetById.has(id)) removed.push(id);
+  }
+  return { added, removed, changed };
+}
+
+function diffLabel(diff: SectionDiff): string {
+  return [
+    diff.added.length ? `+${diff.added.length}` : "",
+    diff.removed.length ? `-${diff.removed.length}` : "",
+    diff.changed.length ? `~${diff.changed.length}` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+function diffTitle(diff: SectionDiff): string {
+  return (
+    [
+      diff.added.length ? `added: ${diff.added.join(", ")}` : "",
+      diff.removed.length ? `removed: ${diff.removed.join(", ")}` : "",
+      diff.changed.length ? `changed: ${diff.changed.join(", ")}` : "",
+    ]
+      .filter(Boolean)
+      .join("; ") || "No changes"
+  );
+}
+
+function RevisionDiffRow({
+  label,
+  diff,
+}: {
+  label: string;
+  diff: SectionDiff;
+}) {
+  return (
+    <div className="revision-diff-row" title={diffTitle(diff)}>
+      <span>{label}</span>
+      <span className="mono">{diffLabel(diff) || "no changes"}</span>
+    </div>
+  );
+}
+
+function RevisionPreview({
+  revision,
+  draft,
+}: {
+  revision: RevisionDetail;
+  draft: SpecBundle;
+}) {
+  const routes = diffById(draft.routes, revision.bundle.routes);
+  const upstreams = diffById(draft.upstreams, revision.bundle.upstreams);
+  const policies = diffById(draft.policies, revision.bundle.policies);
+
+  return (
+    <div className="revision-preview">
+      <div className="muted small">
+        {revision.author || "unknown"} · {formatTime(revision.createdAt)} ·{" "}
+        <code>{revision.hash.slice(0, 12)}…</code>
+      </div>
+      {revision.message && <div className="small">{revision.message}</div>}
+      <p className="muted small">
+        Compared with the current draft. Rolling back replaces the draft and
+        publishes this bundle as a new revision.
+      </p>
+      <div className="revision-diff-grid">
+        <RevisionDiffRow label="Routes" diff={routes} />
+        <RevisionDiffRow label="Upstreams" diff={upstreams} />
+        <RevisionDiffRow label="Policies" diff={policies} />
+      </div>
+      <details className="advanced">
+        <summary>Full revision config</summary>
+        <pre className="revision-json">
+          {JSON.stringify(
+            {
+              routes: revision.bundle.routes,
+              upstreams: revision.bundle.upstreams,
+              policies: revision.bundle.policies,
+            },
+            null,
+            2,
+          )}
+        </pre>
+      </details>
+    </div>
+  );
 }
 
 function isDnsLabel(value: string): boolean {

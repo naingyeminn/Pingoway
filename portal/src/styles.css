@@ -693,6 +693,45 @@ h3 {
   font-size: 12px;
 }
 
+.revision-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.revision-diff-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.revision-diff-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.revision-diff-row .mono {
+  color: var(--text);
+}
+
+.revision-json {
+  max-height: 240px;
+  margin: 0;
+  padding: 10px;
+  overflow: auto;
+  border-radius: 6px;
+  background: #0b0e14;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
 .badge {
   font-size: 10px;
   text-transform: uppercase;

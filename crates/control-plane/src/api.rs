@@ -65,7 +65,7 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
         )
         .route(
             "/v1/namespaces/{ns}/gateways/{gw}/revisions/{revision}",
-            delete(delete_revision),
+            get(get_revision).delete(delete_revision),
         )
         .route("/v1/namespaces/{ns}/gateways/{gw}/snapshot", get(snapshot))
         .route(
@@ -1193,6 +1193,44 @@ async fn update_gateway_settings(
         &updated,
         state.settings.revision_limit,
     )))
+}
+
+async fn get_revision(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((ns, gw, revision_name)): Path<(String, String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_namespace(&state, &ns)?;
+    auth.require(Role::Viewer)?;
+
+    let revision = state
+        .revision_api()
+        .get(&revision_name)
+        .await
+        .map_err(|_| ApiError::not_found(format!("revision `{revision_name}` not found")))?;
+
+    if revision.spec.gateway != gw {
+        return Err(ApiError::not_found(format!(
+            "revision `{revision_name}` does not belong to gateway `{gw}`"
+        )));
+    }
+
+    let bundle = if auth.0.has(Role::Editor) {
+        revision.spec.bundle.clone()
+    } else {
+        redact_bundle(&revision.spec.bundle)
+    };
+
+    Ok(Json(json!({
+        "name": revision.metadata.name,
+        "sequence": revision.spec.sequence,
+        "hash": revision.spec.hash,
+        "message": revision.spec.message,
+        "author": revision.spec.author,
+        "createdAt": revision.spec.created_at,
+        "policies": revision.spec.bundle.policies.len(),
+        "bundle": bundle,
+    })))
 }
 
 async fn delete_revision(

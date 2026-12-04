@@ -11,6 +11,7 @@ import type {
   Identity,
   Readiness,
   ReimportResult,
+  RevisionDetail,
   SessionInfo,
   SpecBundle,
   SpecDiff,
@@ -322,6 +323,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ message, pruneOldest }),
     });
+  },
+
+  getRevision(namespace: string, name: string, revision: string) {
+    return request<RevisionDetail>(
+      `/v1/namespaces/${enc(namespace)}/gateways/${enc(name)}/revisions/${enc(revision)}`,
+    );
   },
 
   deleteRevision(namespace: string, name: string, revision: string) {

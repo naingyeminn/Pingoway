@@ -243,6 +243,10 @@ export interface RevisionSummary {
   policyChanges?: PolicyChanges;
 }
 
+export interface RevisionDetail extends RevisionSummary {
+  bundle: SpecBundle;
+}
+
 export interface GatewayDetail {
   gateway: GatewaySummary;
   bundle: SpecBundle;

@@ -60,7 +60,7 @@ groups gets the union of their realm roles.
 | POST | `/v1/namespaces/{ns}/gateways/{gw}/validate` | compile without saving |
 | POST | `/v1/namespaces/{ns}/gateways/{gw}/publish` | freeze a revision and serve it (`pruneOldest` opt-in) |
 | GET | `/v1/namespaces/{ns}/gateways/{gw}/revisions` | history |
-| DELETE | `/v1/namespaces/{ns}/gateways/{gw}/revisions/{rev}` | delete a non-active revision |
+| GET/DELETE | `/v1/namespaces/{ns}/gateways/{gw}/revisions/{rev}` | frozen bundle (legacy `api_key` values redacted below editor) / delete a non-active revision |
 | POST | `/v1/namespaces/{ns}/gateways/{gw}/rollback/{rev}` | publish the old bundle as a new revision; restore the draft |
 | GET | `/v1/namespaces/{ns}/gateways/{gw}/snapshot` | the compiled artifact (editor+) |
 | POST | `/v1/namespaces/{ns}/gateways/{gw}/validate-upstream` | dial an endpoint (`host`, `port`) before publishing; loopback, link-local and metadata addresses are refused |
@@ -152,6 +152,16 @@ POST /v1/namespaces/{ns}/gateways/{gw}/rollback/{rev}
 The response includes the new `revision`, `sequence`, `hash`, `rolledBackTo`,
 and `activeRevision` (the new revision name, kept for older clients). The
 selected revision remains in history.
+
+The portal previews the rollback before publishing it. Fetch the frozen bundle
+with:
+
+```http
+GET /v1/namespaces/{ns}/gateways/{gw}/revisions/{rev}
+```
+
+The response contains the revision metadata and its `bundle`. Callers below
+`editor` receive the bundle with legacy `api_key` values redacted.
 
 ## Revision retention
 
