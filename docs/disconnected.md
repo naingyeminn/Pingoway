@@ -276,6 +276,67 @@ Add the TLS listener only when the data plane itself terminates client TLS:
 HTTP stays enabled on `PINGOWAY_PROXY_ADDR`; publish only the TLS port if
 clients must not use plaintext.
 
+### Compose with a local Keycloak
+
+The example also ships a lab Keycloak and Postgres:
+
+- `deploy/disconnected/docker-compose.keycloak.yaml`
+- `deploy/disconnected/keycloak/pingoway-realm.json`
+- `deploy/disconnected/auth.keycloak.yaml`
+- `deploy/disconnected/revision.keycloak.yaml`
+
+Compile the snapshot with the internal issuer and explicit endpoints. The host
+cannot resolve the Compose service name, so use `--no-discovery`:
+
+```bash
+pgwctl keygen --out keys
+
+pgwctl compile \
+  --revision deploy/disconnected/revision.keycloak.yaml \
+  --auth deploy/disconnected/auth.keycloak.yaml \
+  --signing-key keys/pgwctl.key \
+  --out artifact \
+  --no-discovery
+```
+
+Then start the stack:
+
+```bash
+docker compose \
+  -f deploy/disconnected/docker-compose.yaml \
+  -f deploy/disconnected/docker-compose.keycloak.yaml \
+  up -d
+```
+
+If you are testing a locally built data-plane image, set the tag:
+
+```bash
+PINGOWAY_VERSION=dev docker compose \
+  -f deploy/disconnected/docker-compose.yaml \
+  -f deploy/disconnected/docker-compose.keycloak.yaml \
+  up -d
+```
+
+| Endpoint | Value |
+| --- | --- |
+| Issuer | `http://localhost:8081/iam/realms/pingoway` |
+| Host admin console | `http://localhost:8081/iam/admin` |
+| Admin user | `admin` / `admin` |
+| Client | `pingoway-consumer-acme` |
+| Client secret | `acme-secret` |
+| Audience | `pingoway-api` |
+
+Keycloak imports `keycloak/pingoway-realm.json` only into an empty database. To
+re-import after editing the realm, run the same Compose command with `down -v`
+first. The admin password and client secret are dev-only.
+
+The realm file name must match the realm name for `--import-realm`:
+`pingoway` → `pingoway-realm.json`.
+
+The data plane fetches JWKS and token requests through the internal
+`keycloak:8080` service name, so the issuer can remain the host-facing
+`localhost:8081` URL. Clients still use the data plane's `/token`.
+
 ### Kubernetes
 
 Create the snapshot ConfigMap and install the data-plane chart with snapshot

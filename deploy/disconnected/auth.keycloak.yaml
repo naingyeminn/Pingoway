@@ -1,0 +1,14 @@
+# Auth file for the local Compose Keycloak.
+#
+# The issuer is the host-facing URL, so tokens and the admin console use
+# localhost:8081. The data plane fetches JWKS/tokens through the internal
+# `keycloak` service name, which only resolves inside the Compose network.
+# `pgwctl` runs on the host, so compile with --no-discovery.
+oauth:
+  issuer: http://localhost:8081/iam/realms/pingoway
+  jwks: http://keycloak:8080/iam/realms/pingoway/protocol/openid-connect/certs
+  tokenEndpoint: http://keycloak:8080/iam/realms/pingoway/protocol/openid-connect/token
+  audiences: ["pingoway-api"]
+  clients:
+    - clientId: pingoway-consumer-acme
+      consumer: acme

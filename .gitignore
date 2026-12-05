@@ -1,5 +1,7 @@
 /target
 /data
+/artifact
+/keys
 portal/node_modules
 portal/dist
 *.pid

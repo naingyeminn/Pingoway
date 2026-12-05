@@ -1,0 +1,45 @@
+# Revision for the self-contained Compose stack.
+#
+# The upstream is the `demo` nginx service from
+# docker-compose.keycloak.yaml. The route has no `host`, so localhost:8000 and
+# the `demo` service work without a Host header.
+apiVersion: gateway.pingoway.dev/v1alpha1
+kind: ConfigRevision
+metadata:
+  name: edge-compose
+  namespace: pingoway
+spec:
+  gateway: edge
+  sequence: 1
+  bundle:
+    upstreams:
+      - id: demo
+        endpoints:
+          - host: demo
+            port: 80
+        tls: false
+        lb: round_robin
+    policies:
+      - id: auth
+        kind: consumer_auth
+        config:
+          methods: ["oauth2"]
+          subscriptions: false
+          consumers: ["acme"]
+    routes:
+      - id: demo
+        pathPrefix: /
+        methods: ["GET", "HEAD", "POST"]
+        priority: 0
+        upstream: demo
+        stripPrefix: false
+        policies: ["auth"]
+      # Unauthenticated health route for compose healthchecks. Strip the
+      # prefix so nginx serves its root document.
+      - id: health
+        pathPrefix: /health
+        methods: ["GET", "HEAD"]
+        priority: 10
+        upstream: demo
+        stripPrefix: true
+        policies: []

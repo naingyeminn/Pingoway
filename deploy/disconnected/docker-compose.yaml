@@ -1,9 +1,13 @@
 # Example: run a disconnected data plane next to a local Keycloak.
 #
 #   pgwctl keygen --out keys
-#   pgwctl compile --revision revision.yaml --auth auth.yaml \
-#     --signing-key keys/pgwctl.key --out artifact
-#   docker compose -f deploy/disconnected/docker-compose.yaml up
+#   pgwctl compile --revision revision.keycloak.yaml \
+#     --auth auth.keycloak.yaml \
+#     --signing-key keys/pgwctl.key --out artifact --no-discovery
+#   docker compose \
+#     -f deploy/disconnected/docker-compose.yaml \
+#     -f deploy/disconnected/docker-compose.keycloak.yaml \
+#     up -d
 #
 # Adjust PINGOWAY_GATEWAY and the ports for your environment.
 services:
