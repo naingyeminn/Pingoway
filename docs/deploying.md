@@ -104,8 +104,8 @@ Notes:
 
 ## Images
 
-Local builds use `pingoway/control-plane:1.0.2`, `pingoway/data-plane:1.0.2`, and
-`pingoway/portal:1.0.2`. Point the manifests at a registry instead if you are not
+Local builds use `pingoway/control-plane:1.0.3`, `pingoway/data-plane:1.0.3`, and
+`pingoway/portal:1.0.3`. Point the manifests at a registry instead if you are not
 using kind.
 
 CI (`.github/workflows/ci.yml`) tests the workspace and publishes three images to
@@ -122,7 +122,7 @@ ghcr.io/naingyeminn/pingoway-portal
 | pull request with source changes | tests, builds all three images, does not push |
 | docs/scripts/deploy-only change | no workflow run |
 | push to `main` | tests, pushes `main`, `sha-…`, and `latest` |
-| push a `v*` tag | tests, pushes the semver tags (`1.0.2`, `1.0`, `1`), `sha-…`, and `latest` |
+| push a `v*` tag | tests, pushes the semver tags (`1.0.3`, `1.0`, `1`), `sha-…`, and `latest` |
 | manual dispatch | builds; add `publish=true` to push branch-tagged images |
 
 Path filters keep docs, scripts, and deploy-only changes from rebuilding

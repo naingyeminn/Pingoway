@@ -2,8 +2,8 @@ apiVersion: v2
 name: pingoway-stack
 description: Pingoway single-cluster stack
 type: application
-version: 1.0.2
-appVersion: "1.0.2"
+version: 1.0.3
+appVersion: "1.0.3"
 
 dependencies:
   # Cluster-scoped operators. Enabled by values-kind.yaml; leave disabled when
@@ -26,21 +26,21 @@ dependencies:
 
   - name: pingoway-control-plane
     alias: controlPlane
-    version: 1.0.2
+    version: 1.0.3
     repository: file://../pingoway-control-plane
     condition: controlPlane.enabled
   - name: pingoway-keycloak
     alias: keycloak
-    version: 1.0.2
+    version: 1.0.3
     repository: file://../pingoway-keycloak
     condition: keycloak.enabled
   - name: pingoway-data-plane
     alias: dataPlane
-    version: 1.0.2
+    version: 1.0.3
     repository: file://../pingoway-data-plane
     condition: dataPlane.enabled
   - name: pingoway-ingress
     alias: ingress
-    version: 1.0.2
+    version: 1.0.3
     repository: file://../pingoway-ingress
     condition: ingress.enabled

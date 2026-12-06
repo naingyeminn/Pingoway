@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 CLUSTER="${CLUSTER:-pingoway}"
 NS="${NS:-pingoway}"
 TOKEN="${TOKEN:-dev-token}"
-TAG="1.0.2"
+TAG="1.0.3"
 
 for bin in docker kubectl kind curl jq; do
   command -v "$bin" >/dev/null || { echo "missing required command: $bin" >&2; exit 1; }
