@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # Build from the repository root:
-#   docker build -f Dockerfile.control-plane -t pingoway/control-plane:1.0.3 .
+#   docker build -f Dockerfile.control-plane -t ghcr.io/naingyeminn/pingoway-control-plane:1.0.4 .
 FROM rust:bookworm AS build
 WORKDIR /src
 

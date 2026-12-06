@@ -12,7 +12,7 @@
 # Adjust PINGOWAY_GATEWAY and the ports for your environment.
 services:
   data-plane:
-    image: ghcr.io/naingyeminn/pingoway-data-plane:${PINGOWAY_VERSION:-1.0.3}
+    image: ghcr.io/naingyeminn/pingoway-data-plane:${PINGOWAY_VERSION:-1.0.4}
     restart: unless-stopped
     environment:
       PINGOWAY_MODE: file

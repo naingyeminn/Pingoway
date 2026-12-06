@@ -264,7 +264,7 @@ kubectl diff -k deploy/overlays/prod   # review
 kubectl apply -k deploy/overlays/prod
 ```
 
-The overlay pins `1.0.3`, which exists only after a `v1.0.3` tag has been built.
+The overlay pins `1.0.4`, which exists only after a `v1.0.4` tag has been built.
 Set `newTag` to a tag that is actually in GHCR (or use `main`) before applying,
 otherwise the pods stay in `ImagePullBackOff`.
 
@@ -394,8 +394,7 @@ For immutable deployments, pin by digest:
 
 ```yaml
 images:
-  - name: pingoway/data-plane
-    newName: ghcr.io/naingyeminn/pingoway-data-plane
+  - name: ghcr.io/naingyeminn/pingoway-data-plane
     digest: sha256:…
 ```
 

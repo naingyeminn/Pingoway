@@ -1,6 +1,6 @@
 .PHONY: fmt check test build portal crds run-control run-data \
 	kind-up kind-forward kind-down kind-status metallb oidc-demo keycloak-demo keycloak-config keycloak-prod bff-demo consumer-demo oauth-demo gateway-ingress ingress-smoke subscription-demo consumer-self-service-demo revision-limit-demo openapi-demo mtls-demo path-param-demo versioning-demo \
-	helm-crds helm-deps helm-lint helm-template \
+	helm-crds helm-deps helm-lint helm-template helm-install \
 	poc-up prod-up overlay-diff
 
 fmt:
@@ -26,16 +26,22 @@ helm-crds:
 	cp deploy/crds/*.yaml deploy/helm/pingoway-stack/crds/
 
 helm-deps:
+	helm dependency update deploy/helm/pingoway-operators
 	helm dependency update deploy/helm/pingoway-stack
 
 helm-lint:
-	for chart in control-plane data-plane keycloak ingress stack; do \
+	for chart in control-plane data-plane keycloak ingress operators stack; do \
 		helm lint deploy/helm/pingoway-$$chart; \
 	done
 
 helm-template:
+	helm template pingoway-operators deploy/helm/pingoway-operators \
+		-n pingoway-operators >/dev/null
 	helm template pingoway deploy/helm/pingoway-stack -n pingoway \
 		-f deploy/helm/pingoway-stack/values-kind.yaml >/dev/null
+
+helm-install:
+	./scripts/install-helm-stack.sh
 
 run-control:
 	PINGOWAY_NAMESPACE=default PINGOWAY_PORTAL_TOKEN=dev cargo run -p control-plane

@@ -60,7 +60,7 @@ spec:
       {{- end }}
       containers:
         - name: data-plane
-          image: {{ .Values.image }}
+          image: {{ include "pingoway-data-plane.image" . }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           ports:
             - name: proxy

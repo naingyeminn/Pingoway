@@ -2,15 +2,7 @@ global:
   domain: example.com
   portalHost: ""
   apiHost: ""
-
-# Production profiles normally use operators managed outside this release
-# (OLM, a platform team, or scripts/install-keycloak-operators.sh).
-cloudnativePg:
-  enabled: false
-keycloakOperator:
-  enabled: false
-envoyGateway:
-  enabled: false
+  imageRegistry: ghcr.io/naingyeminn
 
 controlPlane:
   enabled: true

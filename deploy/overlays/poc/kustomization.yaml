@@ -8,14 +8,11 @@ resources:
   - ../../base
 
 images:
-  - name: pingoway/control-plane
-    newName: ghcr.io/naingyeminn/pingoway-control-plane
+  - name: ghcr.io/naingyeminn/pingoway-control-plane
     newTag: latest
-  - name: pingoway/data-plane
-    newName: ghcr.io/naingyeminn/pingoway-data-plane
+  - name: ghcr.io/naingyeminn/pingoway-data-plane
     newTag: latest
-  - name: pingoway/portal
-    newName: ghcr.io/naingyeminn/pingoway-portal
+  - name: ghcr.io/naingyeminn/pingoway-portal
     newTag: latest
 
 # latest is mutable, so re-pull on every pod start.

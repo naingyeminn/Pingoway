@@ -2,45 +2,27 @@ apiVersion: v2
 name: pingoway-stack
 description: Pingoway single-cluster stack
 type: application
-version: 1.0.3
-appVersion: "1.0.3"
+version: 1.0.4
+appVersion: "1.0.4"
 
 dependencies:
-  # Cluster-scoped operators. Enabled by values-kind.yaml; leave disabled when
-  # the cluster already has them.
-  - name: cloudnative-pg
-    alias: cloudnativePg
-    version: 0.27.0
-    repository: https://cloudnative-pg.github.io/charts
-    condition: cloudnativePg.enabled
-  - name: keycloak-operator-helm
-    alias: keycloakOperator
-    version: 26.8.2
-    repository: oci://quay.io/keycloak
-    condition: keycloakOperator.enabled
-  - name: gateway-helm
-    alias: envoyGateway
-    version: v1.10.0
-    repository: oci://docker.io/envoyproxy
-    condition: envoyGateway.enabled
-
   - name: pingoway-control-plane
     alias: controlPlane
-    version: 1.0.3
+    version: 1.0.4
     repository: file://../pingoway-control-plane
     condition: controlPlane.enabled
   - name: pingoway-keycloak
     alias: keycloak
-    version: 1.0.3
+    version: 1.0.4
     repository: file://../pingoway-keycloak
     condition: keycloak.enabled
   - name: pingoway-data-plane
     alias: dataPlane
-    version: 1.0.3
+    version: 1.0.4
     repository: file://../pingoway-data-plane
     condition: dataPlane.enabled
   - name: pingoway-ingress
     alias: ingress
-    version: 1.0.3
+    version: 1.0.4
     repository: file://../pingoway-ingress
     condition: ingress.enabled

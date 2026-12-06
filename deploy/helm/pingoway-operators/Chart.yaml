@@ -1,0 +1,23 @@
+apiVersion: v2
+name: pingoway-operators
+description: Cluster-scoped operators required by the Pingoway stack
+type: application
+version: 1.0.4
+appVersion: "1.0.4"
+
+dependencies:
+  - name: cloudnative-pg
+    alias: cloudnativepg
+    version: 0.27.0
+    repository: https://cloudnative-pg.github.io/charts
+    condition: cloudnativepg.enabled
+  - name: keycloak-operator-helm
+    alias: keycloakoperator
+    version: 26.8.2
+    repository: oci://quay.io/keycloak
+    condition: keycloakoperator.enabled
+  - name: gateway-helm
+    alias: envoygateway
+    version: v1.10.0
+    repository: oci://docker.io/envoyproxy
+    condition: envoygateway.enabled

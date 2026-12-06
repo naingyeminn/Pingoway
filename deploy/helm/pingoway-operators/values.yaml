@@ -1,0 +1,31 @@
+# Cluster-scoped operators for Pingoway.
+#
+# Install this chart as its own release before installing pingoway-stack:
+#
+#   helm upgrade --install pingoway-operators deploy/helm/pingoway-operators \
+#     -n pingoway-operators --create-namespace --wait
+#   helm upgrade --install pingoway deploy/helm/pingoway-stack \
+#     -n api-gateway --create-namespace \
+#     -f deploy/helm/pingoway-stack/values-kind.yaml
+#
+# Existing clusters that already run these operators can skip this chart.
+cloudnativepg:
+  enabled: true
+  # The CNPG operator finds its own Deployment by the label
+  # app.kubernetes.io/name=cloudnative-pg; the subchart alias would otherwise
+  # change that label to `cloudnativepg`.
+  nameOverride: cloudnative-pg
+  crds:
+    create: true
+  config:
+    clusterWide: true
+
+keycloakoperator:
+  enabled: true
+  crds:
+    enabled: true
+
+envoygateway:
+  enabled: true
+  crds:
+    enabled: true

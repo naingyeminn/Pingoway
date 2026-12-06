@@ -13,15 +13,12 @@ resources:
 # Pin a release tag or digest. The sample uses the repository version; replace
 # it with the tag published by the image workflow.
 images:
-  - name: pingoway/control-plane
-    newName: ghcr.io/naingyeminn/pingoway-control-plane
-    newTag: 1.0.3
-  - name: pingoway/data-plane
-    newName: ghcr.io/naingyeminn/pingoway-data-plane
-    newTag: 1.0.3
-  - name: pingoway/portal
-    newName: ghcr.io/naingyeminn/pingoway-portal
-    newTag: 1.0.3
+  - name: ghcr.io/naingyeminn/pingoway-control-plane
+    newTag: 1.0.4
+  - name: ghcr.io/naingyeminn/pingoway-data-plane
+    newTag: 1.0.4
+  - name: ghcr.io/naingyeminn/pingoway-portal
+    newTag: 1.0.4
 
 patches:
   # Remove PoC-only resources and the baked placeholder Secret.

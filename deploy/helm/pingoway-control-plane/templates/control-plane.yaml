@@ -105,7 +105,7 @@ spec:
               {{- include "pingoway-control-plane.controlPlaneSelectorLabels" . | nindent 14 }}
       containers:
         - name: control-plane
-          image: {{ .Values.image }}
+          image: {{ include "pingoway-control-plane.image" . }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           ports:
             - name: http

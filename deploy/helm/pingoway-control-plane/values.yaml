@@ -3,9 +3,16 @@ global:
   portalHost: ""
   apiHost: ""
   portalTitle: Pingoway
+  # Registry for Pingoway images. Override for a mirror.
+  imageRegistry: ghcr.io/naingyeminn
 
 fullnameOverride: ""
-image: pingoway/control-plane:1.0.3
+image:
+  repository: pingoway-control-plane
+  # Empty uses .Chart.AppVersion.
+  tag: ""
+  # Optional immutable digest; takes precedence over tag.
+  digest: ""
 imagePullPolicy: IfNotPresent
 imagePullSecrets: []
 replicas: 2
@@ -101,7 +108,10 @@ portal:
   # global.portalTitle, then "Pingoway".
   title: ""
   controlPlaneUpstream: ""
-  image: pingoway/portal:1.0.3
+  image:
+    repository: pingoway-portal
+    tag: ""
+    digest: ""
   imagePullPolicy: IfNotPresent
   replicas: 1
   resources:

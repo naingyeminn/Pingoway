@@ -1,5 +1,9 @@
 fullnameOverride: ""
 
+global:
+  # Registry for Pingoway images. Override for a mirror.
+  imageRegistry: ghcr.io/naingyeminn
+
 gateway: edge
 controlPlane:
   # Empty derives http://control-plane:50051 or https://control-plane:50051
@@ -9,7 +13,12 @@ controlPlane:
   # the address host.
   domain: ""
 
-image: pingoway/data-plane:1.0.3
+image:
+  repository: pingoway-data-plane
+  # Empty uses .Chart.AppVersion.
+  tag: ""
+  # Optional immutable digest; takes precedence over tag.
+  digest: ""
 imagePullPolicy: IfNotPresent
 imagePullSecrets: []
 replicas: 2

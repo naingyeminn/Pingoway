@@ -29,13 +29,13 @@ container image, or build the static musl binary yourself:
 
 ```bash
 # Container (the entrypoint is /usr/local/bin/pgwctl)
-docker run --rm ghcr.io/naingyeminn/pingoway-pgwctl:1.0.3 --help
+docker run --rm ghcr.io/naingyeminn/pingoway-pgwctl:1.0.4 --help
 
 # Static musl binary from this repository
 cargo build --release --locked -p pgwctl --target x86_64-unknown-linux-musl
 
 # Or build the image
-docker build -f Dockerfile.pgwctl -t pingoway/pgwctl:1.0.3 .
+docker build -f Dockerfile.pgwctl -t ghcr.io/naingyeminn/pingoway-pgwctl:1.0.4 .
 ```
 
 When running the container, mount the working directory and pass your own UID so
@@ -43,7 +43,7 @@ written artifacts belong to you:
 
 ```bash
 docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/work" -w /work \
-  ghcr.io/naingyeminn/pingoway-pgwctl:1.0.3 \
+  ghcr.io/naingyeminn/pingoway-pgwctl:1.0.4 \
   compile --revision revision.yaml --auth auth.yaml \
   --signing-key keys/pgwctl.key --out artifact
 ```
@@ -234,7 +234,7 @@ endpoint use different CAs.
 ```yaml
 services:
   data-plane:
-    image: ghcr.io/naingyeminn/pingoway-data-plane:1.0.3
+    image: ghcr.io/naingyeminn/pingoway-data-plane:1.0.4
     environment:
       PINGOWAY_MODE: file
       PINGOWAY_GATEWAY: edge

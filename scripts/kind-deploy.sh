@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 CLUSTER="${CLUSTER:-pingoway}"
 NS="${NS:-pingoway}"
 TOKEN="${TOKEN:-dev-token}"
-TAG="1.0.3"
+TAG="1.0.4"
 
 for bin in docker kubectl kind curl jq; do
   command -v "$bin" >/dev/null || { echo "missing required command: $bin" >&2; exit 1; }
@@ -30,14 +30,14 @@ echo "==> images"
 # `ctr images import --all-platforms` then fails on missing blobs. Build plain
 # single-platform images.
 docker build --provenance=false --sbom=false \
-  -f Dockerfile.control-plane -t "pingoway/control-plane:${TAG}" .
+  -f Dockerfile.control-plane -t "ghcr.io/naingyeminn/pingoway-control-plane:${TAG}" .
 docker build --provenance=false --sbom=false \
-  -f Dockerfile.data-plane -t "pingoway/data-plane:${TAG}" .
+  -f Dockerfile.data-plane -t "ghcr.io/naingyeminn/pingoway-data-plane:${TAG}" .
 docker build --provenance=false --sbom=false \
-  -f portal/Dockerfile --build-arg "VITE_NAMESPACE=${NS}" -t "pingoway/portal:${TAG}" portal/
+  -f portal/Dockerfile --build-arg "VITE_NAMESPACE=${NS}" -t "ghcr.io/naingyeminn/pingoway-portal:${TAG}" portal/
 
 kind load docker-image --name "$CLUSTER" \
-  "pingoway/control-plane:${TAG}" "pingoway/data-plane:${TAG}" "pingoway/portal:${TAG}"
+  "ghcr.io/naingyeminn/pingoway-control-plane:${TAG}" "ghcr.io/naingyeminn/pingoway-data-plane:${TAG}" "ghcr.io/naingyeminn/pingoway-portal:${TAG}"
 
 echo "==> CRDs"
 kubectl apply -f deploy/crds/

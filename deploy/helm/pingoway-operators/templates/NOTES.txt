@@ -1,0 +1,10 @@
+The Pingoway operators are installed in namespace {{ .Release.Namespace }}.
+
+Next, install or upgrade the application release:
+
+  helm upgrade --install pingoway deploy/helm/pingoway-stack \
+    -n api-gateway --create-namespace \
+    -f deploy/helm/pingoway-stack/values-kind.yaml
+
+The application chart creates the Keycloak Cluster/Keycloak resources and the
+Envoy Gateway GatewayClass after these operators and CRDs are ready.

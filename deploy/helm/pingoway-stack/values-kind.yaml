@@ -2,14 +2,7 @@ global:
   domain: pingoway.test
   portalHost: ""
   apiHost: ""
-
-# Fresh kind/demo install: the umbrella chart owns the operators.
-cloudnativePg:
-  enabled: true
-keycloakOperator:
-  enabled: true
-envoyGateway:
-  enabled: true
+  imageRegistry: ghcr.io/naingyeminn
 
 controlPlane:
   enabled: true
@@ -48,8 +41,8 @@ keycloak:
     controlPlane: demo-control-plane-secret
     userAdmin: demo-user-admin-secret
     consumerBff: demo-consumer-bff-secret
-    bffSessionKey: demo-bff-session-key
-    consumerBffSessionKey: demo-consumer-bff-session-key
+    bffSessionKey: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    consumerBffSessionKey: fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
 
 dataPlane:
   enabled: true

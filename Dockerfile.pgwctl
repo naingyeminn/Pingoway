@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # Build a fully static musl `pgwctl`:
-#   docker build -f Dockerfile.pgwctl -t pingoway/pgwctl:1.0.3 .
+#   docker build -f Dockerfile.pgwctl -t ghcr.io/naingyeminn/pingoway-pgwctl:1.0.4 .
 #
 # The runtime is scratch, so the image contains only the binary and nothing it
 # must link against. Public TLS roots are embedded by rustls (webpki-roots);

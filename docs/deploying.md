@@ -70,9 +70,10 @@ Windows) add a route for the pool via the Docker VM, or use the port-forward.
 | `portal.pingoway.test/iam` | Keycloak |
 | `api.pingoway.test` | Pingora data plane |
 
-The Helm umbrella chart can install Envoy Gateway instead, with
-`envoyGateway.enabled=true` and `ingress.gatewayClass.create=true`. Use either
-the script or the Helm dependencies, not both on the same cluster.
+The Helm charts can install Envoy Gateway through the separate
+`pingoway-operators` release, with `ingress.gatewayClass.create=true` on the
+application release. Use either the script or the Helm operator release, not
+both on the same cluster.
 
 HTTP is redirected to HTTPS; the certificate covers the portal and API names.
 Add the printed VIP to `/etc/hosts`:
@@ -104,9 +105,16 @@ Notes:
 
 ## Images
 
-Local builds use `pingoway/control-plane:1.0.3`, `pingoway/data-plane:1.0.3`, and
-`pingoway/portal:1.0.3`. Point the manifests at a registry instead if you are not
-using kind.
+Local builds use the GHCR names:
+
+```text
+ghcr.io/naingyeminn/pingoway-control-plane:1.0.4
+ghcr.io/naingyeminn/pingoway-data-plane:1.0.4
+ghcr.io/naingyeminn/pingoway-portal:1.0.4
+```
+
+The Helm charts default to these names through `global.imageRegistry`. For a
+mirror, override that value or edit the kustomize `images` entries.
 
 CI (`.github/workflows/ci.yml`) tests the workspace and publishes three images to
 GitHub Container Registry:
@@ -122,7 +130,7 @@ ghcr.io/naingyeminn/pingoway-portal
 | pull request with source changes | tests, builds all three images, does not push |
 | docs/scripts/deploy-only change | no workflow run |
 | push to `main` | tests, pushes `main`, `sha-…`, and `latest` |
-| push a `v*` tag | tests, pushes the semver tags (`1.0.3`, `1.0`, `1`), `sha-…`, and `latest` |
+| push a `v*` tag | tests, pushes the semver tags (`1.0.4`, `1.0`, `1`), `sha-…`, and `latest` |
 | manual dispatch | builds; add `publish=true` to push branch-tagged images |
 
 Path filters keep docs, scripts, and deploy-only changes from rebuilding

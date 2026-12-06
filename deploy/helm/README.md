@@ -6,7 +6,8 @@
 | `pingoway-data-plane` | One data plane for one gateway |
 | `pingoway-keycloak` | Keycloak CR, optional CNPG, realm ConfigMap, keycloak-config-cli Job |
 | `pingoway-ingress` | Gateway API Gateway, HTTPRoutes, TLS entry point |
-| `pingoway-stack` | Single-cluster umbrella chart |
+| `pingoway-operators` | Cluster-scoped CloudNativePG, Keycloak Operator, Envoy Gateway |
+| `pingoway-stack` | Application umbrella chart |
 
 ## Prerequisites
 
@@ -14,35 +15,49 @@
 - Helm 3
 - Pingoway CRDs are included in `pingoway-control-plane/crds/` and in the
   umbrella chart's `crds/`
-- CloudNativePG, the Keycloak Operator, and Envoy Gateway if the umbrella
-  chart installs them. `values-kind.yaml` enables all three; existing clusters
-  can install them separately and leave the toggles disabled.
+- CloudNativePG, the Keycloak Operator, and Envoy Gateway: install the
+  `pingoway-operators` chart, or manage them externally
 - A TLS Secret for the ingress chart
 - Existing `keycloak-admin` and `keycloak-client-secrets` Secrets for production
 
-The standalone charts do not install cluster-scoped operators. The umbrella
-chart can, through these toggles:
+The standalone app charts do not install cluster-scoped operators. The
+`pingoway-operators` chart does, as a separate Helm release.
+
+## Image registry
+
+Pingoway images default to GHCR through one global value:
 
 ```yaml
-cloudnativePg:
-  enabled: true
-keycloakOperator:
-  enabled: true
-envoyGateway:
-  enabled: true
+global:
+  imageRegistry: ghcr.io/naingyeminn
 ```
 
-`values-kind.yaml` enables them for a fresh cluster. `values-operator-prod.yaml`
-leaves them disabled because production normally manages operators outside the
-release.
+Each app subchart declares only its repository and optional tag/digest, so a
+mirror is a single override:
+
+```bash
+helm upgrade --install pingoway ... \
+  --set global.imageRegistry=registry.example.com/pingoway
+```
+
+The registry applies to Pingoway images only. Third-party images such as nginx,
+Keycloak, and keycloak-config-cli remain explicit.
 
 ## Cluster-scoped operators
 
+Install the operators as their own release before the application:
+
+```bash
+helm upgrade --install pingoway-operators deploy/helm/pingoway-operators \
+  -n pingoway-operators --create-namespace \
+  --wait --timeout 10m
+```
+
 | Dependency | Version | Values path |
 | --- | --- | --- |
-| CloudNativePG | chart `0.27.0`, operator `1.28.0` | `cloudnativePg.enabled` |
-| Keycloak Operator | `26.8.2` | `keycloakOperator.enabled` |
-| Envoy Gateway | `v1.10.0` | `envoyGateway.enabled` |
+| CloudNativePG | chart `0.27.0`, operator `1.28.0` | `cloudnativepg.enabled` |
+| Keycloak Operator | `26.8.2` | `keycloakoperator.enabled` |
+| Envoy Gateway | `v1.10.0` | `envoygateway.enabled` |
 
 Notes:
 
@@ -50,40 +65,53 @@ Notes:
   the operator cluster-wide, so one operator reconciles Keycloak resources in
   every namespace.
 - CloudNativePG is installed cluster-wide by default
-  (`cloudnativePg.config.clusterWide=true`).
-- When Envoy Gateway is installed by the stack, set
-  `ingress.gatewayClass.create=true` so the `eg` GatewayClass is created. Leave
-  it false when the class already exists.
-- Existing clusters must not enable these toggles while the operators are
-  already installed by `scripts/install-keycloak-operators.sh` or
-  `scripts/gateway-ingress.sh`. Helm cannot adopt the existing cluster-scoped
-  resources cleanly. Either keep the operators external and set the toggles to
-  false, or remove the existing operator resources before letting Helm own them.
-- Operator CRDs are installed by the subcharts. Review the upstream chart
-  upgrade notes before changing CNPG, Keycloak Operator, or Envoy Gateway
-  versions; `make helm-crds` only copies the Pingoway CRDs.
+  (`cloudnativepg.config.clusterWide=true`).
+- The operator release owns the operator CRDs. The application release then
+  creates `Cluster`, `Keycloak`, `GatewayClass`, `Gateway`, and `HTTPRoute`
+  resources without CRD-ordering conflicts.
+- When the application chart creates the Envoy Gateway GatewayClass, set
+  `ingress.gatewayClass.create=true`. Leave it false when the class already
+  exists.
+- Existing clusters that already run these operators can skip the
+  `pingoway-operators` release.
+- Review the upstream chart upgrade notes before changing CNPG, Keycloak
+  Operator, or Envoy Gateway versions; `make helm-crds` only copies the
+  Pingoway CRDs.
 
-`make helm-deps` downloads the charts from `cloudnative-pg.github.io`,
-`quay.io/keycloak`, and `docker.io/envoyproxy`. The lock file and chart
-tarballs are committed so linting and templating do not require network access.
+`make helm-deps` downloads the operator charts from
+`cloudnative-pg.github.io`, `quay.io/keycloak`, and `docker.io/envoyproxy`, and
+packages the local application charts. The lock files and chart tarballs are
+committed so linting and templating do not require network access.
 
 ## Single-cluster stack
 
-Build the local chart dependencies once:
+Build the chart dependencies once:
 
 ```bash
 make helm-deps
 ```
 
-Kind/demo values create demo users, demo admin, demo client secrets, and a
-development token Secret. They also enable CloudNativePG, the Keycloak
-Operator, and Envoy Gateway, and create the `eg` GatewayClass:
+Install the operators and then the application:
 
 ```bash
+helm upgrade --install pingoway-operators deploy/helm/pingoway-operators \
+  -n pingoway-operators --create-namespace \
+  --wait --timeout 10m
+
 helm upgrade --install pingoway deploy/helm/pingoway-stack \
   -n pingoway --create-namespace \
   -f deploy/helm/pingoway-stack/values-kind.yaml
 ```
+
+The same flow is available as:
+
+```bash
+make helm-install
+```
+
+Kind/demo values create demo users, demo admin, demo client secrets, and a
+development token Secret. The application chart creates the `eg` GatewayClass
+because Envoy Gateway is already installed by the operator release.
 
 Production values require pre-created Secrets. The `keycloak-client-secrets`
 Secret must contain both client secrets and BFF session keys:
@@ -118,8 +146,8 @@ are `tls.crt`, `tls.key`, and `ca.crt`; see the data-plane chart values for the
 client certificate layout.
 
 Production values expect CloudNativePG, the Keycloak Operator, and Envoy
-Gateway to be managed outside this release. Set the three operator toggles to
-`true` only on a fresh cluster where Helm should own them.
+Gateway to be installed by the `pingoway-operators` release or managed outside
+both releases. The application chart no longer has operator toggles.
 
 The portal derives its nginx upstream from the control-plane Service name. Override
 it only when proxying to a control plane outside this release:

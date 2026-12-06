@@ -2,29 +2,10 @@ global:
   domain: pingoway.test
   portalHost: ""
   apiHost: ""
+  # Registry for Pingoway images. Override for a mirror.
+  imageRegistry: ghcr.io/naingyeminn
   # Product name shared by the portal header, browser tab, and Keycloak login.
   portalTitle: Pingoway
-
-# Cluster-scoped operators. Leave disabled when the cluster already has them
-# (for example, installed by scripts/install-keycloak-operators.sh and
-# scripts/gateway-ingress.sh). values-kind.yaml enables them for a fresh
-# cluster.
-cloudnativePg:
-  enabled: false
-  crds:
-    create: true
-  config:
-    clusterWide: true
-
-keycloakOperator:
-  enabled: false
-  crds:
-    enabled: true
-
-envoyGateway:
-  enabled: false
-  crds:
-    enabled: true
 
 controlPlane:
   enabled: true

@@ -2,5 +2,5 @@ apiVersion: v2
 name: pingoway-keycloak
 description: Keycloak and declarative realm configuration for Pingoway
 type: application
-version: 1.0.3
-appVersion: "1.0.3"
+version: 1.0.4
+appVersion: "1.0.4"

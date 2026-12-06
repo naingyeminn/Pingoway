@@ -2,7 +2,7 @@
 # Build the SPA, then serve it with nginx which also proxies /v1 to the
 # control-plane service.
 #
-#   docker build -f portal/Dockerfile --build-arg VITE_NAMESPACE=pingoway -t pingoway/portal:1.0.3 portal/
+#   docker build -f portal/Dockerfile --build-arg VITE_NAMESPACE=pingoway -t ghcr.io/naingyeminn/pingoway-portal:1.0.4 portal/
 FROM node:26-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
