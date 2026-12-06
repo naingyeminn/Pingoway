@@ -1,8 +1,11 @@
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use gateway_config::{CompiledPolicy, CompiledRoute, CompiledUpstream, Endpoint, PolicyKind};
+use gateway_config::{
+    CompiledPolicy, CompiledRoute, CompiledUpstream, Endpoint, LbAlgorithm, PolicyKind,
+};
 use pingora_core::upstreams::peer::HttpPeer;
 use pingora_core::{Error, InternalError, Result};
 use pingora_http::{RequestHeader, ResponseHeader};
@@ -53,14 +56,58 @@ fn allowed_consumers(
     }
 }
 
+/// How many consecutive connect failures before an endpoint is ejected.
+const CONNECT_FAILURE_THRESHOLD: u32 = 3;
+/// How long a failing endpoint stays out of rotation.
+const CONNECT_EJECTION: Duration = Duration::from_secs(30);
+/// Extra connect attempts after the initial one, across all endpoints.
+const MAX_CONNECT_RETRIES: u32 = 2;
+/// Bound a black-holed endpoint so failover does not wait for the OS timeout.
+const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct EndpointKey {
+    upstream: String,
+    host: String,
+    port: u16,
+}
+
+impl EndpointKey {
+    fn new(upstream: &str, endpoint: &Endpoint) -> Self {
+        Self {
+            upstream: upstream.to_string(),
+            host: endpoint.host.clone(),
+            port: endpoint.port,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct EndpointHealth {
+    failures: u32,
+    ejected_until: Option<Instant>,
+}
+
+impl EndpointHealth {
+    fn is_ejected(&self, now: Instant) -> bool {
+        self.ejected_until.is_some_and(|until| until > now)
+    }
+}
+
+#[derive(Default)]
+struct BalanceState {
+    cursors: HashMap<String, u64>,
+    health: HashMap<EndpointKey, EndpointHealth>,
+    in_flight: HashMap<EndpointKey, u64>,
+}
+
 pub struct GatewayProxy {
     store: Arc<SnapshotStore>,
     metrics: Arc<GatewayMetrics>,
     limiter: Arc<RateLimiter>,
     oauth: OAuthCaches,
     token: TokenProxy,
-    /// Global round-robin cursor. Per-upstream cursors are a later refinement.
-    cursor: AtomicU64,
+    balance: Mutex<BalanceState>,
 }
 
 impl GatewayProxy {
@@ -77,7 +124,7 @@ impl GatewayProxy {
             limiter,
             oauth,
             token,
-            cursor: AtomicU64::new(0),
+            balance: Mutex::new(BalanceState::default()),
         }
     }
 }
@@ -89,6 +136,9 @@ pub struct RequestContext {
     policies: Vec<CompiledPolicy>,
     consumer: Option<String>,
     snapshot_hash: String,
+    endpoint: Option<EndpointKey>,
+    failed_endpoints: Vec<EndpointKey>,
+    connect_retries: u32,
 }
 
 fn header_value(session: &Session, name: &str) -> Option<String> {
@@ -323,17 +373,75 @@ impl ProxyHttp for GatewayProxy {
             .as_ref()
             .ok_or_else(|| Error::new_str("route has no upstream"))?;
 
-        let counter = self.cursor.fetch_add(1, Ordering::Relaxed);
-        let endpoint = pick(&upstream.endpoints, counter)
+        let now = Instant::now();
+        let (endpoint, key) = {
+            let mut state = self.balance.lock().unwrap_or_else(|err| err.into_inner());
+            let selected = select_endpoint(
+                &mut state,
+                upstream,
+                &ctx.failed_endpoints,
+                ctx.connect_retries == 0,
+                now,
+            )
             .ok_or_else(|| Error::new_str("upstream has no usable endpoints"))?;
+            *state.in_flight.entry(selected.1.clone()).or_insert(0) += 1;
+            selected
+        };
 
-        let peer = HttpPeer::new(
+        ctx.endpoint = Some(key);
+
+        let mut peer = HttpPeer::new(
             (endpoint.host.clone(), endpoint.port),
             upstream.tls,
             endpoint.host.clone(),
         );
+        peer.options.connection_timeout = Some(UPSTREAM_CONNECT_TIMEOUT);
+        peer.options.total_connection_timeout = Some(UPSTREAM_CONNECT_TIMEOUT);
 
         Ok(Box::new(peer))
+    }
+
+    fn fail_to_connect(
+        &self,
+        session: &mut Session,
+        _peer: &HttpPeer,
+        ctx: &mut Self::CTX,
+        mut error: Box<Error>,
+    ) -> Box<Error> {
+        let Some(failed) = ctx.endpoint.take() else {
+            error.set_retry(false);
+            return error;
+        };
+
+        let upstream_id = ctx.upstream.as_ref().map(|upstream| upstream.id.clone());
+        let now = Instant::now();
+        ctx.failed_endpoints.push(failed.clone());
+        ctx.connect_retries += 1;
+
+        let (ejected, alternative) = {
+            let mut state = self.balance.lock().unwrap_or_else(|err| err.into_inner());
+            if let Some(count) = state.in_flight.get_mut(&failed) {
+                *count = count.saturating_sub(1);
+            }
+            let ejected = mark_failure(&mut state, &failed, now);
+            let alternative = ctx.upstream.as_ref().is_some_and(|upstream| {
+                has_alternative(&state, upstream, &ctx.failed_endpoints, now)
+            });
+            (ejected, alternative)
+        };
+
+        if let Some(upstream_id) = upstream_id.as_deref() {
+            self.metrics.observe_upstream_failure(upstream_id);
+            if ejected {
+                self.metrics.observe_upstream_ejection(upstream_id);
+            }
+        }
+
+        let can_retry = ctx.connect_retries <= MAX_CONNECT_RETRIES
+            && alternative
+            && !session.as_ref().retry_buffer_truncated();
+        error.set_retry(can_retry);
+        error
     }
 
     async fn upstream_request_filter(
@@ -437,7 +545,17 @@ impl ProxyHttp for GatewayProxy {
         Ok(())
     }
 
-    async fn logging(&self, session: &mut Session, _error: Option<&Error>, ctx: &mut Self::CTX) {
+    async fn logging(&self, session: &mut Session, error: Option<&Error>, ctx: &mut Self::CTX) {
+        if let Some(endpoint) = ctx.endpoint.take() {
+            let mut state = self.balance.lock().unwrap_or_else(|err| err.into_inner());
+            if let Some(count) = state.in_flight.get_mut(&endpoint) {
+                *count = count.saturating_sub(1);
+            }
+            if error.is_none() {
+                state.health.remove(&endpoint);
+            }
+        }
+
         let code = session
             .response_written()
             .map_or(0, |response| response.status.as_u16());
@@ -459,9 +577,133 @@ impl ProxyHttp for GatewayProxy {
     }
 }
 
-/// Weighted round-robin; weights are part of the compiled contract.
-fn pick<'a>(endpoints: &'a [Endpoint], counter: u64) -> Option<&'a Endpoint> {
-    gateway_config::compile::pick_endpoint(endpoints, counter)
+fn is_available(
+    state: &BalanceState,
+    upstream: &CompiledUpstream,
+    endpoint: &Endpoint,
+    excluded: &[EndpointKey],
+    now: Instant,
+) -> bool {
+    let key = EndpointKey::new(&upstream.id, endpoint);
+    !excluded.iter().any(|excluded| excluded == &key)
+        && !state
+            .health
+            .get(&key)
+            .is_some_and(|health| health.is_ejected(now))
+}
+
+fn has_alternative(
+    state: &BalanceState,
+    upstream: &CompiledUpstream,
+    excluded: &[EndpointKey],
+    now: Instant,
+) -> bool {
+    upstream
+        .endpoints
+        .iter()
+        .any(|endpoint| is_available(state, upstream, endpoint, excluded, now))
+}
+
+fn mark_failure(state: &mut BalanceState, key: &EndpointKey, now: Instant) -> bool {
+    let health = state.health.entry(key.clone()).or_default();
+    health.failures = health.failures.saturating_add(1);
+    if health.failures >= CONNECT_FAILURE_THRESHOLD {
+        health.failures = 0;
+        health.ejected_until = Some(now + CONNECT_EJECTION);
+        true
+    } else {
+        false
+    }
+}
+
+/// Pick an endpoint for one request.
+///
+/// Round-robin uses a cursor per upstream. Least-conn uses the in-flight counts
+/// and the same cursor only as a tie-breaker. Ejected endpoints are skipped;
+/// the initial attempt may fall back to all endpoints if every endpoint is
+/// ejected, so a total outage does not turn into a permanent black hole.
+fn select_endpoint(
+    state: &mut BalanceState,
+    upstream: &CompiledUpstream,
+    excluded: &[EndpointKey],
+    allow_fallback: bool,
+    now: Instant,
+) -> Option<(Endpoint, EndpointKey)> {
+    if upstream.endpoints.is_empty() {
+        return None;
+    }
+
+    let cursor = {
+        let cursor = state.cursors.entry(upstream.id.clone()).or_insert(0);
+        let current = *cursor;
+        *cursor = cursor.wrapping_add(1);
+        current
+    };
+
+    let mut candidates: Vec<&Endpoint> = upstream
+        .endpoints
+        .iter()
+        .filter(|endpoint| is_available(state, upstream, endpoint, excluded, now))
+        .collect();
+
+    if candidates.is_empty() && allow_fallback {
+        candidates = upstream
+            .endpoints
+            .iter()
+            .filter(|endpoint| {
+                !excluded
+                    .iter()
+                    .any(|excluded| excluded == &EndpointKey::new(&upstream.id, endpoint))
+            })
+            .collect();
+    }
+
+    if candidates.is_empty() {
+        return None;
+    }
+
+    let chosen = match upstream.lb {
+        LbAlgorithm::RoundRobin => {
+            let total: u64 = candidates
+                .iter()
+                .map(|endpoint| u64::from(endpoint.weight.max(1)))
+                .sum();
+            if total == 0 {
+                return None;
+            }
+            let mut slot = cursor % total;
+            let mut chosen = candidates[0];
+            for endpoint in candidates.iter().copied() {
+                let weight = u64::from(endpoint.weight.max(1));
+                if slot < weight {
+                    chosen = endpoint;
+                    break;
+                }
+                slot -= weight;
+            }
+            chosen
+        }
+        LbAlgorithm::LeastConn => {
+            let mut best = Vec::new();
+            let mut best_score = u128::MAX;
+            for endpoint in candidates.iter().copied() {
+                let key = EndpointKey::new(&upstream.id, endpoint);
+                let in_flight = *state.in_flight.get(&key).unwrap_or(&0);
+                let weight = u64::from(endpoint.weight.max(1));
+                let score = (u128::from(in_flight) + 1) * 1_000_000 / u128::from(weight);
+                if score < best_score {
+                    best.clear();
+                    best.push(endpoint);
+                    best_score = score;
+                } else if score == best_score {
+                    best.push(endpoint);
+                }
+            }
+            *best.get(cursor as usize % best.len())?
+        }
+    };
+
+    Some((chosen.clone(), EndpointKey::new(&upstream.id, chosen)))
 }
 
 pub fn run(proxy: GatewayProxy, addr: &str, tls: Option<&crate::config::ProxyTlsConfig>) {
@@ -582,5 +824,161 @@ mod tests {
         let key = "pk_live_abcd1234_secretsecretsecretsecret";
         let snap = snapshot(&[], false, "newco", key);
         assert_eq!(allowed_consumers(policy(&snap), Vec::<String>::new()), None);
+    }
+
+    fn balance_upstream(
+        id: &str,
+        lb: LbAlgorithm,
+        endpoints: &[(&str, u16, u32)],
+    ) -> CompiledUpstream {
+        CompiledUpstream {
+            id: id.into(),
+            endpoints: endpoints
+                .iter()
+                .map(|(host, port, weight)| Endpoint {
+                    host: (*host).into(),
+                    port: *port,
+                    weight: *weight,
+                })
+                .collect(),
+            tls: false,
+            lb,
+        }
+    }
+
+    fn pick_host(
+        state: &mut BalanceState,
+        upstream: &CompiledUpstream,
+        excluded: &[EndpointKey],
+        allow_fallback: bool,
+    ) -> Option<String> {
+        select_endpoint(state, upstream, excluded, allow_fallback, Instant::now())
+            .map(|(endpoint, _)| endpoint.host)
+    }
+
+    #[test]
+    fn per_upstream_cursors_do_not_share_a_sequence() {
+        let a = balance_upstream(
+            "a",
+            LbAlgorithm::RoundRobin,
+            &[("a1", 80, 1), ("a2", 80, 1)],
+        );
+        let b = balance_upstream(
+            "b",
+            LbAlgorithm::RoundRobin,
+            &[("b1", 80, 1), ("b2", 80, 1)],
+        );
+        let mut state = BalanceState::default();
+
+        assert_eq!(pick_host(&mut state, &a, &[], true).as_deref(), Some("a1"));
+        assert_eq!(pick_host(&mut state, &b, &[], true).as_deref(), Some("b1"));
+        // A second request to `a` must not be affected by the request to `b`.
+        assert_eq!(pick_host(&mut state, &a, &[], true).as_deref(), Some("a2"));
+        assert_eq!(pick_host(&mut state, &b, &[], true).as_deref(), Some("b2"));
+    }
+
+    #[test]
+    fn round_robin_respects_weights() {
+        let upstream =
+            balance_upstream("u", LbAlgorithm::RoundRobin, &[("a", 80, 1), ("b", 80, 2)]);
+        let mut state = BalanceState::default();
+        let mut a = 0;
+        let mut b = 0;
+        for _ in 0..6 {
+            match pick_host(&mut state, &upstream, &[], true).as_deref() {
+                Some("a") => a += 1,
+                Some("b") => b += 1,
+                other => panic!("unexpected endpoint {other:?}"),
+            }
+        }
+        assert_eq!((a, b), (2, 4));
+    }
+
+    #[test]
+    fn least_conn_prefers_the_endpoint_with_fewer_requests() {
+        let upstream = balance_upstream("u", LbAlgorithm::LeastConn, &[("a", 80, 1), ("b", 80, 1)]);
+        let mut state = BalanceState::default();
+        let a = EndpointKey::new("u", &upstream.endpoints[0]);
+        let b = EndpointKey::new("u", &upstream.endpoints[1]);
+        state.in_flight.insert(a, 2);
+        state.in_flight.insert(b, 0);
+
+        assert_eq!(
+            pick_host(&mut state, &upstream, &[], true).as_deref(),
+            Some("b")
+        );
+    }
+
+    #[test]
+    fn least_conn_uses_the_cursor_to_break_ties() {
+        let upstream = balance_upstream("u", LbAlgorithm::LeastConn, &[("a", 80, 1), ("b", 80, 1)]);
+        let mut state = BalanceState::default();
+
+        assert_eq!(
+            pick_host(&mut state, &upstream, &[], true).as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            pick_host(&mut state, &upstream, &[], true).as_deref(),
+            Some("b")
+        );
+    }
+
+    #[test]
+    fn repeated_failures_eject_an_endpoint() {
+        let upstream =
+            balance_upstream("u", LbAlgorithm::RoundRobin, &[("a", 80, 1), ("b", 80, 1)]);
+        let mut state = BalanceState::default();
+        let a = EndpointKey::new("u", &upstream.endpoints[0]);
+        let now = Instant::now();
+
+        assert!(!mark_failure(&mut state, &a, now));
+        assert!(!mark_failure(&mut state, &a, now));
+        assert!(mark_failure(&mut state, &a, now));
+        assert!(state.health.get(&a).unwrap().is_ejected(now));
+        assert_eq!(
+            pick_host(&mut state, &upstream, &[], true).as_deref(),
+            Some("b")
+        );
+    }
+
+    #[test]
+    fn failover_excludes_attempted_endpoints_and_checks_for_an_alternative() {
+        let upstream =
+            balance_upstream("u", LbAlgorithm::RoundRobin, &[("a", 80, 1), ("b", 80, 1)]);
+        let mut state = BalanceState::default();
+        let a = EndpointKey::new("u", &upstream.endpoints[0]);
+        let b = EndpointKey::new("u", &upstream.endpoints[1]);
+        let now = Instant::now();
+
+        assert!(has_alternative(&state, &upstream, &[a.clone()], now));
+        assert_eq!(
+            pick_host(&mut state, &upstream, &[a.clone()], false).as_deref(),
+            Some("b")
+        );
+        assert!(!has_alternative(
+            &state,
+            &upstream,
+            &[a.clone(), b.clone()],
+            now
+        ));
+        assert_eq!(pick_host(&mut state, &upstream, &[a, b], false), None);
+    }
+
+    #[test]
+    fn all_ejected_endpoints_still_get_an_initial_fallback() {
+        let upstream =
+            balance_upstream("u", LbAlgorithm::RoundRobin, &[("a", 80, 1), ("b", 80, 1)]);
+        let mut state = BalanceState::default();
+        let now = Instant::now();
+        for endpoint in &upstream.endpoints {
+            let key = EndpointKey::new("u", endpoint);
+            for _ in 0..CONNECT_FAILURE_THRESHOLD {
+                mark_failure(&mut state, &key, now);
+            }
+        }
+
+        assert!(pick_host(&mut state, &upstream, &[], true).is_some());
+        assert!(!has_alternative(&state, &upstream, &[], now));
     }
 }

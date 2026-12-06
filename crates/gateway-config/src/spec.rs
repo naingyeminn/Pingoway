@@ -93,8 +93,7 @@ impl Default for EndpointSpec {
 pub enum LbAlgorithm {
     #[default]
     RoundRobin,
-    /// Reserved: the compiler accepts it, the data plane currently falls back
-    /// to round-robin. Kept in the contract so the wire format does not churn.
+    /// Weighted least-connection using per-endpoint in-flight request counts.
     LeastConn,
 }
 

@@ -10,13 +10,14 @@
 | Keycloak / JWKS unavailable | Control plane starts, keeps the last keys from its ConfigMap, `/readyz` reports `degraded`, and refresh retries with backoff |
 | Bad draft | Rejected with `422`; nothing is persisted or distributed |
 | Bad active revision | Status flips to `Invalid`; the previously distributed snapshot is untouched |
+| Upstream connect failure | The request is retried on another endpoint, up to two retries; repeated failures eject an endpoint for 30 seconds |
 | Gateway deleted | Data planes keep serving the last snapshot until they are stopped or redeployed; products/subscriptions are only removed with an explicit cascade |
 | Schema mismatch | Data plane refuses the payload and keeps its current snapshot |
 
 ## Observability
 
 ```bash
-curl -s localhost:9090/metrics | grep pingoway_requests_total
+curl -s localhost:9090/metrics | grep -E 'pingoway_requests_total|pingoway_upstream_'
 kubectl get gw -n pingoway
 kubectl get rev -n pingoway
 ```

@@ -9,6 +9,8 @@ use prometheus::{IntCounterVec, Opts, Registry};
 pub struct GatewayMetrics {
     registry: Registry,
     requests: IntCounterVec,
+    upstream_failures: IntCounterVec,
+    upstream_ejections: IntCounterVec,
 }
 
 impl GatewayMetrics {
@@ -22,12 +24,39 @@ impl GatewayMetrics {
             &["route", "code"],
         )
         .expect("valid metric definition");
+        let upstream_failures = IntCounterVec::new(
+            Opts::new(
+                "pingoway_upstream_connect_failures_total",
+                "Upstream connect failures, by upstream",
+            ),
+            &["upstream"],
+        )
+        .expect("valid metric definition");
+        let upstream_ejections = IntCounterVec::new(
+            Opts::new(
+                "pingoway_upstream_ejections_total",
+                "Upstream endpoints ejected after repeated connect failures",
+            ),
+            &["upstream"],
+        )
+        .expect("valid metric definition");
 
         registry
             .register(Box::new(requests.clone()))
             .expect("metric can be registered once");
+        registry
+            .register(Box::new(upstream_failures.clone()))
+            .expect("metric can be registered once");
+        registry
+            .register(Box::new(upstream_ejections.clone()))
+            .expect("metric can be registered once");
 
-        Self { registry, requests }
+        Self {
+            registry,
+            requests,
+            upstream_failures,
+            upstream_ejections,
+        }
     }
 
     pub fn observe(&self, route: &str, code: u16) {
@@ -35,6 +64,14 @@ impl GatewayMetrics {
         self.requests
             .with_label_values(&[route, code.as_str()])
             .inc();
+    }
+
+    pub fn observe_upstream_failure(&self, upstream: &str) {
+        self.upstream_failures.with_label_values(&[upstream]).inc();
+    }
+
+    pub fn observe_upstream_ejection(&self, upstream: &str) {
+        self.upstream_ejections.with_label_values(&[upstream]).inc();
     }
 
     pub fn render(&self) -> String {

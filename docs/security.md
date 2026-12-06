@@ -48,8 +48,9 @@ This is a working vertical slice, not a hardened deployment.
 
 ## Known limitations
 
-- `least_conn` is accepted by the compiler but the data plane still balances
-  round-robin.
+- Upstream connect failure ejection and `least_conn` are per data plane
+  instance. There are no active health checks yet, and a 5xx response is not
+  treated as an endpoint failure.
 - Rate limits are per data plane instance, not fleet-global.
 - Consumer self-service uses `Consumer.spec.ownerSub`; a publisher must assign the
   Keycloak subject before the developer sees the consumer.
@@ -107,6 +108,6 @@ This is a working vertical slice, not a hardened deployment.
    matchers.
 3. Schema-level OpenAPI diffing.
 4. Fleet-global quotas (Redis) and circuit breaking.
-5. Per-route timeouts, retries, and real `least_conn`.
+5. Per-route timeouts, active health checks, and fleet-global circuit breaking.
 6. Helm chart and a GitOps-friendly `kubectl apply` path (CRDs already support it;
    the portal is not the only authoring surface).
