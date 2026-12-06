@@ -1,0 +1,42 @@
+# Minimal revision for `pgwctl compile --revision`.
+#
+# A published ConfigRevision carries extra audit fields (hash, createdAt,
+# author, …) that `pgwctl` ignores; only spec.gateway, spec.sequence and
+# spec.bundle are read.
+apiVersion: gateway.pingoway.dev/v1alpha1
+kind: ConfigRevision
+metadata:
+  name: edge-1
+  namespace: pingoway
+spec:
+  gateway: edge
+  sequence: 1
+  bundle:
+    upstreams:
+      - id: example-app
+        endpoints:
+          - host: example-app.internal
+            port: 8080
+            weight: 1
+        tls: false
+        lb: round_robin
+    policies:
+      - id: auth
+        kind: consumer_auth
+        config:
+          methods: ["api_key", "oauth2"]
+          subscriptions: false
+          consumers: ["acme", "reporting"]
+      - id: burst
+        kind: rate_limit
+        config:
+          rps: 100
+    routes:
+      - id: example-api
+        host: api.example.com
+        pathPrefix: /
+        methods: ["GET", "HEAD", "POST"]
+        priority: 0
+        upstream: example-app
+        stripPrefix: false
+        policies: ["auth", "burst"]

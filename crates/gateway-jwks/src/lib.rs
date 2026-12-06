@@ -27,6 +27,8 @@ pub struct JwksOptions {
     pub refresh: Duration,
     pub retry_max: Duration,
     pub timeout: Duration,
+    /// Additional CA certificate used for HTTPS JWKS locations.
+    pub ca_file: Option<String>,
 }
 
 impl Default for JwksOptions {
@@ -35,6 +37,7 @@ impl Default for JwksOptions {
             refresh: Duration::from_secs(300),
             retry_max: Duration::from_secs(60),
             timeout: Duration::from_secs(5),
+            ca_file: None,
         }
     }
 }
@@ -145,6 +148,7 @@ pub struct JwksCache {
     refresh: Duration,
     retry_max: Duration,
     timeout: Duration,
+    ca_file: Option<String>,
 }
 
 impl std::fmt::Debug for JwksCache {
@@ -216,6 +220,7 @@ impl JwksCache {
             refresh: options.refresh,
             retry_max: options.retry_max,
             timeout: options.timeout,
+            ca_file: options.ca_file,
         })
     }
 
@@ -248,6 +253,7 @@ impl JwksCache {
             }),
             store: Arc::new(NoStore),
             refresh: Duration::from_secs(300),
+            ca_file: None,
             retry_max: Duration::from_secs(60),
             timeout: Duration::from_secs(5),
         }
@@ -271,7 +277,11 @@ impl JwksCache {
     /// Fetch once. Returns `true` when the key set was refreshed.
     pub async fn refresh_once(&self) -> bool {
         let attempted = Utc::now();
-        let result = tokio::time::timeout(self.timeout, load_jwks(&self.location)).await;
+        let result = tokio::time::timeout(
+            self.timeout,
+            load_jwks_with_ca(&self.location, self.ca_file.as_deref()),
+        )
+        .await;
 
         let jwks = match result {
             Ok(Ok(jwks)) if !jwks.keys.is_empty() => jwks,
@@ -345,14 +355,26 @@ fn fingerprint(jwks: &JwkSet) -> String {
 
 /// Fetch a JWKS from a file path or an http(s) URL.
 pub async fn load_jwks(location: &str) -> anyhow::Result<JwkSet> {
+    load_jwks_with_ca(location, None).await
+}
+
+/// Fetch a JWKS, optionally trusting an additional CA certificate.
+pub async fn load_jwks_with_ca(location: &str, ca_file: Option<&str>) -> anyhow::Result<JwkSet> {
     let raw = if location.starts_with("http://") || location.starts_with("https://") {
-        let client = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             // Do not follow redirects: the location is configuration, and a
             // redirect must not move the fetch to a different host.
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .context("building JWKS client")?;
+            .redirect(reqwest::redirect::Policy::none());
+        if let Some(ca_file) = ca_file {
+            let pem = tokio::fs::read(ca_file)
+                .await
+                .with_context(|| format!("reading OIDC CA {ca_file}"))?;
+            for cert in reqwest::Certificate::from_pem_bundle(&pem).context("parsing OIDC CA")? {
+                builder = builder.add_root_certificate(cert);
+            }
+        }
+        let client = builder.build().context("building JWKS client")?;
         let mut response = client
             .get(location)
             .send()
@@ -411,6 +433,7 @@ mod tests {
             refresh: Duration::from_secs(300),
             retry_max: Duration::from_secs(60),
             timeout: Duration::from_secs(2),
+            ca_file: None,
         }
     }
 
@@ -438,6 +461,7 @@ mod tests {
             refresh: Duration::from_secs(300),
             retry_max: Duration::from_secs(60),
             timeout: Duration::from_secs(2),
+            ca_file: None,
         }
     }
 

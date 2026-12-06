@@ -30,6 +30,13 @@ This is a working vertical slice, not a hardened deployment.
 - Demo users and trivial demo passwords are only created when
   `demoUsers.enabled=true`; never enable that profile on a reachable cluster.
 - Certs and secrets never enter the bundle; they belong in `Secret`s.
+- Disconnected snapshots are verified with a detached Ed25519 signature and the
+  snapshot hash before they are applied. Unsigned artifacts are only accepted
+  when `PINGOWAY_SNAPSHOT_REQUIRE_SIGNATURE=false` is set explicitly. See
+  [Disconnected data planes](./disconnected.md).
+- `/token` bypasses consumer auth by design and delegates client authentication
+  to Keycloak. It is rate-limited per client IP, caps request bodies, and never
+  logs or caches token responses.
 - The data plane runs with `automountServiceAccountToken: false`.
 - Read-only `viewer` requests redact legacy `api_key` values; the compiled
   snapshot endpoint requires `editor`. Editors already author policy config.

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use gateway_config::{CompiledPolicy, CompiledRoute, CompiledUpstream, Endpoint, PolicyKind};
 use pingora_core::upstreams::peer::HttpPeer;
-use pingora_core::{Error, Result};
+use pingora_core::{Error, InternalError, Result};
 use pingora_http::{RequestHeader, ResponseHeader};
 use pingora_proxy::{ProxyHttp, Session};
 
@@ -14,6 +14,7 @@ use crate::metrics::GatewayMetrics;
 use crate::oauth::OAuthCaches;
 use crate::routing;
 use crate::store::SnapshotStore;
+use crate::token::TokenProxy;
 
 /// Access is the union of explicitly listed consumers and approved catalog
 /// grants for this route. Without the subscription flag, an empty list keeps
@@ -57,6 +58,7 @@ pub struct GatewayProxy {
     metrics: Arc<GatewayMetrics>,
     limiter: Arc<RateLimiter>,
     oauth: OAuthCaches,
+    token: TokenProxy,
     /// Global round-robin cursor. Per-upstream cursors are a later refinement.
     cursor: AtomicU64,
 }
@@ -67,12 +69,14 @@ impl GatewayProxy {
         metrics: Arc<GatewayMetrics>,
         limiter: Arc<RateLimiter>,
         oauth: OAuthCaches,
+        token: TokenProxy,
     ) -> Self {
         Self {
             store,
             metrics,
             limiter,
             oauth,
+            token,
             cursor: AtomicU64::new(0),
         }
     }
@@ -106,6 +110,15 @@ impl ProxyHttp for GatewayProxy {
 
     async fn request_filter(&self, session: &mut Session, ctx: &mut Self::CTX) -> Result<bool> {
         let snapshot = self.store.load();
+
+        if self
+            .token
+            .handle(session, &self.limiter, &snapshot)
+            .await
+            .map_err(|err| Error::because(InternalError, "token proxy failed", err))?
+        {
+            return Ok(true);
+        }
 
         let (host, path, method) = {
             let request = session.req_header();
@@ -451,7 +464,7 @@ fn pick<'a>(endpoints: &'a [Endpoint], counter: u64) -> Option<&'a Endpoint> {
     gateway_config::compile::pick_endpoint(endpoints, counter)
 }
 
-pub fn run(proxy: GatewayProxy, addr: &str) {
+pub fn run(proxy: GatewayProxy, addr: &str, tls: Option<&crate::config::ProxyTlsConfig>) {
     let mut server =
         pingora_core::server::Server::new(None::<pingora_core::server::configuration::Opt>)
             .expect("pingora server");
@@ -462,6 +475,12 @@ pub fn run(proxy: GatewayProxy, addr: &str) {
 
     let mut service = pingora_proxy::http_proxy_service(&server.configuration, proxy);
     service.add_tcp(addr);
+    if let Some(tls) = tls {
+        if let Err(err) = service.add_tls(&tls.addr, &tls.cert, &tls.key) {
+            panic!("add downstream TLS listener {}: {err}", tls.addr);
+        }
+        log::info!("proxy TLS listening on {}", tls.addr);
+    }
     server.add_service(service);
 
     log::info!("proxy listening on {addr}");

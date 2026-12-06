@@ -25,3 +25,6 @@ pub use snapshot::{
 pub use spec::{
     EndpointSpec, LbAlgorithm, PolicyKind, PolicySpec, RouteSpec, SpecBundle, UpstreamSpec,
 };
+
+/// Domain-separation prefix signed by `pgwctl` and verified by the data plane.
+pub const SNAPSHOT_SIGNING_CONTEXT: &[u8] = b"pgwctl-snapshot-v1\0";

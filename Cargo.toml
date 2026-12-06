@@ -6,6 +6,7 @@ members = [
     "crates/gateway-jwks",
     "crates/control-plane",
     "crates/data-plane",
+    "crates/pgwctl",
 ]
 
 [workspace.package]
@@ -36,6 +37,8 @@ rand = "0.10"
 sha2 = "0.11"
 base64 = "0.23"
 hex = "0.4"
+clap = { version = "4.6", features = ["derive"] }
+ed25519-dalek = "3"
 
 # Async / HTTP / gRPC
 tokio = { version = "1.54", features = ["full"] }

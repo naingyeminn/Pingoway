@@ -12,6 +12,7 @@ on:
       - "rust-toolchain*"
       - "Dockerfile.control-plane"
       - "Dockerfile.data-plane"
+      - "Dockerfile.pgwctl"
       - "portal/**"
       - ".dockerignore"
       - ".github/workflows/ci.yml"
@@ -24,6 +25,7 @@ on:
       - "rust-toolchain*"
       - "Dockerfile.control-plane"
       - "Dockerfile.data-plane"
+      - "Dockerfile.pgwctl"
       - "portal/**"
       - ".dockerignore"
       - ".github/workflows/ci.yml"
@@ -117,6 +119,9 @@ jobs:
           - component: data-plane
             context: .
             file: Dockerfile.data-plane
+          - component: pgwctl
+            context: .
+            file: Dockerfile.pgwctl
           - component: portal
             context: portal
             file: portal/Dockerfile
@@ -190,7 +195,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [control-plane, data-plane, portal]
+        component: [control-plane, data-plane, pgwctl, portal]
     steps:
       - uses: actions/checkout@v4
 

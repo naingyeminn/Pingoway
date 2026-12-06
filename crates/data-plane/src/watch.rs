@@ -186,7 +186,7 @@ async fn apply(
     Ok(())
 }
 
-fn is_stale(next: &CompiledSnapshot, current: &CompiledSnapshot) -> bool {
+pub(crate) fn is_stale(next: &CompiledSnapshot, current: &CompiledSnapshot) -> bool {
     // A gateway can be deleted and recreated with the same name. Its revisions
     // restart at sequence 1, so sequences alone cannot order the two objects.
     // The UID identifies the instance and its creation time orders them.

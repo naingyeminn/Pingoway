@@ -3,6 +3,14 @@ global:
   portalHost: ""
   apiHost: ""
 
+# Fresh kind/demo install: the umbrella chart owns the operators.
+cloudnativePg:
+  enabled: true
+keycloakOperator:
+  enabled: true
+envoyGateway:
+  enabled: true
+
 controlPlane:
   enabled: true
   portal:
@@ -55,6 +63,8 @@ ingress:
   gateway:
     tls:
       secretName: pingoway-tls
+  gatewayClass:
+    create: true
   routes:
     portal:
       serviceName: pingoway-portal

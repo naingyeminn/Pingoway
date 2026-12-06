@@ -76,6 +76,10 @@ Install the operators once:
 ./scripts/install-keycloak-operators.sh
 ```
 
+This script is for the kustomize/demo path. If you install the Helm umbrella
+chart on a fresh cluster, enable `cloudnativePg.enabled` and
+`keycloakOperator.enabled` instead; do not run both paths for the same cluster.
+
 Demo:
 
 ```bash

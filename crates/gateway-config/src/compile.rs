@@ -1037,6 +1037,7 @@ mod tests {
         let oauth = CompiledOAuth {
             issuer: "https://issuer.test".into(),
             jwks: "https://issuer.test/certs".into(),
+            token_endpoint: None,
             audiences: vec!["b".into(), "a".into(), "a".into()],
             clients: vec![
                 CompiledOAuthClient {
@@ -1135,6 +1136,7 @@ mod tests {
         let oauth = CompiledOAuth {
             issuer: "https://issuer.test".into(),
             jwks: "https://issuer.test/certs".into(),
+            token_endpoint: None,
             audiences: vec!["api".into()],
             clients: vec![],
         };

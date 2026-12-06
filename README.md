@@ -163,6 +163,7 @@ For the bare-process development loop, see
 | [Consumers](./docs/consumers.md) | API keys, `consumer_auth`, OAuth2 clients, developer console, self-service |
 | [Catalog](./docs/catalog.md) | API products, subscriptions, versioning, OpenAPI import |
 | [Identity](./docs/identity.md) | OIDC, Keycloak, groups, admin console, browser login, JWKS resilience |
+| [Disconnected data planes](./docs/disconnected.md) | Signed snapshots, `pgwctl`, offline deployment, `/token` proxy, optional listener TLS |
 | [Configuration](./docs/configuration.md) | Bundle schema (routes, policies) and every environment variable |
 | [Operations](./docs/operations.md) | Failure behaviour, observability, tests, cross-cluster distribution |
 | [Security](./docs/security.md) | Security posture, known limitations, roadmap |

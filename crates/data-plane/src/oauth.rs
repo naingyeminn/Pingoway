@@ -54,11 +54,15 @@ pub struct OAuthCaches {
 }
 
 impl OAuthCaches {
-    pub fn new(state_dir: impl Into<PathBuf>) -> Self {
+    pub fn new(state_dir: impl Into<PathBuf>, ca_file: Option<String>) -> Self {
+        let options = JwksOptions {
+            ca_file,
+            ..JwksOptions::default()
+        };
         Self {
             caches: Mutex::new(HashMap::new()),
             state_dir: state_dir.into(),
-            options: JwksOptions::default(),
+            options,
         }
     }
 
@@ -182,6 +186,7 @@ mod tests {
         CompiledOAuth {
             issuer: "https://issuer.test".into(),
             jwks: "unused".into(),
+            token_endpoint: None,
             audiences: vec!["pingoway-api".into()],
             clients: vec![CompiledOAuthClient {
                 client_id: "pingoway-consumer-acme".into(),
@@ -198,7 +203,7 @@ mod tests {
     }
 
     fn caches() -> OAuthCaches {
-        let caches = OAuthCaches::new(std::env::temp_dir());
+        let caches = OAuthCaches::new(std::env::temp_dir(), None);
         // Seed the cache directly so tests never hit the network.
         let jwks: jsonwebtoken::jwk::JwkSet =
             serde_json::from_str(include_str!("testdata/jwks.json")).expect("test JWKS");

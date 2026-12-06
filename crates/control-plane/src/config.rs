@@ -383,6 +383,7 @@ fn jwks_from_env() -> anyhow::Result<(JwksOptions, JwksCacheMode)> {
         refresh: Duration::from_secs(refresh),
         retry_max: Duration::from_secs(retry),
         timeout: Duration::from_secs(timeout),
+        ca_file: None,
     };
     Ok((options, cache))
 }

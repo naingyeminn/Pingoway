@@ -1,0 +1,88 @@
+# Local Keycloak for the disconnected data-plane example.
+#
+#   docker compose \
+#     -f deploy/disconnected/docker-compose.yaml \
+#     -f deploy/disconnected/docker-compose.keycloak.yaml \
+#     up -d
+#
+# Keycloak advertises itself as http://localhost:8081/iam so the host browser
+# and admin console use a reachable URL. The data plane fetches JWKS/tokens
+# through the internal keycloak:8080 service name. The host admin console is
+# exposed on http://localhost:8081/iam/admin.
+#
+# The realm is imported only into an empty database. To re-import after editing
+# the realm JSON:
+#
+#   docker compose \
+#     -f deploy/disconnected/docker-compose.yaml \
+#     -f deploy/disconnected/docker-compose.keycloak.yaml \
+#     down -v
+services:
+  keycloak-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: keycloak
+      POSTGRES_USER: keycloak
+      POSTGRES_PASSWORD: keycloak
+    volumes:
+      - keycloak-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U keycloak -d keycloak"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    restart: unless-stopped
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://keycloak-db:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: keycloak
+
+      KC_HTTP_RELATIVE_PATH: /iam
+      # Host-facing issuer. The data plane reaches the JWKS/token endpoints
+      # through the internal keycloak:8080 service name.
+      KC_HOSTNAME: http://localhost:8081/iam
+      KC_HOSTNAME_STRICT: "false"
+      KC_HEALTH_ENABLED: "true"
+
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+    ports:
+      - "8081:8080"
+    volumes:
+      - ./keycloak/pingoway-realm.json:/opt/keycloak/data/import/pingoway-realm.json:ro
+    depends_on:
+      keycloak-db:
+        condition: service_healthy
+    healthcheck:
+      # The Keycloak image has bash but no curl, so use a TCP check.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 45s
+
+  # Tiny upstream for the example revision. Replace it with your real API.
+  demo:
+    image: nginx:1.31.10-alpine3.24
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  data-plane:
+    depends_on:
+      keycloak:
+        condition: service_healthy
+      demo:
+        condition: service_healthy
+
+volumes:
+  keycloak-db-data:

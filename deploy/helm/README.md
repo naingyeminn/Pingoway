@@ -14,13 +14,58 @@
 - Helm 3
 - Pingoway CRDs are included in `pingoway-control-plane/crds/` and in the
   umbrella chart's `crds/`
-- CloudNativePG and the Keycloak Operator if `keycloak.enabled=true`
-- Envoy Gateway and its `GatewayClass` if `ingress.enabled=true`
+- CloudNativePG, the Keycloak Operator, and Envoy Gateway if the umbrella
+  chart installs them. `values-kind.yaml` enables all three; existing clusters
+  can install them separately and leave the toggles disabled.
 - A TLS Secret for the ingress chart
 - Existing `keycloak-admin` and `keycloak-client-secrets` Secrets for production
 
-Install operators separately; application charts do not own cluster-scoped
-operators.
+The standalone charts do not install cluster-scoped operators. The umbrella
+chart can, through these toggles:
+
+```yaml
+cloudnativePg:
+  enabled: true
+keycloakOperator:
+  enabled: true
+envoyGateway:
+  enabled: true
+```
+
+`values-kind.yaml` enables them for a fresh cluster. `values-operator-prod.yaml`
+leaves them disabled because production normally manages operators outside the
+release.
+
+## Cluster-scoped operators
+
+| Dependency | Version | Values path |
+| --- | --- | --- |
+| CloudNativePG | chart `0.27.0`, operator `1.28.0` | `cloudnativePg.enabled` |
+| Keycloak Operator | `26.8.2` | `keycloakOperator.enabled` |
+| Envoy Gateway | `v1.10.0` | `envoyGateway.enabled` |
+
+Notes:
+
+- The Keycloak Operator Helm chart is upstream’s experimental chart. It installs
+  the operator cluster-wide, so one operator reconciles Keycloak resources in
+  every namespace.
+- CloudNativePG is installed cluster-wide by default
+  (`cloudnativePg.config.clusterWide=true`).
+- When Envoy Gateway is installed by the stack, set
+  `ingress.gatewayClass.create=true` so the `eg` GatewayClass is created. Leave
+  it false when the class already exists.
+- Existing clusters must not enable these toggles while the operators are
+  already installed by `scripts/install-keycloak-operators.sh` or
+  `scripts/gateway-ingress.sh`. Helm cannot adopt the existing cluster-scoped
+  resources cleanly. Either keep the operators external and set the toggles to
+  false, or remove the existing operator resources before letting Helm own them.
+- Operator CRDs are installed by the subcharts. Review the upstream chart
+  upgrade notes before changing CNPG, Keycloak Operator, or Envoy Gateway
+  versions; `make helm-crds` only copies the Pingoway CRDs.
+
+`make helm-deps` downloads the charts from `cloudnative-pg.github.io`,
+`quay.io/keycloak`, and `docker.io/envoyproxy`. The lock file and chart
+tarballs are committed so linting and templating do not require network access.
 
 ## Single-cluster stack
 
@@ -31,7 +76,8 @@ make helm-deps
 ```
 
 Kind/demo values create demo users, demo admin, demo client secrets, and a
-development token Secret:
+development token Secret. They also enable CloudNativePG, the Keycloak
+Operator, and Envoy Gateway, and create the `eg` GatewayClass:
 
 ```bash
 helm upgrade --install pingoway deploy/helm/pingoway-stack \
@@ -70,6 +116,10 @@ two TLS Secrets first (`control-plane-grpc-tls` and `data-plane-grpc-tls`); the
 server certificate must include `control-plane` in its SAN. The expected keys
 are `tls.crt`, `tls.key`, and `ca.crt`; see the data-plane chart values for the
 client certificate layout.
+
+Production values expect CloudNativePG, the Keycloak Operator, and Envoy
+Gateway to be managed outside this release. Set the three operator toggles to
+`true` only on a fresh cluster where Helm should own them.
 
 The portal derives its nginx upstream from the control-plane Service name. Override
 it only when proxying to a control plane outside this release:
@@ -144,6 +194,52 @@ helm install edge pingoway-data-plane \
 ```
 
 Remote data planes can use an external control-plane address and mTLS Secret.
+
+## Disconnected data planes
+
+Set `snapshot.enabled=true` to serve a signed `pgwctl` artifact instead of
+streaming from a control plane. The control-plane address and TLS settings are
+ignored in this mode.
+
+```yaml
+dataPlane:
+  gateway: edge
+  snapshot:
+    enabled: true
+    existingConfigMap: pingoway-snapshot   # or existingClaim for >1 MiB
+    existingPublicKeySecret: pingoway-snapshot-key
+    publicKeyKey: pgwctl.pub
+    pollSeconds: 5
+  oidcCa:
+    existingSecret: keycloak-ca
+  # tokenCa:
+  #   existingSecret: keycloak-token-ca
+  token:
+    corsOrigins: ["https://portal.example.com"]
+    rps: 10
+```
+
+```bash
+kubectl -n pingoway create configmap pingoway-snapshot \
+  --from-file=snapshot.json=artifact/snapshot.json \
+  --from-file=snapshot.json.sig=artifact/snapshot.json.sig
+kubectl -n pingoway create secret generic pingoway-snapshot-key \
+  --from-file=pgwctl.pub=keys/pgwctl.pub
+```
+
+When the data plane serves `/token`, disable the ingress Keycloak shortcut so
+the exact `/token` route does not shadow it:
+
+```yaml
+ingress:
+  routes:
+    apiToken:
+      enabled: false
+```
+
+The data plane can also terminate client TLS with `listenerTls.enabled=true`;
+set `service.exposeHttp=false` to publish only the HTTPS port. See
+[Disconnected data planes](../../docs/disconnected.md) for the full workflow.
 
 ## CRD upgrades
 

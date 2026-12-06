@@ -4,6 +4,10 @@ global:
   apiHost: ""
 
 gatewayClassName: eg
+gatewayClass:
+  # Create the Envoy Gateway GatewayClass. Enable when this chart installs
+  # Envoy Gateway; disable when the class is managed externally.
+  create: false
 
 gateway:
   name: pingoway
@@ -27,5 +31,8 @@ routes:
     serviceName: keycloak-service
     servicePort: 8080
   apiToken:
+    # Exact /token -> Keycloak shortcut. Disable this when the data plane
+    # serves /token itself (disconnected mode or an OAuth snapshot); otherwise
+    # this route shadows the data-plane handler.
     enabled: true
     realm: pingoway

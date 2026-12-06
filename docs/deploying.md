@@ -70,6 +70,10 @@ Windows) add a route for the pool via the Docker VM, or use the port-forward.
 | `portal.pingoway.test/iam` | Keycloak |
 | `api.pingoway.test` | Pingora data plane |
 
+The Helm umbrella chart can install Envoy Gateway instead, with
+`envoyGateway.enabled=true` and `ingress.gatewayClass.create=true`. Use either
+the script or the Helm dependencies, not both on the same cluster.
+
 HTTP is redirected to HTTPS; the certificate covers the portal and API names.
 Add the printed VIP to `/etc/hosts`:
 

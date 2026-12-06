@@ -6,6 +6,24 @@ version: 1.0.2
 appVersion: "1.0.2"
 
 dependencies:
+  # Cluster-scoped operators. Enabled by values-kind.yaml; leave disabled when
+  # the cluster already has them.
+  - name: cloudnative-pg
+    alias: cloudnativePg
+    version: 0.27.0
+    repository: https://cloudnative-pg.github.io/charts
+    condition: cloudnativePg.enabled
+  - name: keycloak-operator-helm
+    alias: keycloakOperator
+    version: 26.8.2
+    repository: oci://quay.io/keycloak
+    condition: keycloakOperator.enabled
+  - name: gateway-helm
+    alias: envoyGateway
+    version: v1.10.0
+    repository: oci://docker.io/envoyproxy
+    condition: envoyGateway.enabled
+
   - name: pingoway-control-plane
     alias: controlPlane
     version: 1.0.2

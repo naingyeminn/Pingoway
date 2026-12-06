@@ -1,0 +1,27 @@
+[package]
+name = "pgwctl"
+description = "Offline snapshot compiler for disconnected Pingoway data planes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "pgwctl"
+path = "src/main.rs"
+
+[dependencies]
+gateway-config.workspace = true
+
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+reqwest.workspace = true
+ed25519-dalek.workspace = true
+base64.workspace = true
+sha2.workspace = true
+hex.workspace = true
+rand.workspace = true
+tokio.workspace = true

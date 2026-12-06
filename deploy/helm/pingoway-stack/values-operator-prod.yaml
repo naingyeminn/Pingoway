@@ -3,6 +3,15 @@ global:
   portalHost: ""
   apiHost: ""
 
+# Production profiles normally use operators managed outside this release
+# (OLM, a platform team, or scripts/install-keycloak-operators.sh).
+cloudnativePg:
+  enabled: false
+keycloakOperator:
+  enabled: false
+envoyGateway:
+  enabled: false
+
 controlPlane:
   enabled: true
   portal:
@@ -46,6 +55,9 @@ ingress:
   gateway:
     tls:
       secretName: pingoway-tls
+  gatewayClass:
+    # The Envoy Gateway GatewayClass is expected to exist already.
+    create: false
   routes:
     portal:
       serviceName: pingoway-portal
