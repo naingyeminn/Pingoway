@@ -15,6 +15,93 @@ pub struct ProxyTlsConfig {
     pub key: String,
 }
 
+/// Upstream connect failover and passive ejection tuning.
+///
+/// Retries stay connect-only: the request is never sent before a retry, so no
+/// duplicate non-idempotent requests are possible.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpstreamConfig {
+    /// Timeout for establishing an upstream connection. `None` leaves the
+    /// timeout unset, so the OS connect timeout applies.
+    pub connect_timeout: Option<Duration>,
+    /// Consecutive connect failures before an endpoint is ejected. `0`
+    /// disables passive ejection.
+    pub failure_threshold: u32,
+    /// How long an ejected endpoint stays out of rotation.
+    pub ejection: Duration,
+    /// Extra connect attempts after the initial one, across all endpoints.
+    pub max_retries: u32,
+}
+
+impl Default for UpstreamConfig {
+    fn default() -> Self {
+        Self {
+            connect_timeout: Some(Duration::from_millis(5_000)),
+            failure_threshold: 3,
+            ejection: Duration::from_secs(30),
+            max_retries: 2,
+        }
+    }
+}
+
+impl UpstreamConfig {
+    fn from_env() -> anyhow::Result<Self> {
+        Self::from_raw(
+            env_parse("PINGOWAY_UPSTREAM_CONNECT_TIMEOUT_MS", "5000")?,
+            env_parse("PINGOWAY_UPSTREAM_FAILURE_THRESHOLD", "3")?,
+            env_parse("PINGOWAY_UPSTREAM_EJECTION_SECS", "30")?,
+            env_parse("PINGOWAY_UPSTREAM_MAX_RETRIES", "2")?,
+        )
+    }
+
+    fn from_raw(
+        connect_timeout_ms: u64,
+        failure_threshold: u32,
+        ejection_secs: u64,
+        max_retries: u32,
+    ) -> anyhow::Result<Self> {
+        const MIN_TIMEOUT_MS: u64 = 100;
+        const MAX_TIMEOUT_MS: u64 = 60_000;
+        const MAX_THRESHOLD: u32 = 100;
+        const MAX_EJECTION_SECS: u64 = 3_600;
+        const MAX_RETRIES: u32 = 10;
+
+        if connect_timeout_ms != 0
+            && !(MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS).contains(&connect_timeout_ms)
+        {
+            anyhow::bail!(
+                "PINGOWAY_UPSTREAM_CONNECT_TIMEOUT_MS must be 0 or \
+                 {MIN_TIMEOUT_MS}..={MAX_TIMEOUT_MS}, got {connect_timeout_ms}"
+            );
+        }
+        if failure_threshold > MAX_THRESHOLD {
+            anyhow::bail!(
+                "PINGOWAY_UPSTREAM_FAILURE_THRESHOLD must be 0..={MAX_THRESHOLD}, \
+                 got {failure_threshold}"
+            );
+        }
+        if ejection_secs > MAX_EJECTION_SECS {
+            anyhow::bail!(
+                "PINGOWAY_UPSTREAM_EJECTION_SECS must be 0..={MAX_EJECTION_SECS}, \
+                 got {ejection_secs}"
+            );
+        }
+        if max_retries > MAX_RETRIES {
+            anyhow::bail!(
+                "PINGOWAY_UPSTREAM_MAX_RETRIES must be 0..={MAX_RETRIES}, got {max_retries}"
+            );
+        }
+
+        Ok(Self {
+            connect_timeout: (connect_timeout_ms != 0)
+                .then(|| Duration::from_millis(connect_timeout_ms)),
+            failure_threshold,
+            ejection: Duration::from_secs(ejection_secs),
+            max_retries,
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     /// Downstream listener the proxy serves on.
@@ -53,6 +140,8 @@ pub struct Config {
     pub token_cors_origins: Vec<String>,
     /// Per-client-IP token endpoint rate limit. `0` disables it.
     pub token_rps: u64,
+    /// Upstream connect failover and passive ejection tuning.
+    pub upstream: UpstreamConfig,
 }
 
 impl Config {
@@ -138,6 +227,7 @@ impl Config {
             token_ca,
             token_cors_origins,
             token_rps: env_parse("PINGOWAY_TOKEN_RPS", "10")?,
+            upstream: UpstreamConfig::from_env()?,
         })
     }
 }
@@ -169,4 +259,47 @@ where
     let raw = env_or(key, default);
     raw.parse::<T>()
         .map_err(|err| anyhow::anyhow!("invalid {key}={raw:?}: {err}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::UpstreamConfig;
+    use std::time::Duration;
+
+    #[test]
+    fn upstream_defaults_match_the_shipped_behavior() {
+        assert_eq!(
+            UpstreamConfig::default(),
+            UpstreamConfig {
+                connect_timeout: Some(Duration::from_millis(5_000)),
+                failure_threshold: 3,
+                ejection: Duration::from_secs(30),
+                max_retries: 2,
+            }
+        );
+    }
+
+    #[test]
+    fn a_zero_connect_timeout_defers_to_pingora() {
+        let config = UpstreamConfig::from_raw(0, 0, 0, 0).unwrap();
+        assert_eq!(config.connect_timeout, None);
+        assert_eq!(config.failure_threshold, 0);
+        assert_eq!(config.ejection, Duration::ZERO);
+        assert_eq!(config.max_retries, 0);
+    }
+
+    #[test]
+    fn out_of_range_values_fail_startup() {
+        assert!(UpstreamConfig::from_raw(99, 3, 30, 2).is_err());
+        assert!(UpstreamConfig::from_raw(60_001, 3, 30, 2).is_err());
+        assert!(UpstreamConfig::from_raw(5_000, 101, 30, 2).is_err());
+        assert!(UpstreamConfig::from_raw(5_000, 3, 3_601, 2).is_err());
+        assert!(UpstreamConfig::from_raw(5_000, 3, 30, 11).is_err());
+    }
+
+    #[test]
+    fn boundary_values_are_accepted() {
+        assert!(UpstreamConfig::from_raw(100, 0, 0, 0).is_ok());
+        assert!(UpstreamConfig::from_raw(60_000, 100, 3_600, 10).is_ok());
+    }
 }

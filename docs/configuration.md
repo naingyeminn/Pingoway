@@ -104,6 +104,10 @@ Every setting is read from the environment, so the same binary runs in a pod, in
 | `PINGOWAY_TOKEN_CA` | — | extra CA for the `/token` upstream (falls back to `PINGOWAY_OIDC_CA`) |
 | `PINGOWAY_TOKEN_CORS_ORIGINS` | — | comma-separated origins allowed to call `/token` |
 | `PINGOWAY_TOKEN_RPS` | `10` | per-client-IP token requests per second; `0` disables |
+| `PINGOWAY_UPSTREAM_CONNECT_TIMEOUT_MS` | `5000` | upstream connect timeout; `0` leaves it unset (OS default); otherwise `100`–`60000` |
+| `PINGOWAY_UPSTREAM_FAILURE_THRESHOLD` | `3` | consecutive connect failures before passive ejection; `0` disables ejection |
+| `PINGOWAY_UPSTREAM_EJECTION_SECS` | `30` | how long an ejected endpoint stays out of rotation; `0`–`3600` |
+| `PINGOWAY_UPSTREAM_MAX_RETRIES` | `2` | extra connect attempts on other endpoints; `0` disables failover; `0`–`10` |
 
 ### gRPC TLS
 

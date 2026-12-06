@@ -223,6 +223,24 @@ helm install edge pingoway-data-plane \
 
 Remote data planes can use an external control-plane address and mTLS Secret.
 
+## Upstream failover tuning
+
+Connect failures are retried on another endpoint before the request is sent, so
+retries cannot duplicate a non-idempotent request. Repeated failures eject an
+endpoint from rotation until its cooldown expires. The defaults match the
+built-in behaviour:
+
+```yaml
+dataPlane:
+  upstream:
+    connectTimeoutMs: 5000   # 0 leaves it unset (OS default), otherwise 100-60000
+    failureThreshold: 3      # 0 disables passive ejection
+    ejectionSeconds: 30      # 0-3600
+    maxRetries: 2            # 0 disables failover, 0-10
+```
+
+Out-of-range values fail data-plane startup instead of being clamped.
+
 ## Disconnected data planes
 
 Set `snapshot.enabled=true` to serve a signed `pgwctl` artifact instead of

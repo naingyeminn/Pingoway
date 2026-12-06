@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use async_trait::async_trait;
 use gateway_config::{
@@ -11,6 +11,7 @@ use pingora_core::{Error, InternalError, Result};
 use pingora_http::{RequestHeader, ResponseHeader};
 use pingora_proxy::{ProxyHttp, Session};
 
+use crate::config::UpstreamConfig;
 use crate::credentials;
 use crate::limits::RateLimiter;
 use crate::metrics::GatewayMetrics;
@@ -56,15 +57,6 @@ fn allowed_consumers(
     }
 }
 
-/// How many consecutive connect failures before an endpoint is ejected.
-const CONNECT_FAILURE_THRESHOLD: u32 = 3;
-/// How long a failing endpoint stays out of rotation.
-const CONNECT_EJECTION: Duration = Duration::from_secs(30);
-/// Extra connect attempts after the initial one, across all endpoints.
-const MAX_CONNECT_RETRIES: u32 = 2;
-/// Bound a black-holed endpoint so failover does not wait for the OS timeout.
-const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct EndpointKey {
     upstream: String,
@@ -107,6 +99,7 @@ pub struct GatewayProxy {
     limiter: Arc<RateLimiter>,
     oauth: OAuthCaches,
     token: TokenProxy,
+    upstream: UpstreamConfig,
     balance: Mutex<BalanceState>,
 }
 
@@ -117,6 +110,7 @@ impl GatewayProxy {
         limiter: Arc<RateLimiter>,
         oauth: OAuthCaches,
         token: TokenProxy,
+        upstream: UpstreamConfig,
     ) -> Self {
         Self {
             store,
@@ -124,6 +118,7 @@ impl GatewayProxy {
             limiter,
             oauth,
             token,
+            upstream,
             balance: Mutex::new(BalanceState::default()),
         }
     }
@@ -395,8 +390,8 @@ impl ProxyHttp for GatewayProxy {
             upstream.tls,
             endpoint.host.clone(),
         );
-        peer.options.connection_timeout = Some(UPSTREAM_CONNECT_TIMEOUT);
-        peer.options.total_connection_timeout = Some(UPSTREAM_CONNECT_TIMEOUT);
+        peer.options.connection_timeout = self.upstream.connect_timeout;
+        peer.options.total_connection_timeout = self.upstream.connect_timeout;
 
         Ok(Box::new(peer))
     }
@@ -423,7 +418,7 @@ impl ProxyHttp for GatewayProxy {
             if let Some(count) = state.in_flight.get_mut(&failed) {
                 *count = count.saturating_sub(1);
             }
-            let ejected = mark_failure(&mut state, &failed, now);
+            let ejected = mark_failure(&mut state, &failed, now, &self.upstream);
             let alternative = ctx.upstream.as_ref().is_some_and(|upstream| {
                 has_alternative(&state, upstream, &ctx.failed_endpoints, now)
             });
@@ -437,7 +432,7 @@ impl ProxyHttp for GatewayProxy {
             }
         }
 
-        let can_retry = ctx.connect_retries <= MAX_CONNECT_RETRIES
+        let can_retry = ctx.connect_retries <= self.upstream.max_retries
             && alternative
             && !session.as_ref().retry_buffer_truncated();
         error.set_retry(can_retry);
@@ -604,12 +599,20 @@ fn has_alternative(
         .any(|endpoint| is_available(state, upstream, endpoint, excluded, now))
 }
 
-fn mark_failure(state: &mut BalanceState, key: &EndpointKey, now: Instant) -> bool {
+fn mark_failure(
+    state: &mut BalanceState,
+    key: &EndpointKey,
+    now: Instant,
+    config: &UpstreamConfig,
+) -> bool {
+    if config.failure_threshold == 0 {
+        return false;
+    }
     let health = state.health.entry(key.clone()).or_default();
     health.failures = health.failures.saturating_add(1);
-    if health.failures >= CONNECT_FAILURE_THRESHOLD {
+    if health.failures >= config.failure_threshold {
         health.failures = 0;
-        health.ejected_until = Some(now + CONNECT_EJECTION);
+        health.ejected_until = Some(now + config.ejection);
         true
     } else {
         false
@@ -932,14 +935,50 @@ mod tests {
         let a = EndpointKey::new("u", &upstream.endpoints[0]);
         let now = Instant::now();
 
-        assert!(!mark_failure(&mut state, &a, now));
-        assert!(!mark_failure(&mut state, &a, now));
-        assert!(mark_failure(&mut state, &a, now));
+        let tuning = UpstreamConfig::default();
+        assert!(!mark_failure(&mut state, &a, now, &tuning));
+        assert!(!mark_failure(&mut state, &a, now, &tuning));
+        assert!(mark_failure(&mut state, &a, now, &tuning));
         assert!(state.health.get(&a).unwrap().is_ejected(now));
         assert_eq!(
             pick_host(&mut state, &upstream, &[], true).as_deref(),
             Some("b")
         );
+    }
+
+    #[test]
+    fn a_threshold_of_one_ejects_on_the_first_failure() {
+        let upstream =
+            balance_upstream("u", LbAlgorithm::RoundRobin, &[("a", 80, 1), ("b", 80, 1)]);
+        let mut state = BalanceState::default();
+        let a = EndpointKey::new("u", &upstream.endpoints[0]);
+        let now = Instant::now();
+        let tuning = UpstreamConfig {
+            failure_threshold: 1,
+            ..UpstreamConfig::default()
+        };
+
+        assert!(mark_failure(&mut state, &a, now, &tuning));
+        assert!(state.health.get(&a).unwrap().is_ejected(now));
+    }
+
+    #[test]
+    fn a_zero_threshold_disables_ejection() {
+        let upstream =
+            balance_upstream("u", LbAlgorithm::RoundRobin, &[("a", 80, 1), ("b", 80, 1)]);
+        let mut state = BalanceState::default();
+        let a = EndpointKey::new("u", &upstream.endpoints[0]);
+        let now = Instant::now();
+        let tuning = UpstreamConfig {
+            failure_threshold: 0,
+            ..UpstreamConfig::default()
+        };
+
+        for _ in 0..10 {
+            assert!(!mark_failure(&mut state, &a, now, &tuning));
+        }
+        assert!(!state.health.contains_key(&a));
+        assert!(has_alternative(&state, &upstream, &[], now));
     }
 
     #[test]
@@ -951,9 +990,14 @@ mod tests {
         let b = EndpointKey::new("u", &upstream.endpoints[1]);
         let now = Instant::now();
 
-        assert!(has_alternative(&state, &upstream, &[a.clone()], now));
+        assert!(has_alternative(
+            &state,
+            &upstream,
+            std::slice::from_ref(&a),
+            now
+        ));
         assert_eq!(
-            pick_host(&mut state, &upstream, &[a.clone()], false).as_deref(),
+            pick_host(&mut state, &upstream, std::slice::from_ref(&a), false).as_deref(),
             Some("b")
         );
         assert!(!has_alternative(
@@ -971,10 +1015,11 @@ mod tests {
             balance_upstream("u", LbAlgorithm::RoundRobin, &[("a", 80, 1), ("b", 80, 1)]);
         let mut state = BalanceState::default();
         let now = Instant::now();
+        let tuning = UpstreamConfig::default();
         for endpoint in &upstream.endpoints {
             let key = EndpointKey::new("u", endpoint);
-            for _ in 0..CONNECT_FAILURE_THRESHOLD {
-                mark_failure(&mut state, &key, now);
+            for _ in 0..tuning.failure_threshold {
+                mark_failure(&mut state, &key, now, &tuning);
             }
         }
 

@@ -10,9 +10,15 @@
 | Keycloak / JWKS unavailable | Control plane starts, keeps the last keys from its ConfigMap, `/readyz` reports `degraded`, and refresh retries with backoff |
 | Bad draft | Rejected with `422`; nothing is persisted or distributed |
 | Bad active revision | Status flips to `Invalid`; the previously distributed snapshot is untouched |
-| Upstream connect failure | The request is retried on another endpoint, up to two retries; repeated failures eject an endpoint for 30 seconds |
+| Upstream connect failure | The request is retried on another endpoint, up to `PINGOWAY_UPSTREAM_MAX_RETRIES`; repeated failures eject an endpoint for `PINGOWAY_UPSTREAM_EJECTION_SECS` |
 | Gateway deleted | Data planes keep serving the last snapshot until they are stopped or redeployed; products/subscriptions are only removed with an explicit cascade |
 | Schema mismatch | Data plane refuses the payload and keeps its current snapshot |
+
+Only connect failures trigger failover; the request is never sent twice, so
+non-idempotent methods are safe. Retry count, connect timeout, ejection
+threshold, and ejection cooldown are tuned with the
+`PINGOWAY_UPSTREAM_*` variables listed in
+[`configuration.md`](configuration.md#data-plane).
 
 ## Observability
 

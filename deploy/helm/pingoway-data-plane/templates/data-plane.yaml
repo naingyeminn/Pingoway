@@ -134,6 +134,14 @@ spec:
             - name: PINGOWAY_TOKEN_CORS_ORIGINS
               value: {{ join "," .Values.token.corsOrigins | quote }}
             {{- end }}
+            - name: PINGOWAY_UPSTREAM_CONNECT_TIMEOUT_MS
+              value: {{ .Values.upstream.connectTimeoutMs | quote }}
+            - name: PINGOWAY_UPSTREAM_FAILURE_THRESHOLD
+              value: {{ .Values.upstream.failureThreshold | quote }}
+            - name: PINGOWAY_UPSTREAM_EJECTION_SECS
+              value: {{ .Values.upstream.ejectionSeconds | quote }}
+            - name: PINGOWAY_UPSTREAM_MAX_RETRIES
+              value: {{ .Values.upstream.maxRetries | quote }}
             {{- if .Values.listenerTls.enabled }}
             - name: PINGOWAY_PROXY_TLS_ADDR
               value: 0.0.0.0:{{ .Values.listenerTls.containerPort }}

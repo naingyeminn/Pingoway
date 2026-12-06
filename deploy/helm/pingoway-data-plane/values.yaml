@@ -62,6 +62,20 @@ token:
   # Per-client-IP requests per second. `0` disables the limit.
   rps: 10
 
+# Upstream connect failover and passive ejection. Retries stay connect-only:
+# a request is never re-sent after it has been sent to an upstream.
+upstream:
+  # Connect timeout for an upstream peer. `0` leaves it unset (OS default).
+  connectTimeoutMs: 5000
+  # Consecutive connect failures before an endpoint is ejected. `0` disables
+  # passive ejection while keeping per-request failover.
+  failureThreshold: 3
+  # How long an ejected endpoint stays out of rotation.
+  ejectionSeconds: 30
+  # Extra connect attempts after the initial one, across all endpoints. `0`
+  # disables failover for the request.
+  maxRetries: 2
+
 service:
   type: LoadBalancer
   port: 80

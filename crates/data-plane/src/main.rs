@@ -47,6 +47,7 @@ fn main() -> anyhow::Result<()> {
         Arc::new(limits::RateLimiter::default()),
         oauth::OAuthCaches::new(config.state_dir.clone(), config.oidc_ca.clone()),
         token,
+        config.upstream.clone(),
     );
 
     // Pingora owns its own runtime, so it gets a dedicated thread and the
