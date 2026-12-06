@@ -610,7 +610,7 @@ dependencies = [
 
 [[package]]
 name = "control-plane"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -897,7 +897,7 @@ dependencies = [
 
 [[package]]
 name = "data-plane"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -1385,7 +1385,7 @@ dependencies = [
 
 [[package]]
 name = "gateway-config"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "blake3",
  "serde",
@@ -1394,7 +1394,7 @@ dependencies = [
 
 [[package]]
 name = "gateway-jwks"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1412,7 +1412,7 @@ dependencies = [
 
 [[package]]
 name = "gateway-proto"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "prost",
  "tonic",
@@ -2720,7 +2720,7 @@ dependencies = [
 
 [[package]]
 name = "pgwctl"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

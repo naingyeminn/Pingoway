@@ -2,8 +2,8 @@ apiVersion: v2
 name: pingoway-operators
 description: Cluster-scoped operators required by the Pingoway stack
 type: application
-version: 1.0.4
-appVersion: "1.0.4"
+version: 1.0.5
+appVersion: "1.0.5"
 
 dependencies:
   - name: cloudnative-pg

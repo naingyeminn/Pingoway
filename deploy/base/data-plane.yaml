@@ -18,8 +18,8 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: data-plane
-          # Build with: docker build -f Dockerfile.data-plane -t ghcr.io/naingyeminn/pingoway-data-plane:1.0.4 .
-          image: ghcr.io/naingyeminn/pingoway-data-plane:1.0.4
+          # Build with: docker build -f Dockerfile.data-plane -t ghcr.io/naingyeminn/pingoway-data-plane:1.0.5 .
+          image: ghcr.io/naingyeminn/pingoway-data-plane:1.0.5
           imagePullPolicy: IfNotPresent
           ports:
             - name: proxy

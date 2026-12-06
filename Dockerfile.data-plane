@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # Build from the repository root:
-#   docker build -f Dockerfile.data-plane -t ghcr.io/naingyeminn/pingoway-data-plane:1.0.4 .
+#   docker build -f Dockerfile.data-plane -t ghcr.io/naingyeminn/pingoway-data-plane:1.0.5 .
 #
 # The runtime uses distroless, which provides glibc, libgcc/libstdc++, OpenSSL,
 # and CA certificates. Switch to boringssl for a fully static build if needed.

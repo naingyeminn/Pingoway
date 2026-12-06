@@ -14,11 +14,11 @@ resources:
 # it with the tag published by the image workflow.
 images:
   - name: ghcr.io/naingyeminn/pingoway-control-plane
-    newTag: 1.0.4
+    newTag: 1.0.5
   - name: ghcr.io/naingyeminn/pingoway-data-plane
-    newTag: 1.0.4
+    newTag: 1.0.5
   - name: ghcr.io/naingyeminn/pingoway-portal
-    newTag: 1.0.4
+    newTag: 1.0.5
 
 patches:
   # Remove PoC-only resources and the baked placeholder Secret.

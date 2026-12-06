@@ -108,9 +108,9 @@ Notes:
 Local builds use the GHCR names:
 
 ```text
-ghcr.io/naingyeminn/pingoway-control-plane:1.0.4
-ghcr.io/naingyeminn/pingoway-data-plane:1.0.4
-ghcr.io/naingyeminn/pingoway-portal:1.0.4
+ghcr.io/naingyeminn/pingoway-control-plane:1.0.5
+ghcr.io/naingyeminn/pingoway-data-plane:1.0.5
+ghcr.io/naingyeminn/pingoway-portal:1.0.5
 ```
 
 The Helm charts default to these names through `global.imageRegistry`. For a
@@ -130,7 +130,7 @@ ghcr.io/naingyeminn/pingoway-portal
 | pull request with source changes | tests, builds all three images, does not push |
 | docs/scripts/deploy-only change | no workflow run |
 | push to `main` | tests, pushes `main`, `sha-…`, and `latest` |
-| push a `v*` tag | tests, pushes the semver tags (`1.0.4`, `1.0`, `1`), `sha-…`, and `latest` |
+| push a `v*` tag | tests, pushes the semver tags (`1.0.5`, `1.0`, `1`), `sha-…`, and `latest` |
 | manual dispatch | builds; add `publish=true` to push branch-tagged images |
 
 Path filters keep docs, scripts, and deploy-only changes from rebuilding

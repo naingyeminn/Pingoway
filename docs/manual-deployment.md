@@ -264,7 +264,7 @@ kubectl diff -k deploy/overlays/prod   # review
 kubectl apply -k deploy/overlays/prod
 ```
 
-The overlay pins `1.0.4`, which exists only after a `v1.0.4` tag has been built.
+The overlay pins `1.0.5`, which exists only after a `v1.0.5` tag has been built.
 Set `newTag` to a tag that is actually in GHCR (or use `main`) before applying,
 otherwise the pods stay in `ImagePullBackOff`.
 
