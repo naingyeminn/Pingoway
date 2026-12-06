@@ -5,6 +5,27 @@ global:
   # Product name shared by the portal header, browser tab, and Keycloak login.
   portalTitle: Pingoway
 
+# Cluster-scoped operators. Leave disabled when the cluster already has them
+# (for example, installed by scripts/install-keycloak-operators.sh and
+# scripts/gateway-ingress.sh). values-kind.yaml enables them for a fresh
+# cluster.
+cloudnativePg:
+  enabled: false
+  crds:
+    create: true
+  config:
+    clusterWide: true
+
+keycloakOperator:
+  enabled: false
+  crds:
+    enabled: true
+
+envoyGateway:
+  enabled: false
+  crds:
+    enabled: true
+
 controlPlane:
   enabled: true
   portal:
@@ -40,6 +61,10 @@ ingress:
   gateway:
     tls:
       secretName: pingoway-tls
+  gatewayClass:
+    # Set true when the stack installs Envoy Gateway and the class does not
+    # already exist. values-kind.yaml enables it.
+    create: false
   routes:
     portal:
       serviceName: pingoway-portal

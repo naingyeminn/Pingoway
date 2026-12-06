@@ -1,4 +1,13 @@
 dependencies:
+- name: cloudnative-pg
+  repository: https://cloudnative-pg.github.io/charts
+  version: 0.27.0
+- name: keycloak-operator-helm
+  repository: oci://quay.io/keycloak
+  version: 26.8.2
+- name: gateway-helm
+  repository: oci://docker.io/envoyproxy
+  version: v1.10.0
 - name: pingoway-control-plane
   repository: file://../pingoway-control-plane
   version: 1.0.2
@@ -11,5 +20,5 @@ dependencies:
 - name: pingoway-ingress
   repository: file://../pingoway-ingress
   version: 1.0.2
-digest: sha256:d1478495c64c81dbe5cc84b4ce881151f675adbac3adaa5b8aca9fb0210b004b
-generated: "2026-12-04T22:47:26.157059048+06:30"
+digest: sha256:f8e01d45f98dcb1ae9ae925affcfd05c945c8315cf918f597affffb13dfcc290
+generated: "2026-12-06T13:23:22.954159269+06:30"
