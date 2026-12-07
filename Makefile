@@ -1,7 +1,23 @@
 .PHONY: fmt check test build portal crds run-control run-data \
+	verify verify-fast verify-portal verify-manifests verify-audit \
 	kind-up kind-forward kind-down kind-status metallb oidc-demo keycloak-demo keycloak-config keycloak-prod bff-demo consumer-demo oauth-demo gateway-ingress ingress-smoke subscription-demo consumer-self-service-demo revision-limit-demo openapi-demo mtls-demo path-param-demo versioning-demo \
 	helm-crds helm-deps helm-lint helm-template helm-install \
 	poc-up prod-up overlay-diff
+
+verify:
+	./scripts/verify.sh
+
+verify-fast:
+	./scripts/verify.sh fast
+
+verify-portal:
+	./scripts/verify.sh portal
+
+verify-manifests:
+	./scripts/verify.sh manifests
+
+verify-audit:
+	./scripts/verify.sh audit
 
 fmt:
 	cargo fmt --all
