@@ -10,3 +10,5 @@ configMapGenerator:
   - name: keycloak-demo-users
     files:
       - 20-demo-users.json
+      # Demo-only password-grant client; the base realm keeps the grant off.
+      - 30-demo-token-client.json
