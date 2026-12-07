@@ -632,13 +632,13 @@ impl KeycloakUserAdmin {
 
     pub async fn list_users(
         &self,
+        groups: &[AdminGroup],
         search: Option<&str>,
         limit: usize,
         offset: usize,
     ) -> Result<AdminUserPage, OAuthError> {
-        let groups = self.list_groups().await?;
         let mut memberships: HashMap<String, Vec<AdminGroup>> = HashMap::new();
-        for group in &groups {
+        for group in groups {
             let url = format!("/groups/{}/members?max=1000", urlencoding(&group.id));
             let payload = self.get_json(&url).await?;
             for member in payload.as_array().into_iter().flatten() {

@@ -68,9 +68,13 @@ function directProductPath(): { name: string; docs: boolean } | null {
   const match = window.location.pathname.match(
     /^\/developer\/catalog\/([^/]+)(\/docs)?\/?$/,
   );
-  return match
-    ? { name: decodeURIComponent(match[1]), docs: Boolean(match[2]) }
-    : null;
+  if (!match) return null;
+  try {
+    return { name: decodeURIComponent(match[1]), docs: Boolean(match[2]) };
+  } catch {
+    // A malformed percent-encoding is a bad deep link, not a product.
+    return null;
+  }
 }
 
 const DEVELOPER_VIEWS: DeveloperView[] = [
