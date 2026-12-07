@@ -1,8 +1,9 @@
 name: images
 
-# Reusable image build. Called by ci.yml (main/branches/dispatch) and
-# release.yml (tags), so a release commit that touches only docs or charts
-# still builds the images a tag points at.
+# Reusable image build. Called by ci.yml. The caller passes the affected
+# components (scripts/changed-images.sh); tag pushes pass all of them, so a
+# release commit that touches only docs or charts still builds every image the
+# tag points at.
 on:
   workflow_call:
     inputs:
@@ -11,12 +12,20 @@ on:
         required: false
         type: boolean
         default: false
+      components:
+        description: JSON array of {component, context, file} to build
+        required: false
+        type: string
+        default: '[{"component":"control-plane","context":".","file":"Dockerfile.control-plane"},{"component":"data-plane","context":".","file":"Dockerfile.data-plane"},{"component":"pgwctl","context":".","file":"Dockerfile.pgwctl"},{"component":"portal","context":"portal","file":"portal/Dockerfile"}]'
 
 permissions:
   contents: read
 
 jobs:
   images:
+    # An empty matrix is invalid; the caller skips this workflow in that case,
+    # but guard a direct call as well.
+    if: inputs.components != '[]' && inputs.components != ''
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -25,19 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - component: control-plane
-            context: .
-            file: Dockerfile.control-plane
-          - component: data-plane
-            context: .
-            file: Dockerfile.data-plane
-          - component: pgwctl
-            context: .
-            file: Dockerfile.pgwctl
-          - component: portal
-            context: portal
-            file: portal/Dockerfile
+        include: ${{ fromJSON(inputs.components) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
@@ -106,7 +103,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [control-plane, data-plane, pgwctl, portal]
+        include: ${{ fromJSON(inputs.components) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 

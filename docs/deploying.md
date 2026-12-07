@@ -116,28 +116,36 @@ ghcr.io/naingyeminn/pingoway-portal:1.0.5
 The Helm charts default to these names through `global.imageRegistry`. For a
 mirror, override that value or edit the kustomize `images` entries.
 
-CI (`.github/workflows/ci.yml`) tests the workspace and publishes three images to
+CI (`.github/workflows/ci.yml`) tests the workspace and publishes four images to
 GitHub Container Registry:
 
 ```text
 ghcr.io/naingyeminn/pingoway-control-plane
 ghcr.io/naingyeminn/pingoway-data-plane
+ghcr.io/naingyeminn/pingoway-pgwctl
 ghcr.io/naingyeminn/pingoway-portal
 ```
 
 | Trigger | Result |
 | --- | --- |
-| pull request with source changes | tests, builds all three images, does not push |
+| pull request with source changes | tests, builds only the images whose inputs changed, does not push |
 | docs/scripts/deploy-only change | no workflow run |
-| push to `main` | tests, pushes `main`, `sha-…`, and `latest` |
-| push a `v*` tag | tests, pushes the semver tags (`1.0.5`, `1.0`, `1`), `sha-…`, and `latest` |
-| manual dispatch | builds; add `publish=true` to push branch-tagged images |
+| push to `main` | tests, builds the changed images, pushes `main`, `sha-…`, and `latest` for them |
+| push a `v*` tag | tests, builds and pushes all four images with the semver tags (`1.0.5`, `1.0`, `1`), `sha-…`, and `latest` |
+| manual dispatch | builds all four; add `publish=true` to push branch-tagged images |
+
+Which images a change affects is decided by `scripts/changed-images.sh`:
+a component directory rebuilds that image; `Cargo.toml`/`Cargo.lock`,
+`proto/**`, and the shared `crates/gateway-*` crates rebuild every Rust image;
+a portal-only change rebuilds only the portal. Any unrecognized `crates/**`
+path falls back to all images, so a new crate cannot silently skip a rebuild.
 
 Path filters keep docs, scripts, and deploy-only changes from rebuilding
 images. The filter covers `crates/**`, `proto/**`, `Cargo.*`, the Dockerfiles,
-`portal/**`, `.dockerignore`, and `.github/workflows/ci.yml` itself, so a
-pipeline change is exercised by its PR. Tag pushes are exempt: GitHub does not
-evaluate path filters for tags, so a `v*` tag always builds.
+`portal/**`, `.dockerignore`, and `.github/workflows/**`, so a pipeline change
+is exercised by its PR. Tag pushes are exempt from path filters, and the
+`changes` job expands a tag to every image, so a `v*` tag always builds all
+four.
 
 To test the push path without merging:
 

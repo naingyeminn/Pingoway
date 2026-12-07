@@ -112,8 +112,38 @@ jobs:
             --skip-dirs .git \
             /src
 
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.diff.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The base commit may be older than the default shallow clone.
+          fetch-depth: 0
+
+      - name: Compute affected images
+        id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          base="$PR_BASE"
+          if [ "$EVENT" = "push" ]; then
+            base="$PUSH_BEFORE"
+          fi
+          if [ "$EVENT" = "workflow_dispatch" ] || [ "$REF_TYPE" = "tag" ] || [ -z "$base" ]; then
+            base=all
+          fi
+          echo "matrix=$(./scripts/changed-images.sh "$base" "$HEAD_SHA")" >> "$GITHUB_OUTPUT"
+
   images:
-    needs: test
+    needs: [test, changes]
+    if: needs.changes.outputs.matrix != '[]'
     permissions:
       contents: read
       packages: write
@@ -123,3 +153,4 @@ jobs:
     uses: ./.github/workflows/images.yml
     with:
       publish: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+      components: ${{ needs.changes.outputs.matrix }}
