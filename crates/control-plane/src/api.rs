@@ -257,9 +257,7 @@ async fn readyz(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
     let degraded = oidc_missing || bff_missing || stale;
 
     let starting = reconcile.successes == 0;
-    let code = if starting {
-        StatusCode::SERVICE_UNAVAILABLE
-    } else if state.settings.require_jwks && (oidc_missing || bff_missing) {
+    let code = if starting || (state.settings.require_jwks && (oidc_missing || bff_missing)) {
         StatusCode::SERVICE_UNAVAILABLE
     } else {
         StatusCode::OK
@@ -1596,7 +1594,7 @@ async fn provision_oauth_client(
 
     let patch = json!({ "spec": { "oauthClientId": provisioned.client_id } });
     if let Err(err) = consumer_api(state)
-        .patch(&consumer, &PatchParams::default(), &Patch::Merge(&patch))
+        .patch(consumer, &PatchParams::default(), &Patch::Merge(&patch))
         .await
     {
         // Do not leave an orphaned Keycloak client if the mapping failed.

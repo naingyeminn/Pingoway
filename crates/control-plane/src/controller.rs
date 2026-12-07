@@ -564,10 +564,10 @@ mod tests {
             hash: "abc".into(),
             scopes: Vec::new(),
         };
-        let base = auth_input_hash("catalog", &[credential.clone()], None);
+        let base = auth_input_hash("catalog", std::slice::from_ref(&credential), None);
         assert_eq!(
             base,
-            auth_input_hash("catalog", &[credential.clone()], None)
+            auth_input_hash("catalog", std::slice::from_ref(&credential), None)
         );
         assert_ne!(base, auth_input_hash("catalog", &[], None));
 
