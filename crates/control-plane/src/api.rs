@@ -426,7 +426,18 @@ async fn compile_for_validation(
     sequence: u64,
     generated_at: &str,
 ) -> Result<CompiledSnapshot, ApiError> {
-    let oauth = state.oauth_provider().await.map(|(oauth, _)| oauth);
+    let oauth = state
+        .oauth_provider()
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, "could not load OAuth provider mapping");
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "could not load the OAuth provider mapping",
+            )
+        })?
+        .map(|(oauth, _)| oauth);
     compile_with_auth(bundle, gateway, sequence, generated_at, &[], oauth)
         .map_err(ApiError::validation)
 }

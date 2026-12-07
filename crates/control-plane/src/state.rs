@@ -212,40 +212,36 @@ impl AppState {
     /// OAuth2 provider settings plus the consumers that have a Keycloak client.
     /// The second value is the highest consumer resourceVersion, used as part
     /// of the snapshot auth generation.
-    pub async fn oauth_provider(&self) -> Option<(CompiledOAuth, u64)> {
-        let options = self.settings.oauth.as_ref()?;
-
-        let (clients, generation) = match self
-            .consumer_api()
-            .list(&kube::api::ListParams::default())
-            .await
-        {
-            Ok(consumers) => (
-                consumers
-                    .items
-                    .iter()
-                    .filter_map(|consumer| {
-                        let client_id = consumer.spec.oauth_client_id.trim();
-                        let name = consumer.metadata.name.clone()?;
-                        if client_id.is_empty() {
-                            None
-                        } else {
-                            Some(CompiledOAuthClient {
-                                client_id: client_id.to_string(),
-                                consumer: name,
-                            })
-                        }
-                    })
-                    .collect(),
-                max_resource_version(&consumers.items),
-            ),
-            Err(err) => {
-                tracing::warn!(error = %err, "could not list consumers for OAuth mapping");
-                (Vec::new(), 0)
-            }
+    ///
+    /// Fails when the consumer list cannot be read: returning an empty client
+    /// map would make every OAuth2 client unknown until the next reconcile.
+    pub async fn oauth_provider(&self) -> anyhow::Result<Option<(CompiledOAuth, u64)>> {
+        let Some(options) = self.settings.oauth.as_ref() else {
+            return Ok(None);
         };
 
-        Some((
+        let consumers = self
+            .consumer_api()
+            .list(&kube::api::ListParams::default())
+            .await?;
+        let clients: Vec<CompiledOAuthClient> = consumers
+            .items
+            .iter()
+            .filter_map(|consumer| {
+                let client_id = consumer.spec.oauth_client_id.trim();
+                let name = consumer.metadata.name.clone()?;
+                if client_id.is_empty() {
+                    None
+                } else {
+                    Some(CompiledOAuthClient {
+                        client_id: client_id.to_string(),
+                        consumer: name,
+                    })
+                }
+            })
+            .collect();
+
+        Ok(Some((
             CompiledOAuth {
                 issuer: options.issuer.clone(),
                 jwks: options.jwks.clone(),
@@ -253,8 +249,8 @@ impl AppState {
                 audiences: vec![options.audience.clone()],
                 clients,
             },
-            generation,
-        ))
+            max_resource_version(&consumers.items),
+        )))
     }
 
     pub fn trigger_reconcile(&self) {

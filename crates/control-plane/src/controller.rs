@@ -111,15 +111,17 @@ async fn reconcile(state: &AppState) -> anyhow::Result<()> {
     let gateways = state.gateway_api();
     let revisions = state.revision_api();
     refresh_catalog(state).await;
-    let (credentials, credential_generation) = match load_credentials(state).await {
-        Ok(credentials) => credentials,
-        Err(err) => {
-            warn!(error = %err, "could not load consumer credentials; distributing without them");
-            (Vec::new(), 0)
-        }
-    };
-    let oauth = state.oauth_provider().await;
-    let (oauth, oauth_generation) = match oauth {
+    // Abort rather than compile with empty auth inputs: a transient API-server
+    // failure must not revoke every credential on the fleet. The previous
+    // snapshot stays in place until a later reconcile succeeds.
+    let (credentials, credential_generation) = load_credentials(state)
+        .await
+        .context("could not load consumer credentials")?;
+    let (oauth, oauth_generation) = match state
+        .oauth_provider()
+        .await
+        .context("could not load OAuth provider mapping")?
+    {
         Some((oauth, generation)) => (Some(oauth), generation),
         None => (None, 0),
     };
