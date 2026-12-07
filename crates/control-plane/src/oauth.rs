@@ -5,12 +5,11 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use rand::distr::Alphanumeric;
-use rand::RngExt;
 use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::config::{KeycloakAdminOptions, OAuthOptions};
+use crate::ids::random_token;
 
 #[derive(Debug, thiserror::Error)]
 pub enum OAuthError {
@@ -168,7 +167,7 @@ impl KeycloakAdmin {
             return Err(OAuthError::Exists(client_id));
         }
 
-        let secret = random_secret(48);
+        let secret = random_token(48);
         let body = json!({
             "clientId": client_id,
             "name": format!("Pingoway consumer: {display_name}"),
@@ -874,14 +873,6 @@ fn flatten_groups(groups: &[Value], out: &mut Vec<AdminGroup>) {
     }
 }
 
-fn random_secret(length: usize) -> String {
-    rand::rng()
-        .sample_iter(Alphanumeric)
-        .take(length)
-        .map(char::from)
-        .collect()
-}
-
 fn urlencoding(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
@@ -947,7 +938,7 @@ mod tests {
         };
         let admin = KeycloakAdmin::new(oauth).unwrap().unwrap();
         assert_eq!(admin.opts.realm, "pingoway");
-        assert_eq!(random_secret(48).len(), 48);
+        assert_eq!(random_token(48).len(), 48);
         assert_eq!(urlencoding("a b"), "a+b");
     }
 }

@@ -13,8 +13,6 @@ use k8s_openapi::api::core::v1::{ConfigMap, Secret};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, OwnerReference};
 use k8s_openapi::ByteString;
 use kube::api::{DeleteParams, ListParams, Patch, PatchParams, PostParams};
-use rand::distr::Alphanumeric;
-use rand::RngExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -31,6 +29,7 @@ use crate::crd::{
     GATEWAY_LABEL,
 };
 use crate::error::ApiError;
+use crate::ids::random_token;
 use crate::openapi_diff::{self, Existing, PlanInput, SpecDiff};
 use crate::state::AppState;
 use crate::version::ApiVersion;
@@ -1624,7 +1623,7 @@ async fn provision_oauth_client(
     let provisioned = admin
         .create_client(consumer, &item.spec.display_name)
         .await
-        .map_err(oauth_api_error)?;
+        .map_err(keycloak_error)?;
 
     let patch = json!({ "spec": { "oauthClientId": provisioned.client_id } });
     if let Err(err) = consumer_api(state)
@@ -1711,7 +1710,7 @@ async fn revoke_oauth_client(state: &AppState, consumer: &str, item: &Consumer) 
     state.trigger_reconcile();
 }
 
-fn oauth_api_error(err: crate::oauth::OAuthError) -> ApiError {
+fn keycloak_error(err: crate::oauth::OAuthError) -> ApiError {
     match err {
         crate::oauth::OAuthError::Exists(client_id) => ApiError::new(
             StatusCode::CONFLICT,
@@ -4533,11 +4532,31 @@ async fn me_create_subscription(
                 Json(subscription_summary(&created, &state)),
             ))
         }
-        Err(kube::Error::Api(response)) if response.code == 409 => Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "subscription_exists",
-            format!("subscription `{name}` already exists"),
-        )),
+        Err(kube::Error::Api(response)) if response.code == 409 => {
+            // Names are derived as `sub-{consumer}-{product}`, so two different
+            // pairs can collide (consumer `a`, product `b-c` vs `a-b`, `c`).
+            // Say which case it is instead of naming an unrelated subscription.
+            match state.subscription_api().get(&name).await {
+                Ok(existing)
+                    if existing.spec.consumer == consumer_name
+                        && existing.spec.product == product_name =>
+                {
+                    Err(ApiError::new(
+                        StatusCode::CONFLICT,
+                        "subscription_exists",
+                        format!("subscription `{name}` already exists"),
+                    ))
+                }
+                Ok(_) | Err(_) => Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "subscription_name_conflict",
+                    format!(
+                        "the generated name `{name}` is already used by a different \
+                         consumer/product pair; rename one of them before retrying"
+                    ),
+                )),
+            }
+        }
         Err(err) => Err(err.into()),
     }
 }
@@ -4626,26 +4645,6 @@ struct AdminUsersQuery {
     offset: Option<usize>,
 }
 
-fn admin_error(err: crate::oauth::OAuthError) -> ApiError {
-    match err {
-        crate::oauth::OAuthError::NotFound(detail) => {
-            tracing::warn!(error = %detail, "Keycloak object not found");
-            ApiError::not_found("the requested object was not found in the identity provider")
-        }
-        crate::oauth::OAuthError::Exists(message) => {
-            ApiError::new(StatusCode::CONFLICT, "exists", message)
-        }
-        crate::oauth::OAuthError::Keycloak(detail) => {
-            tracing::error!(error = %detail, "Keycloak request failed");
-            ApiError::new(
-                StatusCode::BAD_GATEWAY,
-                "keycloak",
-                "the identity provider request failed",
-            )
-        }
-    }
-}
-
 fn admin_required(state: &AppState) -> Result<&crate::oauth::KeycloakUserAdmin, ApiError> {
     state.user_admin.as_deref().ok_or_else(|| {
         ApiError::new(
@@ -4677,17 +4676,17 @@ async fn admin_list_users(
     auth.require(Role::Admin)?;
     let admin = admin_required(&state)?;
 
-    let groups = admin.list_groups().await.map_err(admin_error)?;
+    let groups = admin.list_groups().await.map_err(keycloak_error)?;
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let offset = query.offset.unwrap_or(0);
     let page = admin
         .list_users(query.q.as_deref(), limit, offset)
         .await
-        .map_err(admin_error)?;
+        .map_err(keycloak_error)?;
     let total = admin
         .count_users(query.q.as_deref())
         .await
-        .map_err(admin_error)?;
+        .map_err(keycloak_error)?;
     let next_offset = next_user_offset(offset, page.fetched, limit, total);
     let users = page.users;
     let page_len = users.len();
@@ -4743,7 +4742,7 @@ async fn admin_list_groups(
     auth.require(Role::Admin)?;
     let admin = admin_required(&state)?;
     Ok(Json(json!({
-        "items": admin.list_groups().await.map_err(admin_error)?,
+        "items": admin.list_groups().await.map_err(keycloak_error)?,
     })))
 }
 
@@ -4782,7 +4781,7 @@ async fn admin_update_user(
         ));
     }
 
-    let groups = admin.list_groups().await.map_err(admin_error)?;
+    let groups = admin.list_groups().await.map_err(keycloak_error)?;
     let managed: Vec<_> = groups
         .iter()
         .filter(|group| MANAGED_GROUPS.contains(&group.name.as_str()))
@@ -4795,7 +4794,7 @@ async fn admin_update_user(
             admin
                 .clear_user_group(&user, &managed)
                 .await
-                .map_err(admin_error)?;
+                .map_err(keycloak_error)?;
         } else {
             let target = managed
                 .iter()
@@ -4809,7 +4808,7 @@ async fn admin_update_user(
             admin
                 .set_user_group(&user, target, &managed)
                 .await
-                .map_err(admin_error)?;
+                .map_err(keycloak_error)?;
         }
     }
 
@@ -4817,19 +4816,19 @@ async fn admin_update_user(
         admin
             .set_consumer_limit(&user, None)
             .await
-            .map_err(admin_error)?;
+            .map_err(keycloak_error)?;
     } else if let Some(limit) = body.consumer_limit {
         admin
             .set_consumer_limit(&user, Some(limit))
             .await
-            .map_err(admin_error)?;
+            .map_err(keycloak_error)?;
     }
 
     if let Some(enabled) = body.enabled {
         admin
             .set_enabled(&user, enabled)
             .await
-            .map_err(admin_error)?;
+            .map_err(keycloak_error)?;
     }
 
     tracing::info!(
@@ -5307,15 +5306,6 @@ fn credential_summary(secret: &Secret) -> Value {
             .unwrap_or_else(|| json!([])),
         "createdAt": text("createdAt"),
     })
-}
-
-fn random_token(length: usize) -> String {
-    rand::rng()
-        .sample_iter(Alphanumeric)
-        .take(length)
-        .map(char::from)
-        .collect::<String>()
-        .to_ascii_lowercase()
 }
 
 fn is_dns_label(value: &str) -> bool {

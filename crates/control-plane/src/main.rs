@@ -7,6 +7,7 @@ mod controller;
 mod crd;
 mod distributor;
 mod error;
+mod ids;
 mod jwks;
 mod leader;
 mod oauth;

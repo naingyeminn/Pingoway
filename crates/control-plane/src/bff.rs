@@ -18,8 +18,6 @@ use base64::Engine;
 use chrono::Utc;
 use cookie::{Cookie, CookieJar, Key, SameSite};
 use jsonwebtoken::{decode, decode_header, DecodingKey, Validation};
-use rand::distr::Alphanumeric;
-use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -27,6 +25,7 @@ use sha2::{Digest, Sha256};
 use crate::auth::{claim_path, constant_time_eq, parse_role, Role, Via};
 use crate::config::BffOptions;
 use crate::error::ApiError;
+use crate::ids::random_token;
 use crate::state::AppState;
 use gateway_jwks::{JwksCache, JwksStatus};
 
@@ -580,14 +579,6 @@ fn parse_cookies(headers: &HeaderMap) -> CookieJar {
         }
     }
     jar
-}
-
-fn random_token(length: usize) -> String {
-    rand::rng()
-        .sample_iter(Alphanumeric)
-        .take(length)
-        .map(char::from)
-        .collect()
 }
 
 #[cfg(test)]
