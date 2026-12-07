@@ -16,7 +16,7 @@ on:
         description: JSON array of {component, context, file} to build
         required: false
         type: string
-        default: '[{"component":"control-plane","context":".","file":"Dockerfile.control-plane"},{"component":"data-plane","context":".","file":"Dockerfile.data-plane"},{"component":"pgwctl","context":".","file":"Dockerfile.pgwctl"},{"component":"portal","context":"portal","file":"portal/Dockerfile"}]'
+        default: '[{"component":"control-plane","context":".","file":"Dockerfile.control-plane"},{"component":"data-plane","context":".","file":"Dockerfile.data-plane"},{"component":"pgwctl","context":".","file":"Dockerfile.pgwctl"},{"component":"portal","context":".","file":"Dockerfile.portal"}]'
 
 permissions:
   contents: read

@@ -26,10 +26,11 @@ checksum); to force a fresh import of the demo realm, delete the realm first.
 
 ## Portal CSP hash
 
-`portal/index.html` carries an inline theme script that
-`portal/default.conf.template` allows by a `sha256-…`. If you edit that script,
-recompute the hash or it silently stops running in the nginx image. The same
-command is in the comment above the header; run it from the repository root:
+`portal/index.html` carries an inline theme script that the portal server
+allows by a `sha256-…` in `crates/portal-server/src/headers.rs`. If you edit
+that script, update the constant; the
+`csp_hash_matches_the_portal_entry_document` test recomputes the hash and fails
+until it matches. To print the value, run this from the repository root:
 
 ```bash
 python3 -c 'import hashlib,base64;raw=open("portal/index.html").read();s=raw.index("<script>")+8;print("sha256-"+base64.b64encode(hashlib.sha256(raw[s:raw.index("</script>",s)].encode()).digest()).decode())'

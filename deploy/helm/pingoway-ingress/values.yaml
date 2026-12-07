@@ -27,6 +27,8 @@ routes:
     serviceName: pingoway-data-plane
     servicePort: 80
   keycloak:
+    # Backend for the exact /token shortcut below. `/iam` on the portal host is
+    # proxied by the portal itself, not routed here.
     enabled: true
     serviceName: keycloak-service
     servicePort: 8080

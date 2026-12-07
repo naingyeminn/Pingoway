@@ -19,8 +19,8 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
-        runAsUser: 101
-        fsGroup: 101
+        runAsUser: 65532
+        fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
       {{- with .Values.portal.nodeSelector }}
@@ -47,23 +47,39 @@ spec:
           env:
             - name: CONTROL_PLANE_UPSTREAM
               value: {{ .Values.portal.controlPlaneUpstream | default (include "pingoway-control-plane.controlPlaneUpstream" .) | quote }}
+            {{- with .Values.portal.keycloakUpstream }}
+            - name: KEYCLOAK_UPSTREAM
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if gt (int .Values.portal.tls.hstsMaxAge) 0 }}
+            - name: PORTAL_HSTS_MAX_AGE
+              value: {{ .Values.portal.tls.hstsMaxAge | quote }}
+            {{- end }}
+            {{- if .Values.portal.tls.enabled }}
+            - name: PORTAL_TLS_ADDR
+              value: "0.0.0.0:8443"
+            - name: PORTAL_TLS_CERT
+              value: "/etc/portal-tls/{{ .Values.portal.tls.certKey }}"
+            - name: PORTAL_TLS_KEY
+              value: "/etc/portal-tls/{{ .Values.portal.tls.keyKey }}"
+            {{- end }}
           ports:
             - name: http
               containerPort: 8080
+            {{- if .Values.portal.tls.enabled }}
+            - name: https
+              containerPort: 8443
+            {{- end }}
           volumeMounts:
             - name: portal-config
-              mountPath: /usr/share/nginx/html/config.js
+              mountPath: /srv/config.js
               subPath: config.js
               readOnly: true
-            # The entrypoint expands default.conf.template into this directory.
-            - name: nginx-conf
-              mountPath: /etc/nginx/conf.d
-            - name: nginx-cache
-              mountPath: /var/cache/nginx
-            - name: nginx-run
-              mountPath: /var/run
-            - name: nginx-tmp
-              mountPath: /tmp
+            {{- if .Values.portal.tls.enabled }}
+            - name: portal-tls
+              mountPath: /etc/portal-tls
+              readOnly: true
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /
@@ -75,14 +91,17 @@ spec:
         - name: portal-config
           configMap:
             name: {{ include "pingoway-control-plane.portalName" . }}-config
-        - name: nginx-conf
-          emptyDir: {}
-        - name: nginx-cache
-          emptyDir: {}
-        - name: nginx-run
-          emptyDir: {}
-        - name: nginx-tmp
-          emptyDir: {}
+        {{- if .Values.portal.tls.enabled }}
+        - name: portal-tls
+          secret:
+            secretName: {{ required "portal.tls.existingSecret is required when portal.tls.enabled" .Values.portal.tls.existingSecret }}
+            defaultMode: 0440
+            items:
+              - key: {{ .Values.portal.tls.certKey }}
+                path: {{ .Values.portal.tls.certKey }}
+              - key: {{ .Values.portal.tls.keyKey }}
+                path: {{ .Values.portal.tls.keyKey }}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -98,4 +117,9 @@ spec:
     - name: http
       port: 80
       targetPort: http
+    {{- if .Values.portal.tls.enabled }}
+    - name: https
+      port: 443
+      targetPort: https
+    {{- end }}
 {{- end }}

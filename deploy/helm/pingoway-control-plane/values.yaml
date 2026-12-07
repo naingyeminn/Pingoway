@@ -145,6 +145,18 @@ portal:
   # global.portalTitle, then "Pingoway".
   title: ""
   controlPlaneUpstream: ""
+  # Forward /iam to Keycloak when no Gateway routes it (no-ingress installs).
+  # Leave empty when the Gateway API ingress serves Keycloak on /iam.
+  keycloakUpstream: ""
+  # Optional TLS listener, mirroring the data plane's PINGOWAY_PROXY_TLS_*:
+  # only for installs without a Gateway or Ingress. Publish only port 443.
+  tls:
+    enabled: false
+    existingSecret: ""
+    certKey: tls.crt
+    keyKey: tls.key
+    # 0 disables Strict-Transport-Security. Do not enable it with a local CA.
+    hstsMaxAge: 0
   image:
     repository: pingoway-portal
     tag: ""

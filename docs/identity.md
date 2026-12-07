@@ -58,7 +58,7 @@ Keycloak runs under the **Keycloak Operator**. Profiles live under
 Common settings:
 
 - public issuer `https://portal.pingoway.test/iam/realms/pingoway`; Envoy
-  terminates TLS and routes `/iam` to Keycloak
+  terminates TLS and the portal proxies `/iam` to Keycloak
 - `http-relative-path=/iam`, `sslRequired=external`
 - JWKS and token endpoints remain reachable from the control plane over the
   internal `/iam` path

@@ -1,0 +1,40 @@
+# syntax=docker/dockerfile:1.7
+# Build the SPA and the static+proxy server, then run both on distroless.
+#
+#   docker build -f Dockerfile.portal -t ghcr.io/naingyeminn/pingoway-portal:1.0.5 .
+FROM node:26-alpine AS web
+WORKDIR /app
+COPY portal/package.json portal/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY portal/ ./
+ARG VITE_API_BASE=""
+ARG VITE_NAMESPACE="pingoway"
+ARG VITE_TITLE="Pingoway"
+ENV VITE_API_BASE=$VITE_API_BASE
+ENV VITE_NAMESPACE=$VITE_NAMESPACE
+ENV VITE_TITLE=$VITE_TITLE
+RUN npm run build
+
+# rust:alpine targets musl, so the binary runs on distroless/static.
+FROM rust:alpine AS srv
+RUN apk add --no-cache binutils build-base
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+# Copy the binary out inside the same step: cache mounts are not visible to
+# later stages.
+RUN --mount=type=cache,target=/usr/local/cargo/registry,id=cargo-registry \
+    --mount=type=cache,target=/src/target,id=cargo-target \
+    cargo build --release --locked -p portal-server \
+    && strip target/release/portal-server \
+    && cp target/release/portal-server /portal-server
+
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+COPY --from=srv /portal-server /portal-server
+COPY --from=web /app/dist /srv
+ENV CONTROL_PLANE_UPSTREAM=http://control-plane:8080 \
+    PORTAL_ROOT=/srv \
+    PORT=8080
+EXPOSE 8080
+USER 65532:65532
+ENTRYPOINT ["/portal-server"]

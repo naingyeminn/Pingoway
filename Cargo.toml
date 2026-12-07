@@ -7,6 +7,7 @@ members = [
     "crates/control-plane",
     "crates/data-plane",
     "crates/pgwctl",
+    "crates/portal-server",
 ]
 
 [workspace.package]

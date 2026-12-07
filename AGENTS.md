@@ -24,6 +24,7 @@ tutorial. Read [`README.md`](./README.md) for the design and
 | Offline compiler and signer | `crates/pgwctl/src/main.rs` |
 | Portal consoles | `portal/src/{App,ConsumerApp,AdminApp}.tsx` |
 | Portal HTTP, errors, helpers | `portal/src/{api,errors,util}.ts` |
+| Portal static server + API proxy | `crates/portal-server/src/{router,proxy,headers,tls}.rs` |
 | Environment variables | `crates/<crate>/src/config.rs`, `docs/configuration.md`, `deploy/helm/<chart>/values.yaml` |
 | CRDs | `deploy/crds/`, then `make helm-crds` |
 | Deploy, manifests, scripts | `deploy/` (base, overlays, crds, helm, keycloak), `scripts/`, `docs/deploying.md` |
@@ -125,9 +126,10 @@ docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12
 - **`target/` can be root-owned** (container builds). `cargo` then fails with
   `Permission denied`: `sudo chown -R "$USER" target`, or set
   `CARGO_TARGET_DIR` (the verify script falls back automatically).
-- **Portal CSP hash**: editing the inline theme script in `portal/index.html`
-  requires recomputing the `sha256-…` in `portal/default.conf.template`, or the
-  script silently stops running in the nginx image.
+- **Portal CSP hash**: the `sha256-…` for the inline theme script in
+  `portal/index.html` lives in `crates/portal-server/src/headers.rs`. The
+  `csp_hash_matches_the_portal_entry_document` test fails if the two drift, so
+  run `cargo test -p portal-server` after editing that script.
 - **`cargo audit`**: reproduce with `cargo audit` (install once:
   `cargo install cargo-audit --locked`), fix with `cargo update -p <crate>`.
   Unmaintained/yanked entries are warnings; vulnerabilities fail.

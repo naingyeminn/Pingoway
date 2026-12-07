@@ -66,8 +66,8 @@ Windows) add a route for the pool via the Docker VM, or use the port-forward.
 
 | Host / path | Backend |
 | --- | --- |
-| `portal.pingoway.test` | portal (nginx → control plane) |
-| `portal.pingoway.test/iam` | Keycloak |
+| `portal.pingoway.test` | portal (static + API proxy) |
+| `portal.pingoway.test/iam` | portal → Keycloak (same origin) |
 | `api.pingoway.test` | Pingora data plane |
 
 The Helm charts can install Envoy Gateway through the separate
@@ -161,6 +161,19 @@ is not `pingoway`; the workflow falls back to `pingoway`. The Helm chart overrid
 both at runtime through `config.js`, so deployments can set
 `controlPlane.portal.namespace` and `global.portalTitle` without rebuilding the
 image. `controlPlane.portal.title` overrides the title for the portal only.
+
+The portal image runs `crates/portal-server` on a distroless base, with no shell
+or package manager: it serves the SPA and proxies `/v1`, `/auth`, `/healthz`, and
+`/readyz` to `CONTROL_PLANE_UPSTREAM`, so the browser stays on one origin. The
+Gateway only routes the portal host to the portal; the portal proxies `/iam` to
+Keycloak. The stack sets `controlPlane.portal.keycloakUpstream` for the
+in-cluster service; unset it when Keycloak is not installed. Keycloak must trust
+the portal as a proxy: include the portal pod CIDR in
+`proxy-trusted-addresses` (the demo overlay trusts the whole pod network).
+Optional: set `controlPlane.portal.tls.enabled` with an existing TLS Secret to
+terminate client TLS at the portal when there is no Gateway; publish only port
+443 then. See
+[Configuration](./configuration.md#portal-server) for the environment variables.
 
 The published GHCR packages are public, so no image pull secret is required.
 Visibility is per package and is not inherited from the repository; if you use

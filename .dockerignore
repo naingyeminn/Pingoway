@@ -1,5 +1,11 @@
 target
 data
+keys
+.local
+artifact
+docs
+deploy
+.github
 portal/node_modules
 portal/dist
 .git
