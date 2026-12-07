@@ -14,6 +14,7 @@ import {
   describeError as describeErrorShared,
   readLoginError,
 } from "./errors";
+import { isDnsLabel } from "./util";
 import type {
   ApiProductSummary,
   ConsumerDetail,
@@ -228,6 +229,13 @@ export default function ConsumerApp() {
 
   async function createConsumer() {
     if (!newName.trim()) return;
+    if (!isDnsLabel(newName.trim())) {
+      setNotice({
+        kind: "error",
+        text: "Name must be a lowercase DNS label (letters, digits, `-`, at most 63).",
+      });
+      return;
+    }
     setBusy(true);
     try {
       const consumer = await api.createMyConsumer({

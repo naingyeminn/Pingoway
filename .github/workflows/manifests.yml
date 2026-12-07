@@ -10,13 +10,13 @@ on:
       - "deploy/**"
       - "scripts/**"
       - "Makefile"
-      - ".github/workflows/manifests.yml"
+      - ".github/workflows/**"
   pull_request:
     paths:
       - "deploy/**"
       - "scripts/**"
       - "Makefile"
-      - ".github/workflows/manifests.yml"
+      - ".github/workflows/**"
   workflow_dispatch:
 
 concurrency:
@@ -27,6 +27,15 @@ permissions:
   contents: read
 
 jobs:
+  workflows:
+    name: actionlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Lint workflows
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12
+
   kustomize:
     name: kustomize build
     runs-on: ubuntu-latest

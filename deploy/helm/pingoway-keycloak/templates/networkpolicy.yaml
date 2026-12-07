@@ -1,0 +1,20 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "pingoway-keycloak.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingoway-keycloak.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    # The Keycloak Operator labels its pods `app: keycloak`.
+    matchLabels:
+      app: keycloak
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.networkPolicy.httpPort }}
+{{- end }}

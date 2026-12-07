@@ -5,12 +5,11 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use rand::distr::Alphanumeric;
-use rand::RngExt;
 use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::config::{KeycloakAdminOptions, OAuthOptions};
+use crate::ids::random_token;
 
 #[derive(Debug, thiserror::Error)]
 pub enum OAuthError {
@@ -168,7 +167,7 @@ impl KeycloakAdmin {
             return Err(OAuthError::Exists(client_id));
         }
 
-        let secret = random_secret(48);
+        let secret = random_token(48);
         let body = json!({
             "clientId": client_id,
             "name": format!("Pingoway consumer: {display_name}"),
@@ -733,15 +732,7 @@ impl KeycloakUserAdmin {
         target: &AdminGroup,
         managed: &[AdminGroup],
     ) -> Result<(), OAuthError> {
-        let current_payload = self
-            .get_json(&format!("/users/{}/groups", urlencoding(user_id)))
-            .await?;
-        let current: Vec<String> = current_payload
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|group| group.get("id").and_then(Value::as_str).map(str::to_string))
-            .collect();
+        let current = self.current_group_ids(user_id).await?;
 
         for group in managed {
             if group.id != target.id && current.iter().any(|id| id == &group.id) {
@@ -762,6 +753,38 @@ impl KeycloakUserAdmin {
             .await?;
         }
         Ok(())
+    }
+
+    /// Remove the user from every managed group, leaving unrelated groups alone.
+    pub async fn clear_user_group(
+        &self,
+        user_id: &str,
+        managed: &[AdminGroup],
+    ) -> Result<(), OAuthError> {
+        let current = self.current_group_ids(user_id).await?;
+        for group in managed {
+            if current.iter().any(|id| id == &group.id) {
+                self.delete(&format!(
+                    "/users/{}/groups/{}",
+                    urlencoding(user_id),
+                    urlencoding(&group.id)
+                ))
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn current_group_ids(&self, user_id: &str) -> Result<Vec<String>, OAuthError> {
+        let payload = self
+            .get_json(&format!("/users/{}/groups", urlencoding(user_id)))
+            .await?;
+        Ok(payload
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|group| group.get("id").and_then(Value::as_str).map(str::to_string))
+            .collect())
     }
 
     pub async fn set_consumer_limit(
@@ -850,14 +873,6 @@ fn flatten_groups(groups: &[Value], out: &mut Vec<AdminGroup>) {
     }
 }
 
-fn random_secret(length: usize) -> String {
-    rand::rng()
-        .sample_iter(Alphanumeric)
-        .take(length)
-        .map(char::from)
-        .collect()
-}
-
 fn urlencoding(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
@@ -923,7 +938,7 @@ mod tests {
         };
         let admin = KeycloakAdmin::new(oauth).unwrap().unwrap();
         assert_eq!(admin.opts.realm, "pingoway");
-        assert_eq!(random_secret(48).len(), 48);
+        assert_eq!(random_token(48).len(), 48);
         assert_eq!(urlencoding("a b"), "a+b");
     }
 }

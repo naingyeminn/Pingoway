@@ -30,6 +30,13 @@ keycloak:
     create: false
     existingSecret: keycloak-client-secrets
 
+# Namespace-wide ingress default-deny, mirroring the kustomize prod overlay.
+# Enable it only together with the per-workload policies
+# (controlPlane.networkPolicy.*, dataPlane.networkPolicy.*,
+# keycloak.networkPolicy.*), or those pods become unreachable.
+networkPolicy:
+  defaultDeny: false
+
 dataPlane:
   enabled: true
   gateway: edge

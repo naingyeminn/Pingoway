@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, getSession, loginUrl, logout, setToken } from "./api";
+import { ApiError, api, getSession, loginUrl, logout, setToken } from "./api";
 import { describeError, readLoginError } from "./errors";
 import { Brand, ThemeToggle } from "./branding";
 import type { AdminGroup, AdminUser, SessionInfo } from "./types";
@@ -67,6 +67,14 @@ export default function AdminApp() {
           : result.items[0]?.id || "",
       );
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        // The Keycloak session expired. Return to the login screen instead of
+        // repeating the same error on every poll.
+        setSession(null);
+        setAuthState("anonymous");
+        setToken("");
+        return;
+      }
       setNotice({ kind: "error", text: describeError(err) });
     }
   }
@@ -117,8 +125,12 @@ export default function AdminApp() {
   }
 
   async function saveGroup() {
+    if (!selected) return;
     if (!groupDraft) {
-      setNotice({ kind: "error", text: "Choose a group." });
+      await update(
+        { group: "" },
+        `Removed ${selected.username} from the managed groups. They must sign in again for the change to take effect.`,
+      );
       return;
     }
     await update(
@@ -368,7 +380,7 @@ export default function AdminApp() {
                           </option>
                         ))}
                     </select>
-                    <button onClick={saveGroup} disabled={busy || !groupDraft}>
+                    <button onClick={saveGroup} disabled={busy}>
                       Save group
                     </button>
                   </div>

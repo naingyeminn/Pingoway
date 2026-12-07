@@ -93,6 +93,16 @@ pub struct BffOptions {
     pub role_prefix: String,
 }
 
+/// A revision limit of 1 can never be satisfied: the active revision is always
+/// retained, so at least two revisions must be allowed. `0` means unlimited.
+pub fn validate_revision_limit(limit: u32) -> Result<(), &'static str> {
+    if limit == 1 {
+        Err("a revision limit of 1 is not possible; use 0 (unlimited) or at least 2")
+    } else {
+        Ok(())
+    }
+}
+
 /// Runtime settings, all from the environment so the same binary runs in a
 /// pod, in `kind`, or on a laptop with a kubeconfig.
 #[derive(Debug, Clone)]
@@ -137,6 +147,10 @@ pub struct Settings {
     /// Default number of consumers a developer may own when no Keycloak
     /// per-user override is set. `0` disables self-service creation.
     pub self_service_consumer_limit: u32,
+    /// Maximum API keys one consumer may hold. `0` disables the cap.
+    pub consumer_key_limit: u32,
+    /// Maximum pending subscriptions one consumer may hold. `0` disables it.
+    pub pending_subscription_limit: u32,
     /// Default ConfigRevision history limit per gateway. `0` means unlimited.
     pub revision_limit: u32,
     /// Allow `validate-upstream` to dial loopback addresses. Off by default so
@@ -205,7 +219,15 @@ impl Settings {
             keycloak_user_admin: keycloak_user_admin_from_env()?,
             require_jwks: env_or("PINGOWAY_REQUIRE_JWKS", "false") == "true",
             self_service_consumer_limit: env_parse("PINGOWAY_SELF_SERVICE_CONSUMER_LIMIT", "5")?,
-            revision_limit: env_parse("PINGOWAY_REVISION_LIMIT", "5")?,
+            consumer_key_limit: env_parse("PINGOWAY_CONSUMER_KEY_LIMIT", "10")?,
+            pending_subscription_limit: env_parse("PINGOWAY_PENDING_SUBSCRIPTION_LIMIT", "5")?,
+            revision_limit: {
+                let limit = env_parse("PINGOWAY_REVISION_LIMIT", "5")?;
+                if let Err(message) = validate_revision_limit(limit) {
+                    anyhow::bail!("PINGOWAY_REVISION_LIMIT: {message}");
+                }
+                limit
+            },
             upstream_test_allow_loopback: env_or("PINGOWAY_UPSTREAM_TEST_ALLOW_LOOPBACK", "false")
                 == "true",
             reconcile_interval: Duration::from_secs(
