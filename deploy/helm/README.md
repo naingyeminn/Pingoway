@@ -311,10 +311,13 @@ security contexts as the hardened Kustomize production overlay (non-root uid
 filesystem, all capabilities dropped), default resource requests/limits,
 `ScheduleAnyway` topology spread, and a data-plane PodDisruptionBudget. Enable
 the optional per-workload ingress policies with
-`controlPlane.networkPolicy.enabled=true` / `dataPlane.networkPolicy.enabled=true`;
-their selectors for scrape and gRPC peers are values you should review for your
-cluster. The Kustomize prod overlay additionally applies a namespace-wide
-default-deny, so enable the policies there or in Helm deliberately.
+`controlPlane.networkPolicy.enabled=true`, `dataPlane.networkPolicy.enabled=true`
+and `keycloak.networkPolicy.enabled=true`; their selectors for scrape and gRPC
+peers are values you should review for your cluster. To reproduce the kustomize
+prod overlay's namespace-wide posture, additionally set
+`networkPolicy.defaultDeny=true` on the umbrella chart — only enable the
+default-deny together with those per-workload policies, or pods become
+unreachable.
 
 The current charts remain first-pass templates; the Kustomize overlays stay the
 reference deployment while the Helm path is validated.

@@ -81,3 +81,22 @@ spec:
     - ports:
         - protocol: TCP
           port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: keycloak
+  namespace: pingoway
+spec:
+  podSelector:
+    # The Keycloak Operator labels its pods `app: keycloak`.
+    matchLabels:
+      app: keycloak
+  policyTypes:
+    - Ingress
+  ingress:
+    # Login redirects, the control-plane BFF/admin calls and token exchanges
+    # all reach Keycloak through the ingress gateway or the in-cluster Service.
+    - ports:
+        - protocol: TCP
+          port: 8080

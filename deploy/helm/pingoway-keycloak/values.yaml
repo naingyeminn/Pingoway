@@ -64,3 +64,9 @@ configCli:
       memory: 256Mi
     limits:
       memory: 512Mi
+
+networkPolicy:
+  # Optional ingress policy for the operator-managed Keycloak pods. Needed
+  # whenever the namespace has a default-deny ingress policy.
+  enabled: false
+  httpPort: 8080
