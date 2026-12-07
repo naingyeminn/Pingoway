@@ -62,7 +62,7 @@ groups gets the union of their realm roles.
 | GET | `/v1/namespaces/{ns}/gateways/{gw}/revisions` | history |
 | GET/DELETE | `/v1/namespaces/{ns}/gateways/{gw}/revisions/{rev}` | frozen bundle (legacy `api_key` values redacted below editor) / delete a non-active revision |
 | POST | `/v1/namespaces/{ns}/gateways/{gw}/rollback/{rev}` | publish the old bundle as a new revision; restore the draft |
-| GET | `/v1/namespaces/{ns}/gateways/{gw}/snapshot` | the compiled artifact (editor+) |
+| GET | `/v1/namespaces/{ns}/gateways/{gw}/snapshot` | the snapshot the fleet is serving, including credentials and grants; falls back to a compiled preview (`x-pingoway-snapshot-source: preview`) before this replica has distributed one (editor+) |
 | POST | `/v1/namespaces/{ns}/gateways/{gw}/validate-upstream` | dial an endpoint (`host`, `port`) before publishing; loopback, link-local and metadata addresses are refused |
 | GET/POST | `/v1/namespaces/{ns}/consumers` | list / create consumers |
 | GET/PATCH | `/v1/namespaces/{ns}/consumers/{consumer}` | detail + credential prefixes + route access; patch owner/display fields |
