@@ -22,6 +22,39 @@ image:
 imagePullPolicy: IfNotPresent
 imagePullSecrets: []
 replicas: 2
+# Pod-level security context. These defaults match the hardened kustomize
+# production overlay; override only if your runtime needs something else.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+# Container-level security context.
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+# Spread replicas across nodes. The kustomize prod overlay applies the same
+# constraint; use DoNotSchedule on a multi-node production cluster.
+topologySpread:
+  enabled: true
+  whenUnsatisfiable: ScheduleAnyway
+
+# Optional ingress NetworkPolicies. Disabled by default because the scrape
+# source depends on the monitoring stack.
+networkPolicy:
+  enabled: false
+  proxyPort: 8000
+  metricsPort: 9090
+  # Pods/namespaces allowed to scrape metrics.
+  metricsFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
 
 # Disconnected mode: serve a signed snapshot produced by `pgwctl` instead of
 # streaming revisions from a control plane. The `controlPlane` settings above
@@ -114,7 +147,7 @@ tolerations: []
 affinity: {}
 
 pdb:
-  enabled: false
+  enabled: true
   minAvailable: 1
 
 extraEnv: []

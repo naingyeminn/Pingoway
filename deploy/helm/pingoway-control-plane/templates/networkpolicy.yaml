@@ -1,0 +1,47 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "pingoway-control-plane.controlPlaneName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingoway-control-plane.controlPlaneLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "pingoway-control-plane.controlPlaneSelectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    # Publisher API and BFF. Leaving this open also keeps kubelet probes and
+    # port-forward working.
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.networkPolicy.apiPort }}
+    # Distribution watch stream from data-plane pods only.
+    - from:
+        {{- toYaml .Values.networkPolicy.grpcClients | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.networkPolicy.grpcPort }}
+{{- if and .Values.portal.enabled .Values.networkPolicy.portal.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "pingoway-control-plane.portalName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingoway-control-plane.portalLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "pingoway-control-plane.portalSelectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.networkPolicy.portal.port }}
+{{- end }}
+{{- end }}

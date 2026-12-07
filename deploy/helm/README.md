@@ -305,5 +305,16 @@ make helm-lint
 make helm-template
 ```
 
-The current charts are first-pass templates. Existing Kustomize overlays remain
-available while the Helm path is validated.
+The control-plane and data-plane charts default to the same pod and container
+security contexts as the hardened Kustomize production overlay (non-root uid
+65532, `RuntimeDefault` seccomp, no privilege escalation, read-only root
+filesystem, all capabilities dropped), default resource requests/limits,
+`ScheduleAnyway` topology spread, and a data-plane PodDisruptionBudget. Enable
+the optional per-workload ingress policies with
+`controlPlane.networkPolicy.enabled=true` / `dataPlane.networkPolicy.enabled=true`;
+their selectors for scrape and gRPC peers are values you should review for your
+cluster. The Kustomize prod overlay additionally applies a namespace-wide
+default-deny, so enable the policies there or in Helm deliberately.
+
+The current charts remain first-pass templates; the Kustomize overlays stay the
+reference deployment while the Helm path is validated.
