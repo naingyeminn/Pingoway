@@ -452,6 +452,18 @@ pub struct AdminUser {
     pub consumer_limit: Option<u32>,
 }
 
+/// One page of Keycloak users plus the raw row count Keycloak returned.
+///
+/// `fetched` is measured before service-account users are filtered out. Cursor
+/// arithmetic must use it, not `users.len()`: the filter would otherwise make
+/// the next page repeat rows, or stall forever when a page is all service
+/// accounts.
+#[derive(Debug)]
+pub struct AdminUserPage {
+    pub users: Vec<AdminUser>,
+    pub fetched: usize,
+}
+
 /// Keycloak Admin API access scoped to user administration.
 ///
 /// This is deliberately a separate service account from the OAuth-client
@@ -624,7 +636,7 @@ impl KeycloakUserAdmin {
         search: Option<&str>,
         limit: usize,
         offset: usize,
-    ) -> Result<Vec<AdminUser>, OAuthError> {
+    ) -> Result<AdminUserPage, OAuthError> {
         let groups = self.list_groups().await?;
         let mut memberships: HashMap<String, Vec<AdminGroup>> = HashMap::new();
         for group in &groups {
@@ -646,6 +658,7 @@ impl KeycloakUserAdmin {
             path.push_str(&urlencoding(query.trim()));
         }
         let payload = self.get_json(&path).await?;
+        let fetched = payload.as_array().map(Vec::len).unwrap_or_default();
 
         let mut users = payload
             .as_array()
@@ -697,7 +710,7 @@ impl KeycloakUserAdmin {
             .collect::<Vec<_>>();
         users.sort_by(|a, b| a.username.cmp(&b.username));
         users.retain(|user| !user.username.starts_with("service-account-"));
-        Ok(users)
+        Ok(AdminUserPage { users, fetched })
     }
 
     pub async fn count_users(&self, search: Option<&str>) -> Result<u64, OAuthError> {

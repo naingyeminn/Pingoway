@@ -357,15 +357,6 @@ impl CatalogStore {
             .cloned()
     }
 
-    pub fn subscription(&self, name: &str) -> Option<Subscription> {
-        self.inner
-            .read()
-            .expect("catalog store poisoned")
-            .subscriptions
-            .get(name)
-            .cloned()
-    }
-
     pub fn products_page(
         &self,
         gateway: Option<&str>,

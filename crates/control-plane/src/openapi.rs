@@ -5,13 +5,109 @@
 //! `/files/{name}.json`) fall back to their static prefix with a warning. The
 //! full operations are kept as product metadata for the developer portal.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use saphyr_parser::{Event, EventReceiver, Parser};
 use serde_json::Value;
 
 use crate::crd::ApiOperation;
 
 pub const MAX_SPEC_BYTES: usize = 512 * 1024;
+
+/// Expanded-node budget for one YAML import. Anchors and aliases can turn a
+/// small document into millions of nodes, so a pre-scan accounts for expansion
+/// before anything materializes a `serde_json::Value`.
+const MAX_YAML_NODES: u64 = 250_000;
+
+/// Defensive cap on parser events; the input itself is already capped.
+const MAX_YAML_EVENTS: u64 = 2_000_000;
+
+/// Reject YAML whose anchors/aliases expand past the node budget.
+///
+/// This pass only does accounting: syntax errors are left to `serde_yaml`,
+/// which reports them in the caller's wording, and the document is parsed
+/// again only after the budget check passes.
+fn guard_yaml_expansion(raw: &str) -> Result<(), String> {
+    let mut guard = ExpansionGuard::default();
+    let _ = Parser::new_from_str(raw).load(&mut guard, false);
+    match guard.violation {
+        Some(reason) => Err(reason.to_string()),
+        None => Ok(()),
+    }
+}
+
+#[derive(Debug, Default)]
+struct ExpansionGuard {
+    /// Expanded node count of each completed anchor.
+    anchors: HashMap<usize, u64>,
+    /// Open collections: (anchor id, descendants counted so far).
+    frames: Vec<(Option<usize>, u64)>,
+    /// Expanded nodes encountered so far.
+    nodes: u64,
+    events: u64,
+    violation: Option<&'static str>,
+}
+
+impl ExpansionGuard {
+    /// Count `count` nodes that belong to the current (innermost) collection.
+    fn bump(&mut self, count: u64) {
+        self.nodes = self.nodes.saturating_add(count);
+        if let Some((_, frame)) = self.frames.last_mut() {
+            *frame = frame.saturating_add(count);
+        }
+        if self.nodes > MAX_YAML_NODES {
+            self.violation.get_or_insert(
+                "the YAML document expands to too many nodes; remove anchors and aliases",
+            );
+        }
+    }
+}
+
+impl<'input> EventReceiver<'input> for ExpansionGuard {
+    fn on_event(&mut self, event: Event<'input>) {
+        self.events = self.events.saturating_add(1);
+        if self.events > MAX_YAML_EVENTS {
+            self.violation
+                .get_or_insert("the YAML document produces too many events");
+            return;
+        }
+
+        match event {
+            Event::Scalar(_, _, anchor, _) => {
+                self.bump(1);
+                if anchor != 0 {
+                    self.anchors.insert(anchor, 1);
+                }
+            }
+            Event::SequenceStart(anchor, _) | Event::MappingStart(anchor, _) => {
+                // The collection node belongs to its parent; its descendants
+                // are accumulated in the frame pushed below.
+                self.bump(1);
+                self.frames.push(((anchor != 0).then_some(anchor), 0));
+            }
+            Event::SequenceEnd | Event::MappingEnd => {
+                if let Some((anchor, descendants)) = self.frames.pop() {
+                    if let Some(anchor) = anchor {
+                        self.anchors.insert(anchor, descendants.saturating_add(1));
+                    }
+                    if let Some((_, parent)) = self.frames.last_mut() {
+                        *parent = parent.saturating_add(descendants);
+                    }
+                }
+            }
+            Event::Alias(id) => match self.anchors.get(&id).copied() {
+                Some(cost) => self.bump(cost),
+                None => {
+                    // The anchor is undefined or still open, which means a
+                    // recursive structure; neither is a valid OpenAPI document.
+                    self.violation
+                        .get_or_insert("recursive or undefined YAML aliases are not supported");
+                }
+            },
+            _ => {}
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteGroup {
@@ -42,9 +138,14 @@ pub fn parse_spec(raw: &str) -> Result<ParsedSpec, String> {
         ));
     }
 
-    let value: Value = serde_json::from_str(raw)
-        .or_else(|_| serde_yaml::from_str(raw))
-        .map_err(|err| format!("could not parse JSON or YAML: {err}"))?;
+    let value: Value = match serde_json::from_str(raw) {
+        Ok(value) => value,
+        Err(_) => {
+            guard_yaml_expansion(raw)?;
+            serde_yaml::from_str(raw)
+                .map_err(|err| format!("could not parse JSON or YAML: {err}"))?
+        }
+    };
     let object = value
         .as_object()
         .ok_or_else(|| "OpenAPI document must be an object".to_string())?;
@@ -378,6 +479,43 @@ paths:
             "javascript:alert(document.domain)",
         );
         assert!(parse_spec(&spec).is_err());
+    }
+
+    #[test]
+    fn bounds_yaml_alias_expansion() {
+        // Nine aliases per level multiply into far more nodes than the budget.
+        let bomb = r#"
+a: &a [x,x,x,x,x,x,x,x,x]
+b: &b [*a,*a,*a,*a,*a,*a,*a,*a,*a]
+c: &c [*b,*b,*b,*b,*b,*b,*b,*b,*b]
+d: &d [*c,*c,*c,*c,*c,*c,*c,*c,*c]
+e: &e [*d,*d,*d,*d,*d,*d,*d,*d,*d]
+f: &f [*e,*e,*e,*e,*e,*e,*e,*e,*e]
+"#;
+        let error = parse_spec(bomb).unwrap_err();
+        assert!(
+            error.contains("too many nodes"),
+            "expected an expansion error, got {error}"
+        );
+
+        // Anchors and aliases within the budget are still accepted.
+        let shared = r#"
+openapi: 3.0.3
+info: {title: Shared, version: "1"}
+servers: [{url: https://api.example.com}]
+paths:
+  /pets:
+    get:
+      responses:
+        "200": &ok
+          description: ok
+  /pets/{id}:
+    get:
+      responses:
+        "200": *ok
+"#;
+        let parsed = parse_spec(shared).expect("in-budget aliases parse");
+        assert_eq!(parsed.title, "Shared");
     }
 
     #[test]

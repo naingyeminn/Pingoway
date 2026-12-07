@@ -16,10 +16,47 @@ image:
 imagePullPolicy: IfNotPresent
 imagePullSecrets: []
 replicas: 2
-resources: {}
+# Pod-level security context. These defaults match the hardened kustomize
+# production overlay; override only if your runtime needs something else.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+# Container-level security context.
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+# Optional ingress NetworkPolicies. Disabled by default because the sources
+# that may reach the API and the distribution stream depend on the cluster.
+networkPolicy:
+  enabled: false
+  apiPort: 8080
+  grpcPort: 50051
+  # Pods allowed to open the distribution watch stream.
+  grpcClients:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: pingoway-data-plane
+  # Also guard the portal Deployment rendered by this chart.
+  portal:
+    enabled: true
+    port: 8080
 
 tokens:
   create: false

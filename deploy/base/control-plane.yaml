@@ -65,20 +65,6 @@ roleRef:
   kind: Role
   name: control-plane
 ---
-apiVersion: v1
-kind: Secret
-metadata:
-  name: control-plane
-  namespace: pingoway
-type: Opaque
-stringData:
-  # Replace before deploying, or let scripts/kind-deploy.sh generate the demo
-  # tokens. Editors may save drafts; publishers may publish and roll back.
-  tokens.json: |
-    {"tokens":[
-      {"token":"change-me","name":"publisher","roles":["publisher"]}
-    ]}
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -153,6 +139,8 @@ spec:
             initialDelaySeconds: 5
       volumes:
         - name: tokens
+          # Created out-of-band (scripts/kind-deploy.sh generates demo tokens);
+          # never ship a default publisher token in the base manifest.
           secret:
             secretName: control-plane
             items:

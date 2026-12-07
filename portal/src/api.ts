@@ -112,11 +112,9 @@ export async function logout(
   return result;
 }
 
-export class ApiError extends Error {
-  status = 0;
-  code?: string;
-  details?: unknown;
-}
+import { ApiError } from "./errors";
+
+export { ApiError } from "./errors";
 
 export interface SpecSummary {
   routes: number;

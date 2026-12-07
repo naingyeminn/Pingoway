@@ -125,6 +125,12 @@ impl JwksStore for FileStore {
         let file = tokio::fs::OpenOptions::new().read(true).open(&temp).await?;
         file.sync_all().await?;
         tokio::fs::rename(&temp, &self.path).await?;
+        // fsync the directory entry so the rename survives a crash.
+        if let Some(parent) = self.path.parent() {
+            if let Ok(dir) = tokio::fs::File::open(parent).await {
+                let _ = dir.sync_all().await;
+            }
+        }
         Ok(())
     }
 }

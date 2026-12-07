@@ -1299,13 +1299,40 @@ async fn snapshot(
     State(state): State<AppState>,
     auth: Auth,
     Path((ns, gw)): Path<(String, String)>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<([(axum::http::HeaderName, &'static str); 1], Json<Value>), ApiError> {
     ensure_namespace(&state, &ns)?;
     // The compiled artifact includes policy config, including legacy plaintext
     // `api_key` values. Only roles that may edit configuration can read it.
     auth.require(Role::Editor)?;
     let gateway = state.gateway_api().get(&gw).await?;
 
+    // Prefer the snapshot this replica actually distributed: it carries the
+    // live credentials, grants, and auth generation. Recompiling the active
+    // revision does not, so it can disagree with what the fleet serves.
+    if let Some(message) = state.registry.current(&gw) {
+        let compiled = CompiledSnapshot::from_bytes(&message.payload).map_err(|err| {
+            tracing::error!(
+                gateway = %gw,
+                error = %err,
+                "distributed snapshot could not be decoded"
+            );
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "the distributed snapshot could not be read",
+            )
+        })?;
+        return Ok((
+            [(
+                axum::http::HeaderName::from_static("x-pingoway-snapshot-source"),
+                "registry",
+            )],
+            Json(serde_json::to_value(compiled).expect("compiled snapshot serializes")),
+        ));
+    }
+
+    // Nothing has been distributed by this replica yet (typically right after
+    // a restart). Fall back to a preview compiled from the active revision.
     let Some(active) = gateway.spec.active_revision.clone() else {
         return Err(ApiError::not_found("no revision has been published yet"));
     };
@@ -1320,8 +1347,12 @@ async fn snapshot(
     )
     .await?;
 
-    Ok(Json(
-        serde_json::to_value(compiled).expect("compiled snapshot serializes"),
+    Ok((
+        [(
+            axum::http::HeaderName::from_static("x-pingoway-snapshot-source"),
+            "preview",
+        )],
+        Json(serde_json::to_value(compiled).expect("compiled snapshot serializes")),
     ))
 }
 
@@ -1684,11 +1715,18 @@ fn oauth_api_error(err: crate::oauth::OAuthError) -> ApiError {
             "oauth_client_exists",
             format!("Keycloak client `{client_id}` already exists"),
         ),
-        crate::oauth::OAuthError::NotFound(message) => {
-            ApiError::not_found(format!("Keycloak: {message}"))
+        crate::oauth::OAuthError::NotFound(detail) => {
+            // The detail carries an internal admin path; keep it in the log.
+            tracing::warn!(error = %detail, "Keycloak object not found");
+            ApiError::not_found("the requested object was not found in the identity provider")
         }
-        crate::oauth::OAuthError::Keycloak(message) => {
-            ApiError::new(StatusCode::BAD_GATEWAY, "keycloak", message)
+        crate::oauth::OAuthError::Keycloak(detail) => {
+            tracing::error!(error = %detail, "Keycloak request failed");
+            ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                "keycloak",
+                "the identity provider request failed",
+            )
         }
     }
 }
@@ -3989,6 +4027,19 @@ async fn revoke_subscription(
     .await
 }
 
+/// Map a lost optimistic-concurrency race to the same 409 as an invalid
+/// transition, so a concurrent decision never silently overwrites another.
+fn conflict_to_invalid_transition(err: kube::Error) -> ApiError {
+    match &err {
+        kube::Error::Api(response) if response.code == 409 => ApiError::new(
+            StatusCode::CONFLICT,
+            "invalid_transition",
+            "the subscription changed while it was being updated; retry",
+        ),
+        _ => err.into(),
+    }
+}
+
 async fn decide_subscription(
     state: AppState,
     auth: Auth,
@@ -4024,12 +4075,21 @@ async fn decide_subscription(
         ));
     }
 
+    let resource_version = current.metadata.resource_version.clone().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "subscription has no resource version",
+        )
+    })?;
+
     let updated = state
         .subscription_api()
         .patch_status(
             &subscription,
             &PatchParams::default(),
             &Patch::Merge(&json!({
+                "metadata": { "resourceVersion": resource_version },
                 "status": {
                     "phase": decision.as_str(),
                     "reason": reason.trim(),
@@ -4038,7 +4098,8 @@ async fn decide_subscription(
                 }
             })),
         )
-        .await?;
+        .await
+        .map_err(conflict_to_invalid_transition)?;
 
     state.catalog.upsert_subscription(updated.clone());
     state.trigger_reconcile();
@@ -4218,10 +4279,29 @@ async fn me_create_subscription(
     let name = format!("sub-{consumer_name}-{product_name}");
     let message = body.message.trim().to_string();
 
-    let existing = state
-        .catalog
-        .subscription_for(&consumer_name, &product_name);
+    // Read the existing pair from the API server, not the possibly lagging
+    // in-memory catalog. The derived name is the common case; a legacy or
+    // hand-created subscription may use a different name, so fall back to the
+    // index only to discover it, then read the live object.
+    let existing = match state.subscription_api().get_opt(&name).await? {
+        Some(subscription) => Some(subscription),
+        None => {
+            let found = state
+                .catalog
+                .subscription_for(&consumer_name, &product_name)
+                .and_then(|subscription| subscription.metadata.name);
+            match found {
+                Some(found) => state.subscription_api().get(&found).await.ok(),
+                None => None,
+            }
+        }
+    };
     if let Some(existing) = existing {
+        let existing_name = existing
+            .metadata
+            .name
+            .clone()
+            .unwrap_or_else(|| name.clone());
         let phase = existing
             .status
             .as_ref()
@@ -4241,21 +4321,38 @@ async fn me_create_subscription(
             ));
         }
 
+        let resource_version = existing.metadata.resource_version.clone().ok_or_else(|| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "subscription has no resource version",
+            )
+        })?;
         // A rejected, revoked, or cancelled request can be resubmitted.
-        state
+        let patched = state
             .subscription_api()
             .patch(
-                &name,
+                &existing_name,
                 &PatchParams::default(),
-                &Patch::Merge(&json!({ "spec": { "message": message } })),
+                &Patch::Merge(&json!({
+                    "metadata": { "resourceVersion": resource_version },
+                    "spec": { "message": message },
+                })),
             )
-            .await?;
+            .await
+            .map_err(conflict_to_invalid_transition)?;
+        let patched_version = patched
+            .metadata
+            .resource_version
+            .clone()
+            .unwrap_or_default();
         let updated = state
             .subscription_api()
             .patch_status(
-                &name,
+                &existing_name,
                 &PatchParams::default(),
                 &Patch::Merge(&json!({
+                    "metadata": { "resourceVersion": patched_version },
                     "status": {
                         "phase": SubscriptionPhase::Pending.as_str(),
                         "reason": "",
@@ -4264,7 +4361,8 @@ async fn me_create_subscription(
                     }
                 })),
             )
-            .await?;
+            .await
+            .map_err(conflict_to_invalid_transition)?;
         state.catalog.upsert_subscription(updated.clone());
         state.trigger_reconcile();
 
@@ -4333,10 +4431,9 @@ async fn me_cancel_subscription(
     auth: Auth,
     Path(subscription): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let current = state
-        .catalog
-        .subscription(&subscription)
-        .ok_or_else(|| ApiError::not_found(format!("subscription `{subscription}` not found")))?;
+    // Write paths read the API server directly: a phase check against the
+    // in-memory catalog could act on a stale status from another replica.
+    let current = state.subscription_api().get(&subscription).await?;
     require_owned_consumer(&state, &auth, &current.spec.consumer).await?;
 
     let phase = current
@@ -4358,12 +4455,20 @@ async fn me_cancel_subscription(
         ));
     }
 
+    let resource_version = current.metadata.resource_version.clone().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "subscription has no resource version",
+        )
+    })?;
     let updated = state
         .subscription_api()
         .patch_status(
             &subscription,
             &PatchParams::default(),
             &Patch::Merge(&json!({
+                "metadata": { "resourceVersion": resource_version },
                 "status": {
                     "phase": SubscriptionPhase::Cancelled.as_str(),
                     "reason": "cancelled by developer",
@@ -4372,7 +4477,8 @@ async fn me_cancel_subscription(
                 }
             })),
         )
-        .await?;
+        .await
+        .map_err(conflict_to_invalid_transition)?;
     state.catalog.upsert_subscription(updated);
     state.trigger_reconcile();
 
@@ -4406,12 +4512,20 @@ struct AdminUsersQuery {
 
 fn admin_error(err: crate::oauth::OAuthError) -> ApiError {
     match err {
-        crate::oauth::OAuthError::NotFound(message) => ApiError::not_found(message),
+        crate::oauth::OAuthError::NotFound(detail) => {
+            tracing::warn!(error = %detail, "Keycloak object not found");
+            ApiError::not_found("the requested object was not found in the identity provider")
+        }
         crate::oauth::OAuthError::Exists(message) => {
             ApiError::new(StatusCode::CONFLICT, "exists", message)
         }
-        crate::oauth::OAuthError::Keycloak(message) => {
-            ApiError::new(StatusCode::BAD_GATEWAY, "keycloak", message)
+        crate::oauth::OAuthError::Keycloak(detail) => {
+            tracing::error!(error = %detail, "Keycloak request failed");
+            ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                "keycloak",
+                "the identity provider request failed",
+            )
         }
     }
 }
@@ -4426,6 +4540,19 @@ fn admin_required(state: &AppState) -> Result<&crate::oauth::KeycloakUserAdmin, 
     })
 }
 
+/// Next Keycloak `first=` offset for the admin user list.
+///
+/// Advance by the raw rows Keycloak returned, not the filtered page: users are
+/// removed after fetching (service accounts), so using the filtered length
+/// either re-fetches rows or stalls forever on a page with no visible users.
+fn next_user_offset(offset: usize, fetched: usize, limit: usize, total: u64) -> Option<usize> {
+    if fetched == 0 || fetched < limit {
+        return None;
+    }
+    let next = offset + fetched;
+    ((next as u64) < total).then_some(next)
+}
+
 async fn admin_list_users(
     State(state): State<AppState>,
     auth: Auth,
@@ -4437,7 +4564,7 @@ async fn admin_list_users(
     let groups = admin.list_groups().await.map_err(admin_error)?;
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let offset = query.offset.unwrap_or(0);
-    let users = admin
+    let page = admin
         .list_users(query.q.as_deref(), limit, offset)
         .await
         .map_err(admin_error)?;
@@ -4445,12 +4572,8 @@ async fn admin_list_users(
         .count_users(query.q.as_deref())
         .await
         .map_err(admin_error)?;
-    let next_offset = offset + users.len();
-    let next_offset = if (next_offset as u64) < total {
-        Some(next_offset)
-    } else {
-        None
-    };
+    let next_offset = next_user_offset(offset, page.fetched, limit, total);
+    let users = page.users;
     let page_len = users.len();
 
     let consumers = consumer_api(&state).list(&ListParams::default()).await?;
@@ -5215,6 +5338,22 @@ mod tests {
     use super::*;
     use gateway_config::compile;
     use gateway_config::{EndpointSpec, LbAlgorithm, PolicyKind, RouteSpec, UpstreamSpec};
+
+    #[test]
+    fn user_pagination_advances_by_the_raw_page() {
+        // Mid-list: advance by the rows Keycloak returned.
+        assert_eq!(next_user_offset(0, 50, 50, 120), Some(50));
+        assert_eq!(next_user_offset(50, 50, 50, 120), Some(100));
+        // Short page (or no rows) means the end.
+        assert_eq!(next_user_offset(100, 20, 50, 120), None);
+        assert_eq!(next_user_offset(100, 0, 50, 120), None);
+        // The page is full but the raw count is exhausted.
+        assert_eq!(next_user_offset(70, 50, 50, 120), None);
+        // A page made entirely of filtered service accounts still advances the
+        // cursor instead of stalling: raw rows were fetched even though the
+        // filtered page is empty.
+        assert_eq!(next_user_offset(0, 50, 50, 120), Some(50));
+    }
 
     #[test]
     fn summary_counts_sections() {

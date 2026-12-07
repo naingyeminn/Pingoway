@@ -87,6 +87,11 @@ impl SnapshotStore {
         let file = std::fs::OpenOptions::new().read(true).open(&temp)?;
         file.sync_all()?;
         std::fs::rename(&temp, &path)?;
+        // fsync the directory entry: without it the rename (and the new
+        // snapshot) can be lost on a crash even though the file data is safe.
+        if let Ok(dir) = std::fs::File::open(dir) {
+            let _ = dir.sync_all();
+        }
         Ok(())
     }
 }

@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import { PORTAL_TITLE } from "./branding";
 import { ConfirmProvider } from "./ConfirmDialog";
+import ErrorBoundary from "./ErrorBoundary";
 import "./styles.css";
 
 const section = window.location.pathname.startsWith("/admin")
@@ -15,7 +16,9 @@ document.title = `${PORTAL_TITLE} ${section}`;
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ConfirmProvider>
-      <App />
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
     </ConfirmProvider>
   </StrictMode>,
 );

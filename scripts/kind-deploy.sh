@@ -49,6 +49,8 @@ kubectl apply -k deploy/base/
 kubectl apply -f deploy/samples/gateway-edge.yaml
 
 echo "==> portal tokens"
+# The base manifest deliberately ships no publisher token; create it here so
+# the control-plane Deployment (which mounts it) can start.
 TOKENS_JSON="$(cat <<JSON
 {"tokens":[
   {"token":"${TOKEN}","name":"publisher","roles":["publisher"]},

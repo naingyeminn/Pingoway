@@ -10,6 +10,10 @@ import {
   logout,
   setToken,
 } from "./api";
+import {
+  describeError as describeErrorShared,
+  readLoginError,
+} from "./errors";
 import type {
   ApiProductSummary,
   ConsumerDetail,
@@ -150,10 +154,7 @@ export default function ConsumerApp() {
   const [subscriptions, setSubscriptions] = useState<SubscriptionSummary[]>(
     [],
   );
-  const [loginError] = useState(() => {
-    const params = new URLSearchParams(window.location.search);
-    return params.get("login_error") ?? "";
-  });
+  const [loginError] = useState(readLoginError);
 
   async function loadIdentity() {
     try {
@@ -1571,16 +1572,5 @@ function subscriptionPhaseClass(phase: string): string {
 }
 
 function describeError(err: unknown): string {
-  if (err instanceof ApiError) {
-    const details = err.details as
-      | { errors?: Array<{ path: string; message: string }> }
-      | undefined;
-    if (details?.errors?.length) {
-      return details.errors
-        .map((issue) => `${issue.path}: ${issue.message}`)
-        .join("\n");
-    }
-    return `${err.status} ${err.code ?? ""}: ${err.message}`.trim();
-  }
-  return err instanceof Error ? err.message : String(err);
+  return describeErrorShared(err, { expandDetails: true });
 }

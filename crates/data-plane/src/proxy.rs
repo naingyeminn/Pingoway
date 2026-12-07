@@ -57,6 +57,19 @@ fn allowed_consumers(
     }
 }
 
+/// Identity used for a rate-limit bucket.
+///
+/// Authenticated requests use the consumer. Unauthenticated requests use the
+/// client IP, never a request header: otherwise a client could rotate
+/// `x-api-key` to get a fresh bucket per request. The trade-off is that
+/// clients behind one NAT share a quota.
+fn rate_limit_client(consumer: Option<&str>, client_ip: Option<std::net::IpAddr>) -> String {
+    consumer
+        .map(str::to_string)
+        .or_else(|| client_ip.map(|ip| ip.to_string()))
+        .unwrap_or_else(|| "anonymous".to_string())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct EndpointKey {
     upstream: String,
@@ -325,12 +338,13 @@ impl ProxyHttp for GatewayProxy {
             }
         }
 
-        // Then quotas, keyed by consumer identity where we have one.
-        let client = ctx
-            .consumer
-            .clone()
-            .or_else(|| header_value(session, "x-api-key"))
-            .unwrap_or_else(|| "anonymous".to_string());
+        // Then quotas, keyed by consumer identity where we have one. Never key
+        // on an attacker-supplied header: a route without an auth policy would
+        // otherwise hand out a fresh bucket for every rotating `x-api-key`.
+        let client_ip = session
+            .client_addr()
+            .and_then(|addr| addr.as_inet().map(|addr| addr.ip()));
+        let client = rate_limit_client(ctx.consumer.as_deref(), client_ip);
         for policy in &policies {
             if policy.kind != PolicyKind::RateLimit {
                 continue;
@@ -827,6 +841,14 @@ mod tests {
         let key = "pk_live_abcd1234_secretsecretsecretsecret";
         let snap = snapshot(&[], false, "newco", key);
         assert_eq!(allowed_consumers(policy(&snap), Vec::<String>::new()), None);
+    }
+
+    #[test]
+    fn rate_limit_identity_ignores_headers() {
+        let ip: std::net::IpAddr = "203.0.113.7".parse().unwrap();
+        assert_eq!(rate_limit_client(Some("acme"), Some(ip)), "acme");
+        assert_eq!(rate_limit_client(None, Some(ip)), "203.0.113.7");
+        assert_eq!(rate_limit_client(None, None), "anonymous");
     }
 
     fn balance_upstream(

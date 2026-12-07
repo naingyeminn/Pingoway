@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { ApiError, api, getSession, loginUrl, logout, setToken } from "./api";
+import { api, getSession, loginUrl, logout, setToken } from "./api";
+import { describeError, readLoginError } from "./errors";
 import { Brand, ThemeToggle } from "./branding";
 import type { AdminGroup, AdminUser, SessionInfo } from "./types";
 
@@ -25,6 +26,7 @@ export default function AdminApp() {
   const [quotaDraft, setQuotaDraft] = useState("");
   const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
   const [busy, setBusy] = useState(false);
+  const [loginError] = useState(readLoginError);
 
   const selected = users.find((user) => user.id === selectedId) ?? null;
   const isAdmin = session?.roles.includes("admin") ?? false;
@@ -200,6 +202,7 @@ export default function AdminApp() {
             Sign in as an administrator to manage users, groups, and consumer
             limits.
           </p>
+          {loginError && <div className="notice error">{loginError}</div>}
           <a className="button primary" href={loginUrl("publisher", "/admin")}>
             Sign in with Keycloak
           </a>
@@ -439,11 +442,4 @@ export default function AdminApp() {
       </main>
     </div>
   );
-}
-
-function describeError(err: unknown): string {
-  if (err instanceof ApiError) {
-    return `${err.status} ${err.code ?? ""}: ${err.message}`.trim();
-  }
-  return err instanceof Error ? err.message : String(err);
 }

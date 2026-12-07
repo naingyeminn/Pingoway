@@ -43,3 +43,4 @@ tonic.workspace = true
 
 kube.workspace = true
 k8s-openapi.workspace = true
+saphyr-parser = "0.4"

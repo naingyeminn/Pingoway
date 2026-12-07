@@ -17,7 +17,6 @@ images:
 
 # latest is mutable, so re-pull on every pod start.
 patches:
-  - path: patches/delete-baked-secret.yaml
   - target:
       kind: Deployment
       name: control-plane

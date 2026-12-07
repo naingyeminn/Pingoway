@@ -16,16 +16,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
 
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: cargo-audit
       - run: cargo audit
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 26
           cache: npm
@@ -39,7 +41,7 @@ jobs:
         id: trivy-week
         run: echo "week=$(date +%Y-%V)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/trivy
           key: trivy-db-${{ runner.os }}-${{ steps.trivy-week.outputs.week }}
@@ -65,7 +67,7 @@ jobs:
         continue-on-error: true
         run: |
           docker run --rm -v "$PWD:/src" \
-            ghcr.io/google/osv-scanner:latest \
+            ghcr.io/google/osv-scanner:v2.7.1 \
             scan source \
             --config=/src/osv-scanner.toml \
             --lockfile=/src/Cargo.lock \
@@ -79,10 +81,14 @@ jobs:
       matrix:
         component: [control-plane, data-plane, pgwctl, portal]
     steps:
+      - name: Resolve image owner
+        id: owner
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
       - name: Trivy image scan
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: ghcr.io/naingyeminn/pingoway-${{ matrix.component }}:latest
+          image-ref: ${{ steps.owner.outputs.name }}/pingoway-${{ matrix.component }}:latest
           format: sarif
           output: trivy-${{ matrix.component }}.sarif
           severity: CRITICAL,HIGH
@@ -92,7 +98,7 @@ jobs:
       - name: Upload SARIF
         if: always()
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3
         with:
           sarif_file: trivy-${{ matrix.component }}.sarif
           category: trivy-${{ matrix.component }}
@@ -103,10 +109,10 @@ jobs:
           docker run --rm \
             -v /var/run/docker.sock:/var/run/docker.sock \
             anchore/grype:0.122.1 -o json \
-            "docker:ghcr.io/naingyeminn/pingoway-${{ matrix.component }}:latest" \
+            "docker:${{ steps.owner.outputs.name }}/pingoway-${{ matrix.component }}:latest" \
             > grype-${{ matrix.component }}.json
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: security-scan-${{ matrix.component }}

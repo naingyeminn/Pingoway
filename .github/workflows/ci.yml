@@ -15,7 +15,7 @@ on:
       - "Dockerfile.pgwctl"
       - "portal/**"
       - ".dockerignore"
-      - ".github/workflows/ci.yml"
+      - ".github/workflows/**"
   pull_request:
     paths:
       - "crates/**"
@@ -28,7 +28,7 @@ on:
       - "Dockerfile.pgwctl"
       - "portal/**"
       - ".dockerignore"
-      - ".github/workflows/ci.yml"
+      - ".github/workflows/**"
   workflow_dispatch:
     inputs:
       publish:
@@ -43,14 +43,13 @@ concurrency:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install build dependencies
         run: |
@@ -58,23 +57,29 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             protobuf-compiler cmake pkg-config libssl-dev
 
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --locked
 
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: cargo-audit
       - run: cargo audit
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 26
           cache: npm
           cache-dependency-path: portal/package-lock.json
       - run: npm ci
+        working-directory: portal
+      - run: npm run lint
+        working-directory: portal
+      - run: npm test
         working-directory: portal
       - run: npm run build
         working-directory: portal
@@ -85,7 +90,7 @@ jobs:
         id: trivy-week
         run: echo "week=$(date +%Y-%V)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/trivy
           key: trivy-db-${{ runner.os }}-${{ steps.trivy-week.outputs.week }}
@@ -109,130 +114,9 @@ jobs:
 
   images:
     needs: test
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - component: control-plane
-            context: .
-            file: Dockerfile.control-plane
-          - component: data-plane
-            context: .
-            file: Dockerfile.data-plane
-          - component: pgwctl
-            context: .
-            file: Dockerfile.pgwctl
-          - component: portal
-            context: portal
-            file: portal/Dockerfile
-    steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-
-      - name: Lowercase image name
-        id: image
-        run: |
-          echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/pingoway-${{ matrix.component }}" \
-            >> "$GITHUB_OUTPUT"
-
-      # Pushes on main, tags, or an explicit publish dispatch. PRs and ordinary
-      # branch dispatches build only.
-      - uses: docker/login-action@v3
-        if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || (github.event_name == 'workflow_dispatch' && inputs.publish) || false }}
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ steps.image.outputs.name }}
-          tags: |
-            type=ref,event=branch
-            type=ref,event=pr
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
-            type=sha,prefix=sha-
-            type=raw,value=latest,enable=${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/v') }}
-
-      - uses: docker/build-push-action@v6
-        with:
-          context: ${{ matrix.context }}
-          file: ${{ matrix.file }}
-          platforms: linux/amd64
-          push: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || (github.event_name == 'workflow_dispatch' && inputs.publish) || false }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            VITE_NAMESPACE=${{ vars.PINGOWAY_NAMESPACE || 'pingoway' }}
-            VITE_API_BASE=
-          cache-from: type=gha,scope=${{ matrix.component }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.component }}
-          provenance: true
-          sbom: true
-
-      - name: Summary
-        run: |
-          {
-            echo "### ${{ matrix.component }}"
-            echo '```'
-            echo "${{ steps.meta.outputs.tags }}"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  scan-images:
-    needs: images
-    if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
     permissions:
       contents: read
-      packages: read
-      security-events: write
-      actions: read
-    strategy:
-      fail-fast: false
-      matrix:
-        component: [control-plane, data-plane, pgwctl, portal]
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Resolve image
-        id: image
-        run: |
-          echo "ref=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/pingoway-${{ matrix.component }}:sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Trivy image scan
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: ${{ steps.image.outputs.ref }}
-          format: sarif
-          output: trivy-${{ matrix.component }}.sarif
-          severity: CRITICAL,HIGH
-          ignore-unfixed: true
-          exit-code: '0'
-
-      - name: Upload SARIF
-        if: always()
-        continue-on-error: true
-        uses: github/codeql-action/upload-sarif@v3
-        with:
-          sarif_file: trivy-${{ matrix.component }}.sarif
-          category: trivy-${{ matrix.component }}
-
-      - name: Upload SARIF artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: trivy-sarif-${{ matrix.component }}
-          path: trivy-${{ matrix.component }}.sarif
+      packages: write
+    uses: ./.github/workflows/images.yml
+    with:
+      publish: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
