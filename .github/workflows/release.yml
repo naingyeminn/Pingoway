@@ -16,6 +16,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+      # Required by the nested scan-images job in images.yml.
+      security-events: write
+      actions: read
     uses: ./.github/workflows/images.yml
     with:
       publish: true
