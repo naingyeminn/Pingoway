@@ -102,6 +102,22 @@ export default function ConsumerApp() {
   );
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [tokenValue, setTokenValue] = useState(getToken());
+  // Applied on blur/submit so identity refreshes never run with a half-typed
+  // token.
+  const [appliedToken, setAppliedToken] = useState(getToken());
+
+  function applyToken(value: string) {
+    const next = value.trim();
+    setTokenValue(next);
+    setAppliedToken(next);
+    setToken(next);
+  }
+
+  function clearToken() {
+    setToken("");
+    setTokenValue("");
+    setAppliedToken("");
+  }
   const [consumers, setConsumers] = useState<ConsumerSummary[]>([]);
   const [consumersLoaded, setConsumersLoaded] = useState(false);
   const [selected, setSelected] = useState(
@@ -351,8 +367,7 @@ export default function ConsumerApp() {
             mode: "session",
           });
           setAuthState("bff");
-          setToken("");
-          setTokenValue("");
+          clearToken();
           if (result.session.roles.length > 0) {
             await refresh();
           }
@@ -377,7 +392,7 @@ export default function ConsumerApp() {
     }, 300);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authState, tokenValue]);
+  }, [authState, appliedToken]);
 
   useEffect(() => {
     if (!consumersLoaded) return;
@@ -632,7 +647,7 @@ export default function ConsumerApp() {
     } catch {
       // Local fallback below.
     }
-    setToken("");
+    clearToken();
     window.location.reload();
   }
 
@@ -696,15 +711,16 @@ export default function ConsumerApp() {
                 type="password"
                 value={tokenValue}
                 placeholder="consumer access token"
-                onChange={(event) => {
-                  setTokenValue(event.target.value);
-                  setToken(event.target.value);
+                onChange={(event) => setTokenValue(event.target.value)}
+                onBlur={(event) => applyToken(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") applyToken(tokenValue);
                 }}
               />
               <div className="actions">
                 <button
                   onClick={() => {
-                    setToken(tokenValue.trim());
+                    applyToken(tokenValue);
                     void loadIdentity();
                     void refresh();
                   }}
