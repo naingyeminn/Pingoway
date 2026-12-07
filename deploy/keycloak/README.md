@@ -18,7 +18,14 @@ Git, but users, credentials, sessions, and audit data are not.
 The demo profile includes `alice` / `alice`, `bob` / `bob`, `carol` / `carol`,
 the throwaway `keycloak-admin` Secret, and fixed demo client secrets. It sets
 `registrationAllowed=true` and imports
-`realms/demo/20-demo-users.json` in addition to the base realm.
+`realms/demo/20-demo-users.json` and `realms/demo/30-demo-token-client.json` in
+addition to the base realm.
+
+The demo overlay sets `IMPORT_MANAGED_CLIENT=no-delete` because the demo token
+client lives in its own import file. keycloak-config-cli treats `clients` as a
+fully managed resource: without that setting, importing a file with a `clients`
+array deletes every client that file does not list. The base realm is imported
+first, so the result would otherwise be a realm with only the demo client.
 
 ## Production
 
@@ -59,6 +66,7 @@ installation.
 
 - `realms/base/10-pingoway-realm.json`
 - `realms/demo/20-demo-users.json` (demo only)
+- `realms/demo/30-demo-token-client.json` (demo only)
 
 Client secrets are injected through `keycloak-client-secrets` using
 `$(env:...)` substitution. The same Secret values must be configured on the
