@@ -54,8 +54,9 @@ clusters where CRDs are managed separately.
 
 ## 2. Create the namespace and token Secret
 
-Both overlays remove the placeholder `control-plane` Secret from the base, so the
-real one must exist first. Create the namespace and a tokens file:
+The base manifest deliberately ships no publisher token (so applying it can
+never expose a default credential); the real `control-plane` Secret must exist
+before the control plane starts. Create the namespace and a tokens file:
 
 ```bash
 kubectl create namespace pingoway --dry-run=client -o yaml | kubectl apply -f -

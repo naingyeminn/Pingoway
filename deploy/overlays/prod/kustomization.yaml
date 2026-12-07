@@ -21,10 +21,9 @@ images:
     newTag: 1.0.5
 
 patches:
-  # Remove PoC-only resources and the baked placeholder Secret.
+  # Remove PoC-only resources.
   - path: patches/delete-demo-app-deployment.yaml
   - path: patches/delete-demo-app-service.yaml
-  - path: patches/delete-baked-secret.yaml
   # Availability.
   - path: patches/availability-data-plane.yaml
   - path: patches/availability-portal.yaml
