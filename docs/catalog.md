@@ -155,7 +155,10 @@ In the developer catalog, `greetings-v2beta1` is behind the pre-release filter.
 
 ## OpenAPI import
 
-Publishers can import an OpenAPI 3.x JSON or YAML document into a draft:
+Publishers can import an OpenAPI 3.x JSON or YAML document into a draft. YAML
+is parsed with a bounded anchor/alias expansion budget, so a small document
+cannot expand into millions of nodes; oversized expansions are rejected.
+For example:
 
 ```http
 POST /v1/namespaces/{ns}/catalog/import-openapi
