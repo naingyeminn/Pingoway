@@ -479,8 +479,7 @@ kubectl -n pingoway describe pod -l app=data-plane
 
 ## Remaining production gaps
 
-The overlay hardens the workload, not the whole platform. The portal image still
-runs nginx as root, static tokens remain a supported but weaker auth mode,
-upstream DNS is resolved per request, and the Keycloak profiles are non-HA with
-no automated database backup. See [Security and status](./security.md) for the
-full list.
+The overlay hardens the workload, not the whole platform. Static tokens remain a
+supported but weaker auth mode, upstream DNS is resolved per request, and the
+Keycloak profiles are non-HA with no automated database backup. See
+[Security and status](./security.md) for the full list.
