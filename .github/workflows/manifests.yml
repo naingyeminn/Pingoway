@@ -1,0 +1,100 @@
+name: manifests
+
+# Renders every kustomize overlay and Helm chart. The main CI workflow is
+# path-filtered to the code, so before this job existed a manifest or chart
+# regression could merge without being built once.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "deploy/**"
+      - "scripts/**"
+      - "Makefile"
+      - ".github/workflows/manifests.yml"
+  pull_request:
+    paths:
+      - "deploy/**"
+      - "scripts/**"
+      - "Makefile"
+      - ".github/workflows/manifests.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: manifests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  kustomize:
+    name: kustomize build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Render overlays
+        run: |
+          set -euo pipefail
+          for overlay in \
+            deploy/overlays/poc \
+            deploy/overlays/prod \
+            deploy/keycloak/overlays/demo \
+            deploy/keycloak/overlays/operator-prod
+          do
+            echo "::group::kubectl kustomize ${overlay}"
+            kubectl kustomize "${overlay}" >/dev/null
+            echo "::endgroup::"
+          done
+
+      - name: Validate realm JSON and shell scripts
+        run: |
+          set -euo pipefail
+          for file in deploy/keycloak/realms/*/*.json deploy/helm/*/files/*.json; do
+            echo "checking ${file}"
+            python3 -m json.tool "${file}" >/dev/null
+          done
+          for script in scripts/*.sh; do
+            echo "checking ${script}"
+            bash -n "${script}"
+          done
+
+  helm:
+    name: helm lint and template
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lint subcharts
+        run: |
+          set -euo pipefail
+          for chart in control-plane data-plane keycloak ingress; do
+            echo "::group::helm lint ${chart}"
+            helm lint "deploy/helm/pingoway-${chart}"
+            echo "::endgroup::"
+          done
+
+      - name: Template the stack from current chart sources
+        run: |
+          set -euo pipefail
+          # Rebuild the vendored dependency tarballs so the template exercises
+          # this checkout's chart sources, not the released package snapshot.
+          helm dependency build deploy/helm/pingoway-stack
+          for values in values.yaml values-kind.yaml values-operator-prod.yaml; do
+            echo "::group::helm template ${values}"
+            helm template pingoway deploy/helm/pingoway-stack \
+              -n pingoway \
+              -f "deploy/helm/pingoway-stack/${values}" \
+              --set global.domain=example.test >/dev/null
+            echo "::endgroup::"
+          done
+
+      - name: Template the operators chart
+        run: |
+          set -euo pipefail
+          # This chart pulls its dependencies from external repositories.
+          helm dependency update deploy/helm/pingoway-operators
+          helm template pingoway-operators deploy/helm/pingoway-operators \
+            -n pingoway-operators >/dev/null
