@@ -6,9 +6,7 @@
 #   ./scripts/changed-images.sh all             # every component
 #
 # Anything under crates/ that is not mapped below is treated as workspace-wide,
-# so a new crate cannot silently skip an image rebuild. When crates/portal-server
-# lands, add "portal" to the workspace-wide set and switch its context/file to
-# ".", "Dockerfile.portal".
+# so a new crate cannot silently skip an image rebuild.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -61,18 +59,20 @@ if [ -n "$all" ]; then
   portal=1
 fi
 
-# The shared parts of the Rust workspace affect every Rust image.
+# The shared parts of the Rust workspace affect every Rust image, including the
+# portal server.
 if [ "$workspace" = 1 ]; then
   control_plane=1
   data_plane=1
   pgwctl=1
+  portal=1
 fi
 
 entries=()
 [ "$control_plane" = 1 ] && entries+=('{"component":"control-plane","context":".","file":"Dockerfile.control-plane"}')
 [ "$data_plane" = 1 ] && entries+=('{"component":"data-plane","context":".","file":"Dockerfile.data-plane"}')
 [ "$pgwctl" = 1 ] && entries+=('{"component":"pgwctl","context":".","file":"Dockerfile.pgwctl"}')
-[ "$portal" = 1 ] && entries+=('{"component":"portal","context":"portal","file":"portal/Dockerfile"}')
+[ "$portal" = 1 ] && entries+=('{"component":"portal","context":".","file":"Dockerfile.portal"}')
 
 if [ "${#entries[@]}" -eq 0 ]; then
   printf '[]\n'

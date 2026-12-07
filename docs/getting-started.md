@@ -136,9 +136,9 @@ When building the container image for a cluster namespace other than `default`,
 bake the namespace in, since Vite inlines it at build time:
 
 ```bash
-docker build -f portal/Dockerfile \
+docker build -f Dockerfile.portal \
   --build-arg VITE_NAMESPACE=pingoway \
-  -t ghcr.io/naingyeminn/pingoway-portal:1.0.5 portal/
+  -t ghcr.io/naingyeminn/pingoway-portal:1.0.5 .
 ```
 
 ## Next steps

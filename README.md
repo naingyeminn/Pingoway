@@ -81,6 +81,7 @@ crates/gateway-proto/    # distribution.proto -> tonic client/server
 crates/gateway-jwks/     # JWKS fetch, cache, refresh, and on-disk persistence
 crates/control-plane/    # axum publisher API, CRD controller, gRPC distributor
 crates/data-plane/       # Pingora proxy, ArcSwap snapshot, watch client
+crates/portal-server/    # portal static server and same-origin API proxy
 proto/distribution.proto
 deploy/crds/             # Gateway, ConfigRevision, Consumer, ApiProduct, Subscription
 deploy/base/             # namespace, RBAC, control-plane, data-plane, portal, demo app

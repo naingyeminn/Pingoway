@@ -34,7 +34,7 @@ docker build --provenance=false --sbom=false \
 docker build --provenance=false --sbom=false \
   -f Dockerfile.data-plane -t "ghcr.io/naingyeminn/pingoway-data-plane:${TAG}" .
 docker build --provenance=false --sbom=false \
-  -f portal/Dockerfile --build-arg "VITE_NAMESPACE=${NS}" -t "ghcr.io/naingyeminn/pingoway-portal:${TAG}" portal/
+  -f Dockerfile.portal --build-arg "VITE_NAMESPACE=${NS}" -t "ghcr.io/naingyeminn/pingoway-portal:${TAG}" .
 
 kind load docker-image --name "$CLUSTER" \
   "ghcr.io/naingyeminn/pingoway-control-plane:${TAG}" "ghcr.io/naingyeminn/pingoway-data-plane:${TAG}" "ghcr.io/naingyeminn/pingoway-portal:${TAG}"

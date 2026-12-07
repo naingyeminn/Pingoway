@@ -43,5 +43,9 @@ spec:
     - ports:
         - protocol: TCP
           port: {{ .Values.networkPolicy.portal.port }}
+        {{- if .Values.portal.tls.enabled }}
+        - protocol: TCP
+          port: 8443
+        {{- end }}
 {{- end }}
 {{- end }}

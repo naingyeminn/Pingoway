@@ -152,6 +152,21 @@ Issuer, audience, and a JWKS source must be set together.
 | `PINGOWAY_OAUTH_CLIENT_SCOPE` | same as audience | Keycloak client scope that adds the audience |
 | `PINGOWAY_OAUTH_TOKEN_ENDPOINT` | `{issuer}/protocol/openid-connect/token` | endpoint returned to consumers |
 
+### Portal server
+
+The portal image runs `crates/portal-server`, which serves the Vite build and
+proxies the API prefixes so the browser stays on one origin.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `CONTROL_PLANE_UPSTREAM` | `http://control-plane:8080` | where `/v1`, `/auth`, `/healthz`, and `/readyz` are proxied |
+| `KEYCLOAK_UPSTREAM` | — | when set, `/iam` is proxied to Keycloak; unset returns 404 |
+| `PORT` | `8080` | plain HTTP listen port for probes and in-cluster traffic |
+| `PORTAL_ROOT` | `/srv` | directory containing the Vite build |
+| `PORTAL_TLS_ADDR` | — | optional TLS listener, e.g. `0.0.0.0:8443`; no-Gateway installs only |
+| `PORTAL_TLS_CERT` / `PORTAL_TLS_KEY` | — | PEM certificate chain and key; required with `PORTAL_TLS_ADDR` |
+| `PORTAL_HSTS_MAX_AGE` | — (off) | `Strict-Transport-Security: max-age=N`; only sent by the TLS listener |
+
 ### Keycloak
 
 | Variable | Default | Meaning |
