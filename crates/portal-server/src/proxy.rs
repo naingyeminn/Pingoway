@@ -1,7 +1,8 @@
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::header::{self, HeaderName, HeaderValue};
 use axum::http::{HeaderMap, StatusCode, Uri, Version};
 use axum::response::{IntoResponse, Response};
@@ -25,27 +26,36 @@ const HOP_BY_HOP: [HeaderName; 9] = [
 ];
 
 const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
+const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 
-pub async fn control_plane(State(state): State<AppState>, request: Request) -> Response {
-    forward(&state.control_plane, request).await
+pub async fn control_plane(
+    State(state): State<AppState>,
+    connect: ConnectInfo<SocketAddr>,
+    request: Request,
+) -> Response {
+    forward(&state.control_plane, request, connect.0.ip()).await
 }
 
-pub async fn keycloak(State(state): State<AppState>, request: Request) -> Response {
+pub async fn keycloak(
+    State(state): State<AppState>,
+    connect: ConnectInfo<SocketAddr>,
+    request: Request,
+) -> Response {
     match &state.keycloak {
-        Some(upstream) => forward(upstream, request).await,
+        Some(upstream) => forward(upstream, request, connect.0.ip()).await,
         // `/iam` is an identity namespace, not a client-side route: never let
         // it fall through to the SPA.
         None => (StatusCode::NOT_FOUND, "not found").into_response(),
     }
 }
 
-async fn forward(upstream: &Upstream, request: Request) -> Response {
+async fn forward(upstream: &Upstream, request: Request, peer: IpAddr) -> Response {
     let scheme = request
         .extensions()
         .get::<Scheme>()
         .copied()
         .unwrap_or(Scheme::Http);
-    match try_forward(upstream, request, scheme).await {
+    match try_forward(upstream, request, scheme, peer).await {
         Ok(response) => response,
         Err(status) => status.into_response(),
     }
@@ -55,6 +65,7 @@ async fn try_forward(
     upstream: &Upstream,
     request: Request,
     scheme: Scheme,
+    peer: IpAddr,
 ) -> Result<Response, StatusCode> {
     let (mut parts, body) = request.into_parts();
 
@@ -75,6 +86,9 @@ async fn try_forward(
         HeaderName::from_static("x-forwarded-proto"),
         forwarded_proto,
     );
+    parts
+        .headers
+        .insert(X_FORWARDED_FOR, append_forwarded_for(&parts.headers, peer));
 
     let path = parts
         .uri
@@ -106,6 +120,22 @@ async fn try_forward(
     let (mut parts, body) = response.into_parts();
     strip_hop_by_hop(&mut parts.headers);
     Ok(Response::from_parts(parts, Body::new(body)))
+}
+
+/// Preserve the client chain from an upstream proxy and append the peer that
+/// connected to us. Without this, a no-Gateway install makes Keycloak see the
+/// portal pod as every client's address.
+fn append_forwarded_for(headers: &HeaderMap, peer: IpAddr) -> HeaderValue {
+    let existing = headers
+        .get(&X_FORWARDED_FOR)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let value = match existing {
+        Some(existing) => format!("{existing}, {peer}"),
+        None => peer.to_string(),
+    };
+    HeaderValue::from_str(&value).expect("an IP address is a valid header value")
 }
 
 fn upstream_uri(base: &Uri, path_and_query: &str) -> Option<Uri> {
@@ -183,6 +213,24 @@ mod tests {
         assert!(headers.contains_key(header::HOST));
         assert!(headers.contains_key(header::COOKIE));
         assert!(headers.contains_key("x-forwarded-proto"));
+    }
+
+    #[test]
+    fn appends_the_peer_to_forwarded_for() {
+        let mut headers = HeaderMap::new();
+        headers.insert(X_FORWARDED_FOR, HeaderValue::from_static("203.0.113.9"));
+        assert_eq!(
+            append_forwarded_for(&headers, "10.0.0.1".parse().unwrap()),
+            "203.0.113.9, 10.0.0.1"
+        );
+    }
+
+    #[test]
+    fn sets_forwarded_for_from_the_peer() {
+        assert_eq!(
+            append_forwarded_for(&HeaderMap::new(), "10.0.0.1".parse().unwrap()),
+            "10.0.0.1"
+        );
     }
 
     #[test]

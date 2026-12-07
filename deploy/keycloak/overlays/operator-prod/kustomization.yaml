@@ -7,7 +7,8 @@ kind: Kustomization
 # Before applying:
 #   - create the keycloak-admin Secret with strong credentials
 #   - create the keycloak-client-secrets Secret with stable client secrets
-#   - replace proxy-trusted-addresses with the cluster's Gateway pod CIDR
+#   - replace proxy-trusted-addresses with the portal pod CIDR (the portal
+#     proxies /iam; do not keep the Gateway pod CIDR here)
 resources:
   - ../../base
   - ../../config-cli

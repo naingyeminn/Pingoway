@@ -29,15 +29,6 @@ spec:
   hostnames:
     - {{ include "pingoway-ingress.portalHost" . }}
   rules:
-    {{- if and .Values.routes.keycloak.enabled .Values.routes.portal.enabled }}
-    - matches:
-        - path:
-            type: PathPrefix
-            value: /iam
-      backendRefs:
-        - name: {{ .Values.routes.keycloak.serviceName }}
-          port: {{ .Values.routes.keycloak.servicePort }}
-    {{- end }}
     {{- if .Values.routes.portal.enabled }}
     - backendRefs:
         - name: {{ .Values.routes.portal.serviceName }}

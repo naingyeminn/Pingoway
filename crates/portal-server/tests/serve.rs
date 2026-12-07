@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
-use axum::extract::Request;
+use axum::extract::{ConnectInfo, Request};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
@@ -92,11 +92,11 @@ async fn call(router: &Router, uri: &str, headers: &[(&'static str, &'static str
     for (name, value) in headers {
         builder = builder.header(*name, *value);
     }
-    router
-        .clone()
-        .oneshot(builder.body(Body::empty()).unwrap())
-        .await
-        .unwrap()
+    let mut request = builder.body(Body::empty()).unwrap();
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([10, 0, 0, 1], 4242))));
+    router.clone().oneshot(request).await.unwrap()
 }
 
 async fn body_text(response: Response) -> String {
@@ -195,6 +195,21 @@ async fn proxies_without_rewriting_and_forwards_identity_headers() {
     assert_eq!(seen.headers.get("x-forwarded-host").unwrap(), "portal.test");
     assert!(!seen.headers.contains_key("x-remove"));
     assert!(!seen.headers.contains_key(header::CONNECTION));
+}
+
+#[tokio::test]
+async fn appends_the_client_address_to_forwarded_for() {
+    let upstream = stub(StatusCode::OK, "ok").await;
+    let (_dir, root) = site();
+    let router = build_router(build_state(&config(root, upstream.addr)));
+
+    let response = call(&router, "/v1/things", &[("x-forwarded-for", "203.0.113.9")]).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    assert_eq!(
+        upstream.last().headers.get("x-forwarded-for").unwrap(),
+        "203.0.113.9, 10.0.0.1"
+    );
 }
 
 #[tokio::test]

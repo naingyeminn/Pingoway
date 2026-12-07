@@ -11,6 +11,9 @@ controlPlane:
   enabled: true
   portal:
     enabled: true
+    # The Gateway only routes `/` to the portal; the portal proxies `/iam` to
+    # Keycloak. Unset this when Keycloak is not installed.
+    keycloakUpstream: http://keycloak-service:8080
   demoApp:
     enabled: false
   keycloak:

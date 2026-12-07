@@ -13,6 +13,8 @@ instances: 1
 image: quay.io/keycloak/keycloak:26.8.2
 startOptimized: false
 httpRelativePath: /iam
+# The portal proxies /iam to Keycloak, so Keycloak must trust the portal pod
+# network (not just the Gateway). Narrow this to the portal CIDR in production.
 proxyTrustedAddresses: "10.244.0.0/16"
 
 db:

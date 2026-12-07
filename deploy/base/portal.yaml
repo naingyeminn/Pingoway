@@ -34,6 +34,11 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+          env:
+            # The portal proxies /iam to Keycloak so the browser stays on one
+            # origin. Keycloak must trust the portal pods (proxy-trusted-addresses).
+            - name: KEYCLOAK_UPSTREAM
+              value: http://keycloak-service:8080
           readinessProbe:
             httpGet:
               path: /

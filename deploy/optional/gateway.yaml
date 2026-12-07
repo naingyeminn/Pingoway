@@ -62,13 +62,6 @@ spec:
   hostnames:
     - portal.pingoway.test
   rules:
-    - matches:
-        - path:
-            type: PathPrefix
-            value: /iam
-      backendRefs:
-        - name: keycloak-service
-          port: 8080
     - backendRefs:
         - name: portal
           port: 80
