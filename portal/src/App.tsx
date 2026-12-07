@@ -17,6 +17,10 @@ import {
   setToken,
 } from "./api";
 import {
+  describeError as describeErrorShared,
+  readLoginError,
+} from "./errors";
+import {
   defaultPolicyConfig,
   emptyBundle,
   formatRoles,
@@ -121,10 +125,7 @@ function PublisherApp() {
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [readiness, setReadiness] = useState<Readiness | null>(null);
   const [forceToken, setForceToken] = useState(getToken().length > 0);
-  const [loginError] = useState(() => {
-    const params = new URLSearchParams(window.location.search);
-    return params.get("login_error") ?? "";
-  });
+  const [loginError] = useState(readLoginError);
   const [message, setMessage] = useState("");
   const [newName, setNewName] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -334,18 +335,6 @@ function PublisherApp() {
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    if (!window.location.search.includes("login_error")) return;
-    const params = new URLSearchParams(window.location.search);
-    params.delete("login_error");
-    const query = params.toString();
-    window.history.replaceState(
-      {},
-      "",
-      `${window.location.pathname}${query ? `?${query}` : ""}`,
-    );
   }, []);
 
   useEffect(() => {
@@ -5259,19 +5248,11 @@ function isDnsLabel(value: string): boolean {
 }
 
 function describeError(err: unknown): string {
-  if (err instanceof ApiError) {
-    if (err.status === 401) {
-      return "Unauthorized. Enter the portal token in the top-right field (the kind deploy uses `dev-token`).";
-    }
-    const details = err.details as
-      | { errors?: Array<{ path: string; message: string }> }
-      | undefined;
-    if (details?.errors?.length) {
-      return details.errors.map((issue) => `${issue.path}: ${issue.message}`).join("\n");
-    }
-    return `${err.status} ${err.code ?? ""}: ${err.message}`.trim();
-  }
-  return err instanceof Error ? err.message : String(err);
+  return describeErrorShared(err, {
+    unauthorizedHint:
+      "Unauthorized. Enter the portal token in the top-right field (the kind deploy uses `dev-token`).",
+    expandDetails: true,
+  });
 }
 
 export default function App() {

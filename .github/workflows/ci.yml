@@ -76,6 +76,10 @@ jobs:
           cache-dependency-path: portal/package-lock.json
       - run: npm ci
         working-directory: portal
+      - run: npm run lint
+        working-directory: portal
+      - run: npm test
+        working-directory: portal
       - run: npm run build
         working-directory: portal
       - run: npm audit --audit-level=high
