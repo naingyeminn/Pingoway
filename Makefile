@@ -16,7 +16,7 @@ build:
 	cargo build --workspace --release --locked
 
 portal:
-	cd portal && npm install && npm run build
+	cd portal && npm ci && npm run build
 
 crds:
 	kubectl apply -f deploy/crds/

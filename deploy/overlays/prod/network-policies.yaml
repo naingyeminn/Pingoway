@@ -76,6 +76,8 @@ spec:
     - Ingress
   ingress:
     # Reached by an ingress controller, a LoadBalancer, or port-forward.
+    # NetworkPolicy ports match container ports after DNAT, not Service ports:
+    # the portal container listens on 8080 (the Service maps 80 -> 8080).
     - ports:
         - protocol: TCP
-          port: 80
+          port: 8080

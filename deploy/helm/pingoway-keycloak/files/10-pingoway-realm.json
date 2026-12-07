@@ -220,7 +220,18 @@
       "alwaysDisplayInConsole": false,
       "clientAuthenticatorType": "client-secret",
       "redirectUris": [
-        "*"
+        "$(env:PORTAL_URL)/",
+        "$(env:PORTAL_URL)/auth/callback",
+        "http://localhost:5173/",
+        "http://localhost:5173/auth/callback",
+        "http://127.0.0.1:5173/",
+        "http://127.0.0.1:5173/auth/callback",
+        "http://localhost:8080/",
+        "http://localhost:8080/auth/callback",
+        "http://127.0.0.1:8080/",
+        "http://127.0.0.1:8080/auth/callback",
+        "http://localhost:15173/",
+        "http://localhost:15173/auth/callback"
       ],
       "webOrigins": [],
       "notBefore": 0,
@@ -228,13 +239,14 @@
       "consentRequired": false,
       "standardFlowEnabled": true,
       "implicitFlowEnabled": false,
-      "directAccessGrantsEnabled": true,
+      "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
       "publicClient": true,
       "frontchannelLogout": false,
       "protocol": "openid-connect",
       "attributes": {
-        "realm_client": "false"
+        "realm_client": "false",
+        "pkce.code.challenge.method": "S256"
       },
       "authenticationFlowBindingOverrides": {},
       "fullScopeAllowed": true,

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import AdminApp from "./AdminApp";
 import { Brand, ThemeToggle } from "./branding";
 import ConsumerApp from "./ConsumerApp";
@@ -111,6 +111,10 @@ function PublisherApp() {
   const [notice, setNotice] = useState<Notice>({ kind: "idle", text: "" });
   const [busy, setBusy] = useState(false);
   const [tokenValue, setTokenValue] = useState(getToken());
+  // The token that was actually applied (on blur/submit), not the half-typed
+  // value in the input. Identity refreshes key off this.
+  const [appliedToken, setAppliedToken] = useState(getToken());
+  const loadRequest = useRef(0);
   const [unauthorized, setUnauthorized] = useState(false);
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [authState, setAuthState] = useState<"loading" | "bff" | "token">("loading");
@@ -162,8 +166,7 @@ function PublisherApp() {
     if (unauthorized && authState === "bff" && forceToken) {
       // A saved token can outlive a Keycloak session. Do not let it hide the
       // login screen: clear it and fall back to SSO.
-      setToken("");
-      setTokenValue("");
+      clearToken();
       setForceToken(false);
       setUnauthorized(false);
       setSession(null);
@@ -252,21 +255,45 @@ function PublisherApp() {
   }
 
   async function load(name: string) {
+    const request = ++loadRequest.current;
     if (!name) {
       setDetail(null);
       setBundle(emptyBundle());
       return;
     }
+    // Hide another gateway's draft while this one loads, so edits cannot land
+    // in a bundle that is about to be replaced.
+    if (detail && detail.gateway.name !== name) {
+      setDetail(null);
+      setBundle(emptyBundle());
+      setDirty(false);
+    }
     try {
       const next = await api.getGateway(NAMESPACE, name);
+      // Ignore a response that lost the race to a newer selection.
+      if (request !== loadRequest.current) return;
       setUnauthorized(false);
       setDetail(next);
       setBundle(next.bundle ?? emptyBundle());
       setDirty(false);
       setLimitDraft(String(next.gateway.revisionLimitEffective ?? 5));
     } catch (err) {
+      if (request !== loadRequest.current) return;
       report(err);
     }
+  }
+
+  function applyToken(value: string) {
+    const next = value.trim();
+    setTokenValue(next);
+    setAppliedToken(next);
+    setToken(next);
+  }
+
+  function clearToken() {
+    setToken("");
+    setTokenValue("");
+    setAppliedToken("");
   }
 
   async function loadIdentity() {
@@ -292,8 +319,7 @@ function PublisherApp() {
           });
           setAuthState("bff");
           setForceToken(false);
-          setToken("");
-          setTokenValue("");
+          clearToken();
           if (result.session.roles.length > 0) {
             await refresh();
           }
@@ -325,17 +351,38 @@ function PublisherApp() {
   useEffect(() => {
     const onPopState = () => {
       const location = readPublisherLocation();
-      setTab(location.tab ?? "routes");
-      if (
+      const nextTab = location.tab ?? "routes";
+      const nextGateway =
         location.gateway &&
         gateways.some((item) => item.name === location.gateway)
-      ) {
-        setSelected(location.gateway);
+          ? location.gateway
+          : selected;
+
+      if (dirty && (nextGateway !== selected || nextTab !== tab)) {
+        // The URL already moved. Put it back and confirm before applying the
+        // navigation so Back cannot discard an unsaved draft.
+        window.history.pushState({}, "", publisherUrl(selected, tab));
+        void (async () => {
+          const ok = await confirm({
+            title: "Discard unsaved changes?",
+            description: `Leaving ${selected || "this gateway"} will discard the current draft.`,
+            confirmLabel: "Discard and leave",
+            tone: "danger",
+          });
+          if (!ok) return;
+          setSelected(nextGateway);
+          setTab(nextTab);
+          window.history.pushState({}, "", publisherUrl(nextGateway, nextTab));
+        })();
+        return;
       }
+
+      setTab(nextTab);
+      setSelected(nextGateway);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [gateways]);
+  }, [gateways, selected, tab, dirty, confirm]);
 
   useEffect(() => {
     if (!selected) return;
@@ -377,7 +424,7 @@ function PublisherApp() {
     }, 400);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tokenValue, forceToken, authState]);
+  }, [appliedToken, forceToken, authState]);
 
   useEffect(() => {
     if (!gatewaysLoaded) return;
@@ -824,8 +871,7 @@ function PublisherApp() {
 
   async function signOut() {
     // Token mode has no server session; clear the local token either way.
-    setToken("");
-    setTokenValue("");
+    clearToken();
     try {
       const { logoutUrl } = await logout();
       if (logoutUrl) {
@@ -952,9 +998,10 @@ function PublisherApp() {
                   type="password"
                   value={tokenValue}
                   placeholder="portal bearer token"
-                  onChange={(event) => {
-                    setTokenValue(event.target.value);
-                    setToken(event.target.value);
+                  onChange={(event) => setTokenValue(event.target.value)}
+                  onBlur={(event) => applyToken(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") applyToken(tokenValue);
                   }}
                 />
               </label>
@@ -963,8 +1010,7 @@ function PublisherApp() {
                   className="link"
                   onClick={() => {
                     setForceToken(false);
-                    setToken("");
-                    setTokenValue("");
+                    clearToken();
                   }}
                 >
                   Sign in instead

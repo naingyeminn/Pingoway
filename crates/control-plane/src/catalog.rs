@@ -42,23 +42,12 @@ where
         .unwrap_or(0)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SubscriptionFilter {
     pub consumer: Option<String>,
     pub product: Option<String>,
     pub gateway: Option<String>,
     pub phase: Option<SubscriptionPhase>,
-}
-
-impl Default for SubscriptionFilter {
-    fn default() -> Self {
-        Self {
-            consumer: None,
-            product: None,
-            gateway: None,
-            phase: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -277,20 +266,6 @@ impl CatalogStore {
             .read()
             .expect("catalog store poisoned")
             .auth_generation
-    }
-
-    /// Raise the auth generation high-water mark.
-    ///
-    /// Several independent sources contribute (catalog objects, credential
-    /// Secrets, OAuth consumers). Seeding the status floor here keeps the value
-    /// monotonic even when the highest-resourceVersion object is deleted or the
-    /// controller restarts.
-    pub fn note_auth_generation(&self, generation: u64) {
-        if generation == 0 {
-            return;
-        }
-        let mut inner = self.inner.write().expect("catalog store poisoned");
-        inner.auth_generation = inner.auth_generation.max(generation);
     }
 
     /// Read the persisted restart floor once.
@@ -656,7 +631,7 @@ where
 
     for item in iter {
         if items.len() == limit {
-            next = items.last().map(|item| key(item));
+            next = items.last().map(key);
             break;
         }
         items.push(item.clone());
@@ -888,18 +863,17 @@ mod tests {
     }
 
     #[test]
-    fn note_auth_generation_never_lowers_the_mark() {
+    fn seed_auth_generation_never_lowers_the_mark() {
         let store = CatalogStore::default();
-        store.note_auth_generation(900);
-        store.note_auth_generation(100);
-        store.note_auth_generation(0);
+        store.seed_auth_generation(900);
+        store.seed_auth_generation(100);
         assert_eq!(store.auth_generation(), 900);
     }
 
     #[test]
     fn advance_auth_generation_bumps_only_when_inputs_change() {
         let store = CatalogStore::default();
-        store.note_auth_generation(100);
+        store.seed_auth_generation(100);
 
         // The first observation records the inputs without bumping.
         assert_eq!(store.advance_auth_generation(100, "a"), 100);

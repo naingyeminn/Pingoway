@@ -257,9 +257,7 @@ async fn readyz(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
     let degraded = oidc_missing || bff_missing || stale;
 
     let starting = reconcile.successes == 0;
-    let code = if starting {
-        StatusCode::SERVICE_UNAVAILABLE
-    } else if state.settings.require_jwks && (oidc_missing || bff_missing) {
+    let code = if starting || (state.settings.require_jwks && (oidc_missing || bff_missing)) {
         StatusCode::SERVICE_UNAVAILABLE
     } else {
         StatusCode::OK
@@ -426,7 +424,18 @@ async fn compile_for_validation(
     sequence: u64,
     generated_at: &str,
 ) -> Result<CompiledSnapshot, ApiError> {
-    let oauth = state.oauth_provider().await.map(|(oauth, _)| oauth);
+    let oauth = state
+        .oauth_provider()
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, "could not load OAuth provider mapping");
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "could not load the OAuth provider mapping",
+            )
+        })?
+        .map(|(oauth, _)| oauth);
     compile_with_auth(bundle, gateway, sequence, generated_at, &[], oauth)
         .map_err(ApiError::validation)
 }
@@ -442,6 +451,14 @@ async fn create_gateway(
 
     if body.name.trim().is_empty() {
         return Err(ApiError::bad_request("name is required"));
+    }
+    // The name is used verbatim as a label value and in list selectors, so it
+    // must be a DNS label: a dotted or over-long name is accepted by the API
+    // server but breaks every later lookup.
+    if !is_dns_label(&body.name) {
+        return Err(ApiError::bad_request(
+            "name must be a lowercase DNS label (letters, digits and `-`, at most 63 characters)",
+        ));
     }
 
     // Fail early instead of creating a CR that can never be published.
@@ -1577,7 +1594,7 @@ async fn provision_oauth_client(
 
     let patch = json!({ "spec": { "oauthClientId": provisioned.client_id } });
     if let Err(err) = consumer_api(state)
-        .patch(&consumer, &PatchParams::default(), &Patch::Merge(&patch))
+        .patch(consumer, &PatchParams::default(), &Patch::Merge(&patch))
         .await
     {
         // Do not leave an orphaned Keycloak client if the mapping failed.

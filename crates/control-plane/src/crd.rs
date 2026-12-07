@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 /// Note: these types use `schema = "disabled"` because the CRDs in
 /// `deploy/crds/` are hand-maintained (they carry CEL rules and printer
 /// columns). Keep the two in sync when changing the shape.
-#[derive(CustomResource, Deserialize, Serialize, Clone, Debug)]
+#[derive(CustomResource, Deserialize, Serialize, Clone, Debug, Default)]
 #[kube(
     group = "gateway.pingoway.dev",
     version = "v1alpha1",
@@ -33,16 +33,6 @@ pub struct GatewaySpec {
     /// means unlimited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision_limit: Option<u32>,
-}
-
-impl Default for GatewaySpec {
-    fn default() -> Self {
-        Self {
-            bundle: SpecBundle::default(),
-            active_revision: None,
-            revision_limit: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

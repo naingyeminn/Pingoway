@@ -371,15 +371,23 @@ fn validate_policy_config(
             }
         }
         PolicyKind::HeaderTransform => {
-            if let Some(set) = policy.config.get("responseSet") {
-                let valid = set
-                    .as_object()
-                    .is_some_and(|map| map.values().all(|value| value.is_string()));
-                if !valid {
-                    errors.push(ValidationError::new(
-                        format!("{config_path}.responseSet"),
-                        "`responseSet` must be an object of header name to string value",
-                    ));
+            // `requestSet` is applied upstream, `responseSet` downstream; both
+            // use the same shape, and both must be rejected at compile time so
+            // a typo cannot silently no-op in the proxy.
+            for (field, set) in [
+                ("requestSet", policy.config.get("requestSet")),
+                ("responseSet", policy.config.get("responseSet")),
+            ] {
+                if let Some(set) = set {
+                    let valid = set
+                        .as_object()
+                        .is_some_and(|map| map.values().all(|value| value.is_string()));
+                    if !valid {
+                        errors.push(ValidationError::new(
+                            format!("{config_path}.{field}"),
+                            format!("`{field}` must be an object of header name to string value"),
+                        ));
+                    }
                 }
             }
         }
@@ -780,7 +788,7 @@ fn methods_overlap(a: &[String], b: &[String]) -> bool {
 
 /// Round-robin helper shared by the data plane; kept here so tests cover the
 /// same arithmetic the proxy uses.
-pub fn pick_endpoint<'a>(endpoints: &'a [Endpoint], counter: u64) -> Option<&'a Endpoint> {
+pub fn pick_endpoint(endpoints: &[Endpoint], counter: u64) -> Option<&Endpoint> {
     if endpoints.is_empty() {
         return None;
     }
@@ -1122,6 +1130,46 @@ mod tests {
             route("literal", None, "/a/me"),
         ]);
         assert!(compile(&mixed, "edge", 1, "now").is_ok());
+    }
+
+    #[test]
+    fn validates_header_transform_sets() {
+        let cases = [
+            ("responseSet", json!({ "x-frame-options": "DENY" }), None),
+            (
+                "responseSet",
+                json!({ "x-frame-options": 3 }),
+                Some("responseSet"),
+            ),
+            ("requestSet", json!({ "x-request-id": "abc" }), None),
+            ("requestSet", json!(["x"]), Some("requestSet")),
+        ];
+
+        for (field, value, expected_error) in cases {
+            let mut b = bundle(vec![route("r1", None, "/")]);
+            b.policies.push(PolicySpec {
+                id: "headers".into(),
+                kind: PolicyKind::HeaderTransform,
+                config: json!({ (field): value }),
+            });
+            b.routes[0].policies = vec!["headers".into()];
+
+            match expected_error {
+                None => assert!(
+                    compile(&b, "edge", 1, "now").is_ok(),
+                    "{field} should be accepted"
+                ),
+                Some(path) => {
+                    let errors = compile(&b, "edge", 1, "now").unwrap_err();
+                    assert!(
+                        errors
+                            .iter()
+                            .any(|error| error.path == format!("policies[0].config.{path}")),
+                        "{field} should be rejected, got {errors:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

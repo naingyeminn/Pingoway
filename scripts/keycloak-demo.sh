@@ -80,7 +80,7 @@ done
 
 response="$(curl -s -X POST \
   "http://127.0.0.1:18081/iam/realms/${REALM}/protocol/openid-connect/token" \
-  -d grant_type=password -d client_id=pingoway-portal \
+  -d grant_type=password -d client_id=pingoway-demo-tokens \
   -d username="$USER_NAME" -d password="$USER_PASSWORD" -d scope=openid)"
 token="$(jq -r '.access_token // empty' <<<"$response")"
 if [ -z "$token" ]; then

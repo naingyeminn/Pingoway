@@ -21,6 +21,10 @@ keycloak:
   enabled: true
   demoUsers:
     enabled: false
+  # Replace with the pod CIDR that reaches Keycloak through Envoy Gateway.
+  # The chart default is the kind network; leaving it on a real cluster makes
+  # Keycloak ignore X-Forwarded-* and break OIDC redirects.
+  proxyTrustedAddresses: "10.0.0.0/8"
   configCli:
     enabled: true
     registrationAllowed: false
