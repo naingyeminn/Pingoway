@@ -168,6 +168,14 @@ For the bare-process development loop, see
 | [Operations](./docs/operations.md) | Failure behaviour, observability, tests, cross-cluster distribution |
 | [Security](./docs/security.md) | Security posture, known limitations, roadmap |
 
+## Contributing
+
+[`AGENTS.md`](./AGENTS.md) is the task-to-file map, the verification gates, and
+the environment traps — written for coding agents, useful to humans. Deep
+operational notes (kind, Keycloak imports, CI workflows) live in
+[`AGENT-NOTES.md`](./AGENT-NOTES.md). One branch per change, conventional commit
+subjects, `make verify` before merging.
+
 ## Status
 
 Pingoway is a working vertical slice, not a hardened deployment. See
