@@ -4790,19 +4790,27 @@ async fn admin_update_user(
         .collect();
 
     if let Some(name) = body.group.as_deref() {
-        let target = managed
-            .iter()
-            .find(|group| group.name == name)
-            .ok_or_else(|| {
-                ApiError::bad_request(format!(
-                    "group `{name}` is not one of {}",
-                    MANAGED_GROUPS.join(", ")
-                ))
-            })?;
-        admin
-            .set_user_group(&user, target, &managed)
-            .await
-            .map_err(admin_error)?;
+        let name = name.trim();
+        if name.is_empty() {
+            admin
+                .clear_user_group(&user, &managed)
+                .await
+                .map_err(admin_error)?;
+        } else {
+            let target = managed
+                .iter()
+                .find(|group| group.name == name)
+                .ok_or_else(|| {
+                    ApiError::bad_request(format!(
+                        "group `{name}` is not one of {}",
+                        MANAGED_GROUPS.join(", ")
+                    ))
+                })?;
+            admin
+                .set_user_group(&user, target, &managed)
+                .await
+                .map_err(admin_error)?;
+        }
     }
 
     if body.clear_consumer_limit {

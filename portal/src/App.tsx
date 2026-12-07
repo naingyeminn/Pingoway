@@ -20,6 +20,7 @@ import {
   describeError as describeErrorShared,
   readLoginError,
 } from "./errors";
+import { isDnsLabel } from "./util";
 import {
   defaultPolicyConfig,
   emptyBundle,
@@ -4598,6 +4599,13 @@ function ConsumersPanel({ canPublish }: { canPublish: boolean }) {
 
   async function createConsumer() {
     if (!name.trim()) return;
+    if (!isDnsLabel(name.trim())) {
+      setNotice({
+        kind: "error",
+        text: "Name must be a lowercase DNS label (letters, digits, `-`, at most 63).",
+      });
+      return;
+    }
     setBusy(true);
     try {
       const consumer = await api.createConsumer(NAMESPACE, {
@@ -5234,16 +5242,6 @@ function RevisionPreview({
         </pre>
       </details>
     </div>
-  );
-}
-
-function isDnsLabel(value: string): boolean {
-  return (
-    value.length > 0 &&
-    value.length <= 63 &&
-    !value.startsWith("-") &&
-    !value.endsWith("-") &&
-    /^[a-z0-9-]+$/.test(value)
   );
 }
 

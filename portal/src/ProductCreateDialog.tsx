@@ -9,6 +9,7 @@ import {
 import { ApiError, api } from "./api";
 import { useConfirm } from "./ConfirmDialog";
 import type { ApiProductSummary, RouteSpec } from "./types";
+import { isDnsLabel } from "./util";
 
 export type ProductCreateMode = "manual" | "openapi";
 
@@ -34,16 +35,6 @@ type ProductCreateDialogProps = {
 type FieldErrors = Record<string, string>;
 
 const MAX_SPEC_BYTES = 512 * 1024;
-
-function isDnsLabel(value: string): boolean {
-  return (
-    value.length > 0 &&
-    value.length <= 63 &&
-    !value.startsWith("-") &&
-    !value.endsWith("-") &&
-    /^[a-z0-9-]+$/.test(value)
-  );
-}
 
 function slugify(value: string): string {
   return value

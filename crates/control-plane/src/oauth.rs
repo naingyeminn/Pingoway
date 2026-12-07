@@ -733,15 +733,7 @@ impl KeycloakUserAdmin {
         target: &AdminGroup,
         managed: &[AdminGroup],
     ) -> Result<(), OAuthError> {
-        let current_payload = self
-            .get_json(&format!("/users/{}/groups", urlencoding(user_id)))
-            .await?;
-        let current: Vec<String> = current_payload
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|group| group.get("id").and_then(Value::as_str).map(str::to_string))
-            .collect();
+        let current = self.current_group_ids(user_id).await?;
 
         for group in managed {
             if group.id != target.id && current.iter().any(|id| id == &group.id) {
@@ -762,6 +754,38 @@ impl KeycloakUserAdmin {
             .await?;
         }
         Ok(())
+    }
+
+    /// Remove the user from every managed group, leaving unrelated groups alone.
+    pub async fn clear_user_group(
+        &self,
+        user_id: &str,
+        managed: &[AdminGroup],
+    ) -> Result<(), OAuthError> {
+        let current = self.current_group_ids(user_id).await?;
+        for group in managed {
+            if current.iter().any(|id| id == &group.id) {
+                self.delete(&format!(
+                    "/users/{}/groups/{}",
+                    urlencoding(user_id),
+                    urlencoding(&group.id)
+                ))
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn current_group_ids(&self, user_id: &str) -> Result<Vec<String>, OAuthError> {
+        let payload = self
+            .get_json(&format!("/users/{}/groups", urlencoding(user_id)))
+            .await?;
+        Ok(payload
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|group| group.get("id").and_then(Value::as_str).map(str::to_string))
+            .collect())
     }
 
     pub async fn set_consumer_limit(
