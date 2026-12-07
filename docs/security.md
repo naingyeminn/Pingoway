@@ -51,7 +51,9 @@ This is a working vertical slice, not a hardened deployment.
 - Upstream connect failure ejection and `least_conn` are per data plane
   instance. There are no active health checks yet, and a 5xx response is not
   treated as an endpoint failure.
-- Rate limits are per data plane instance, not fleet-global.
+- Rate limits are per data plane instance, not fleet-global. Buckets are keyed
+  by the consumer when authenticated and by the client IP otherwise (never by
+  the `x-api-key` header), so clients behind one NAT share a quota.
 - Consumer self-service uses `Consumer.spec.ownerSub`; a publisher must assign the
   Keycloak subject before the developer sees the consumer.
 - The legacy inline `api_key` policy still exists for compatibility; use
