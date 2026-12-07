@@ -676,6 +676,12 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         .with_context(|| format!("syncing {}", temp.display()))?;
     fs::rename(&temp, path)
         .with_context(|| format!("renaming {} to {}", temp.display(), path.display()))?;
+    // fsync the directory entry so the rename survives a crash.
+    if let Some(parent) = path.parent() {
+        if let Ok(dir) = fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
     Ok(())
 }
 
