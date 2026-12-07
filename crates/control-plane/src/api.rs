@@ -454,6 +454,14 @@ async fn create_gateway(
     if body.name.trim().is_empty() {
         return Err(ApiError::bad_request("name is required"));
     }
+    // The name is used verbatim as a label value and in list selectors, so it
+    // must be a DNS label: a dotted or over-long name is accepted by the API
+    // server but breaks every later lookup.
+    if !is_dns_label(&body.name) {
+        return Err(ApiError::bad_request(
+            "name must be a lowercase DNS label (letters, digits and `-`, at most 63 characters)",
+        ));
+    }
 
     // Fail early instead of creating a CR that can never be published.
     compile_for_validation(
