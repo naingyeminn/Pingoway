@@ -45,6 +45,11 @@ This is a working vertical slice, not a hardened deployment.
   development.
 - `/readyz` is unauthenticated and returns availability only. JWKS and reconcile
   diagnostics live on the authenticated `/v1/status` endpoint.
+- Per-consumer API keys and pending subscriptions are bounded by
+  `PINGOWAY_CONSUMER_KEY_LIMIT` and `PINGOWAY_PENDING_SUBSCRIPTION_LIMIT`.
+- The Helm control-plane and data-plane charts default to the same pod/container
+  security contexts as the hardened kustomize prod overlay, and can render the
+  same NetworkPolicies (`networkPolicy.*` values).
 
 ## Known limitations
 

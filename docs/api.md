@@ -76,7 +76,7 @@ groups gets the union of their realm roles.
 | POST/DELETE | `/v1/me/consumers/{consumer}/keys[/{id}]` | issue / revoke an owned consumer's key |
 | POST/DELETE | `/v1/me/consumers/{consumer}/oauth-client` | manage an owned consumer's Keycloak client |
 | GET/POST | `/v1/namespaces/{ns}/catalog` | list / create API products |
-| POST | `/v1/namespaces/{ns}/catalog/import-openapi` | import an OpenAPI 3 spec into draft routes and a draft product |
+| POST | `/v1/namespaces/{ns}/catalog/import-openapi` | import an OpenAPI 3 spec into draft routes and a draft product (optional `ifMatch` pins the expected gateway draft) |
 | GET | `/v1/namespaces/{ns}/catalog/{product}/openapi` | raw imported OpenAPI document |
 | PUT | `/v1/namespaces/{ns}/catalog/{product}/openapi` | reimport a spec (draft or publish) |
 | POST | `/v1/namespaces/{ns}/catalog/{product}/openapi/diff` | preview a reimport without writing |
@@ -249,5 +249,6 @@ Validation failures return `422` with every problem at once:
 
 Conflicts follow the same shape, with a stable `code` such as
 `revision_limit_reached`, `revision_active`, `consumer_in_use`, `consumer_exists`,
-or `draft_conflict`. See [Consumers](./consumers.md) and
-[Catalog](./catalog.md) for the codes specific to those resources.
+`credential_limit_reached`, `subscription_limit_reached`, `subscription_exists`,
+`subscription_name_conflict`, or `draft_conflict`. See [Consumers](./consumers.md)
+and [Catalog](./catalog.md) for the codes specific to those resources.

@@ -245,6 +245,21 @@ offers "Use a token instead" as a fallback. The redirect URI is derived from the
 request origin (allowlisted), so `localhost` and `127.0.0.1` both work; Keycloak
 must have the matching callback registered.
 
+### Realm clients
+
+The base realm ships two browser-facing clients:
+
+- `pingoway-publishers` / `pingoway-consumers` — confidential clients used by the
+  BFF, authorization code + PKCE, with explicit redirect URIs.
+- `pingoway-portal` — public audience client with explicit redirect URIs, S256
+  PKCE required, and the password grant disabled.
+
+Demo scripts that mint user tokens with the password grant use
+`pingoway-demo-tokens`, which exists only in the demo overlay. Its audience
+mapper adds `pingoway-portal`, which is what the control plane validates. The
+demo overlay sets `IMPORT_MANAGED_CLIENT=no-delete` so importing that extra
+client file does not purge the rest of the realm's clients.
+
 If login lands back on the callback URL with a connection error, the port-forward
 died (usually because a pod rolled) — restart `./scripts/kind-forward.sh`. Callback
 failures otherwise redirect to the portal with a `login_error` message. The
