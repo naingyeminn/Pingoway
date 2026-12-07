@@ -71,9 +71,11 @@ Every setting is read from the environment, so the same binary runs in a pod, in
 | `PINGOWAY_TOKENS_FILE` | — | JSON file mapping bearer tokens to principals and roles |
 | `PINGOWAY_PORTAL_TOKEN` | — | single publisher token; local-dev fallback |
 | `PINGOWAY_CORS_ORIGINS` | — (any) | comma-separated browser origins allowed to call the API; set this in production |
-| `PINGOWAY_REVISION_LIMIT` | `5` | default revision history per gateway; `0` unlimited |
+| `PINGOWAY_REVISION_LIMIT` | `5` | default revision history per gateway; `0` unlimited, `1` is rejected (the active revision is always kept) |
 | `PINGOWAY_UPSTREAM_TEST_ALLOW_LOOPBACK` | `false` | allow `validate-upstream` to dial loopback; local development only |
 | `PINGOWAY_SELF_SERVICE_CONSUMER_LIMIT` | `5` | default consumers per developer; `0` disables self-service |
+| `PINGOWAY_CONSUMER_KEY_LIMIT` | `10` | maximum API keys one consumer may hold; `0` unlimited |
+| `PINGOWAY_PENDING_SUBSCRIPTION_LIMIT` | `5` | maximum pending subscriptions one consumer may open; `0` unlimited |
 | `PINGOWAY_RECONCILE_SECS` | `300` | full reconcile period; watch events trigger immediate reconciles too |
 | `PINGOWAY_REQUIRE_JWKS` | `false` | return `503` from `/readyz` when a configured JWKS has no keys |
 | `PINGOWAY_NODE_ID` | `HOSTNAME` | instance identity for acks, logs, and leader election |

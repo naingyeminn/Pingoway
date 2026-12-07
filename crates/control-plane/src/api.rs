@@ -1186,6 +1186,9 @@ async fn update_gateway_settings(
     let patch = if body.clear_revision_limit {
         json!({ "spec": { "revisionLimit": null } })
     } else if let Some(limit) = body.revision_limit {
+        if let Err(message) = crate::config::validate_revision_limit(limit) {
+            return Err(ApiError::bad_request(message));
+        }
         json!({ "spec": { "revisionLimit": limit } })
     } else {
         return Err(ApiError::bad_request(
@@ -1748,6 +1751,7 @@ async fn issue_consumer_key(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     // The consumer must exist before it owns credentials.
     consumer_api(state).get(consumer).await?;
+    ensure_credential_capacity(state, consumer).await?;
 
     let prefix = random_token(8);
     let key_id = random_token(6);
@@ -2023,6 +2027,73 @@ async fn credentials_for(state: &AppState, consumer: &str) -> Result<Vec<Value>,
         .list(&ListParams::default().labels(&selector))
         .await?;
     Ok(list.items.iter().map(credential_summary).collect())
+}
+
+/// Enforce the per-consumer API-key cap before creating another Secret.
+///
+/// Two replicas can pass this check at the same time; the cap is therefore a
+/// soft limit that converges on the next delete/list, not a hard invariant.
+async fn ensure_credential_capacity(state: &AppState, consumer: &str) -> Result<(), ApiError> {
+    let limit = state.settings.consumer_key_limit;
+    if limit == 0 {
+        return Ok(());
+    }
+    let selector = format!("{CREDENTIAL_CONSUMER_LABEL}={consumer}");
+    let existing = credential_api(state)
+        .list(&ListParams::default().labels(&selector))
+        .await?
+        .items
+        .len() as u32;
+    if existing < limit {
+        return Ok(());
+    }
+
+    let mut error = ApiError::new(
+        StatusCode::CONFLICT,
+        "credential_limit_reached",
+        format!("consumer `{consumer}` already has {existing} API key(s); the limit is {limit}"),
+    );
+    error.details = Some(json!({ "limit": limit, "existing": existing }));
+    Err(error)
+}
+
+/// Enforce the per-consumer pending-subscription cap in the self-service flow.
+async fn ensure_pending_subscription_capacity(
+    state: &AppState,
+    consumer: &str,
+) -> Result<(), ApiError> {
+    let limit = state.settings.pending_subscription_limit;
+    if limit == 0 {
+        return Ok(());
+    }
+    // Read the API server rather than the eventual catalog: the cap is a write
+    // guard, and a lagging replica must not undercount pending requests.
+    let pending = state
+        .subscription_api()
+        .list(&ListParams::default())
+        .await?
+        .items
+        .into_iter()
+        .filter(|subscription| {
+            subscription.spec.consumer == consumer
+                && subscription
+                    .status
+                    .as_ref()
+                    .map(|status| status.phase == SubscriptionPhase::Pending)
+                    .unwrap_or(true)
+        })
+        .count() as u32;
+    if pending < limit {
+        return Ok(());
+    }
+
+    let mut error = ApiError::new(
+        StatusCode::CONFLICT,
+        "subscription_limit_reached",
+        format!("`{consumer}` already has {pending} pending subscription(s); the limit is {limit}"),
+    );
+    error.details = Some(json!({ "limit": limit, "pending": pending }));
+    Err(error)
 }
 
 /// Which routes (and therefore which hostnames) currently allow this consumer.
@@ -2590,6 +2661,9 @@ struct ImportOpenApiRequest {
     #[serde(default)]
     listed: bool,
     spec: String,
+    /// Gateway `resourceVersion` the caller last saw, for draft CAS.
+    #[serde(default)]
+    if_match: Option<String>,
 }
 
 async fn import_openapi(
@@ -2760,20 +2834,32 @@ async fn import_openapi(
         .create(&PostParams::default(), &config_map)
         .await?;
 
-    if let Err(err) = state
+    let mut draft_patch = json!({ "spec": { "bundle": bundle } });
+    if let Some(expected) = body
+        .if_match
+        .as_deref()
+        .or(gateway.metadata.resource_version.as_deref())
+    {
+        draft_patch["metadata"] = json!({ "resourceVersion": expected });
+    }
+    let patched = match state
         .gateway_api()
         .patch(
             &gateway_name,
             &PatchParams::default(),
-            &Patch::Merge(&json!({ "spec": { "bundle": bundle } })),
+            &Patch::Merge(&draft_patch),
         )
         .await
     {
-        let _ = configmap_api(&state)
-            .delete(&config_map_name, &DeleteParams::default())
-            .await;
-        return Err(err.into());
-    }
+        Ok(patched) => patched,
+        Err(err) => {
+            let _ = configmap_api(&state)
+                .delete(&config_map_name, &DeleteParams::default())
+                .await;
+            return Err(draft_patch_error(err));
+        }
+    };
+    let patched_version = patched.metadata.resource_version;
 
     let title = body
         .title
@@ -2814,14 +2900,13 @@ async fn import_openapi(
     {
         Ok(created) => created,
         Err(err) => {
-            let _ = state
-                .gateway_api()
-                .patch(
-                    &gateway_name,
-                    &PatchParams::default(),
-                    &Patch::Merge(&json!({ "spec": { "bundle": gateway.spec.bundle } })),
-                )
-                .await;
+            restore_gateway_bundle(
+                &state,
+                &gateway_name,
+                &gateway.spec.bundle,
+                patched_version.as_deref(),
+            )
+            .await;
             let _ = configmap_api(&state)
                 .delete(&config_map_name, &DeleteParams::default())
                 .await;
@@ -3211,7 +3296,7 @@ async fn reimport_openapi(
     if let Some(expected) = body.if_match.as_deref() {
         draft_patch["metadata"] = json!({ "resourceVersion": expected });
     }
-    if let Err(err) = state
+    let patched = match state
         .gateway_api()
         .patch(
             &prepared.product.spec.gateway,
@@ -3220,16 +3305,13 @@ async fn reimport_openapi(
         )
         .await
     {
-        restore_openapi_spec(&state, &config_map, &original_spec).await;
-        return Err(match err {
-            kube::Error::Api(response) if response.code == 409 => ApiError::new(
-                StatusCode::CONFLICT,
-                "draft_conflict",
-                "the gateway draft changed; retry with the latest resourceVersion",
-            ),
-            other => other.into(),
-        });
-    }
+        Ok(patched) => patched,
+        Err(err) => {
+            restore_openapi_spec(&state, &config_map, &original_spec).await;
+            return Err(draft_patch_error(err));
+        }
+    };
+    let patched_version = patched.metadata.resource_version;
 
     let product_patch = json!({
         "title": prepared.title,
@@ -3260,6 +3342,7 @@ async fn reimport_openapi(
                 &state,
                 &prepared.product.spec.gateway,
                 &prepared.gateway.spec.bundle,
+                patched_version.as_deref(),
             )
             .await;
             restore_openapi_spec(&state, &config_map, &original_spec).await;
@@ -3289,9 +3372,16 @@ async fn reimport_openapi(
                         &state,
                         &prepared.product.spec.gateway,
                         &prepared.gateway.spec.bundle,
+                        patched_version.as_deref(),
                     )
                     .await;
-                    restore_product_spec(&state, &product, &prepared.product.spec).await;
+                    restore_product_spec(
+                        &state,
+                        &product,
+                        &prepared.product.spec,
+                        updated.metadata.resource_version.as_deref(),
+                    )
+                    .await;
                     restore_openapi_spec(&state, &config_map, &original_spec).await;
                     state.catalog.upsert_product(prepared.product.clone());
                     state.trigger_reconcile();
@@ -3374,31 +3464,55 @@ async fn restore_openapi_spec(state: &AppState, config_map: &str, spec: &str) {
     }
 }
 
-async fn restore_gateway_bundle(state: &AppState, gateway: &str, bundle: &SpecBundle) {
+/// Map a lost optimistic-concurrency race on a draft write to a 409.
+fn draft_patch_error(err: kube::Error) -> ApiError {
+    match err {
+        kube::Error::Api(response) if response.code == 409 => ApiError::new(
+            StatusCode::CONFLICT,
+            "draft_conflict",
+            "the gateway draft changed; retry with the latest resourceVersion",
+        ),
+        other => other.into(),
+    }
+}
+
+async fn restore_gateway_bundle(
+    state: &AppState,
+    gateway: &str,
+    bundle: &SpecBundle,
+    expected_version: Option<&str>,
+) {
+    let mut patch = json!({ "spec": { "bundle": bundle } });
+    if let Some(expected) = expected_version {
+        // Only undo our own write. If another edit landed after it, the patch
+        // conflicts and the newer draft is left alone.
+        patch["metadata"] = json!({ "resourceVersion": expected });
+    }
     if let Err(err) = state
         .gateway_api()
-        .patch(
-            gateway,
-            &PatchParams::default(),
-            &Patch::Merge(&json!({ "spec": { "bundle": bundle } })),
-        )
+        .patch(gateway, &PatchParams::default(), &Patch::Merge(&patch))
         .await
     {
         tracing::error!(%gateway, %err, "could not restore the gateway draft after a failed reimport");
     }
 }
 
-async fn restore_product_spec(state: &AppState, product: &str, spec: &ApiProductSpec) {
+async fn restore_product_spec(
+    state: &AppState,
+    product: &str,
+    spec: &ApiProductSpec,
+    expected_version: Option<&str>,
+) {
     let Ok(value) = serde_json::to_value(spec) else {
         return;
     };
+    let mut patch = json!({ "spec": value });
+    if let Some(expected) = expected_version {
+        patch["metadata"] = json!({ "resourceVersion": expected });
+    }
     if let Err(err) = state
         .product_api()
-        .patch(
-            product,
-            &PatchParams::default(),
-            &Patch::Merge(&json!({ "spec": value })),
-        )
+        .patch(product, &PatchParams::default(), &Patch::Merge(&patch))
         .await
     {
         tracing::error!(%product, %err, "could not restore the product after a failed reimport");
@@ -4279,6 +4393,8 @@ async fn me_create_subscription(
     let name = format!("sub-{consumer_name}-{product_name}");
     let message = body.message.trim().to_string();
 
+    ensure_pending_subscription_capacity(&state, &consumer_name).await?;
+
     // Read the existing pair from the API server, not the possibly lagging
     // in-memory catalog. The derived name is the common case; a legacy or
     // hand-created subscription may use a different name, so fall back to the
@@ -4994,9 +5110,16 @@ async fn me_create_consumer(
     // create and roll back the loser so the fleet converges to the limit.
     let used_after = owned_consumer_count(&state, &subject).await?;
     if used_after > quota.limit as usize {
-        let _ = consumer_api(&state)
+        if let Err(err) = consumer_api(&state)
             .delete(&name, &DeleteParams::default())
-            .await;
+            .await
+        {
+            tracing::error!(
+                consumer = %name,
+                error = %err,
+                "could not roll back a consumer created over quota"
+            );
+        }
         return Err(quota_exceeded(&ConsumerQuota {
             used: used_after.saturating_sub(1),
             ..quota
