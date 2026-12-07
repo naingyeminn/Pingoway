@@ -11,3 +11,9 @@ spec:
           env:
             - name: REGISTRATION_ALLOWED
               value: "true"
+            # `clients` is a fully managed resource in keycloak-config-cli: any
+            # import file that defines a clients array replaces the whole set.
+            # The demo profile imports the demo token client as a separate file,
+            # so without this every other client would be deleted.
+            - name: IMPORT_MANAGED_CLIENT
+              value: no-delete

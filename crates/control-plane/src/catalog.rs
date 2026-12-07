@@ -483,7 +483,9 @@ impl CatalogStore {
             .cloned()
     }
 
-    /// Subscriptions belonging to any of `consumers`, newest name order.
+    /// Subscriptions belonging to any of `consumers`, by ascending name.
+    ///
+    /// Names are `sub-{consumer}-{product}`, not time-ordered.
     pub fn subscriptions_for_consumers(
         &self,
         consumers: &BTreeSet<String>,

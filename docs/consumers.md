@@ -130,6 +130,18 @@ so changes do not require a new token. The setup scripts grant the control-plane
 service account `view-users` and set the realm user profile to `ADMIN_EDIT`, so
 only admins can change the attribute.
 
+Per-consumer resource caps apply to both self-service and publisher-issued
+credentials:
+
+- `PINGOWAY_CONSUMER_KEY_LIMIT` (default `10`): API keys one consumer may hold.
+  Another key returns `409 credential_limit_reached`; revoke old keys first.
+- `PINGOWAY_PENDING_SUBSCRIPTION_LIMIT` (default `5`): pending subscriptions one
+  consumer may open. Further requests return `409 subscription_limit_reached`
+  until one is decided or cancelled.
+
+`0` disables either cap. Caps are enforced per replica at write time, so two
+concurrent creates can briefly exceed them; the next request sees the true count.
+
 Quota responses:
 
 ```text

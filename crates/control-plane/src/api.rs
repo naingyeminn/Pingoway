@@ -298,7 +298,8 @@ async fn readyz(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
 async fn status(State(state): State<AppState>, auth: Auth) -> Result<Json<Value>, ApiError> {
     auth.require(Role::Viewer)?;
 
-    let consumers = consumer_api(&state)
+    let consumers = state
+        .consumer_api()
         .list(&ListParams::default())
         .await
         .map(|list| list.items)
@@ -1362,10 +1363,6 @@ async fn snapshot(
 // Consumers and credentials
 // ---------------------------------------------------------------------------
 
-fn consumer_api(state: &AppState) -> kube::Api<Consumer> {
-    kube::Api::namespaced(state.kube.clone(), &state.settings.namespace)
-}
-
 fn credential_api(state: &AppState) -> kube::Api<Secret> {
     kube::Api::namespaced(state.kube.clone(), &state.settings.namespace)
 }
@@ -1396,7 +1393,7 @@ async fn list_consumers(
     ensure_namespace(&state, &ns)?;
     auth.require(Role::Viewer)?;
 
-    let list = consumer_api(&state).list(&ListParams::default()).await?;
+    let list = state.consumer_api().list(&ListParams::default()).await?;
     let items: Vec<Value> = list.items.iter().map(consumer_summary).collect();
     Ok(Json(json!({ "items": items })))
 }
@@ -1450,7 +1447,8 @@ async fn create_consumer(
         },
     };
 
-    let created = consumer_api(&state)
+    let created = state
+        .consumer_api()
         .create(&PostParams::default(), &consumer)
         .await?;
 
@@ -1477,7 +1475,7 @@ async fn get_consumer(
 }
 
 async fn consumer_detail(state: &AppState, consumer: &str) -> Result<Value, ApiError> {
-    let consumer = consumer_api(state).get(consumer).await?;
+    let consumer = state.consumer_api().get(consumer).await?;
     let name = consumer.metadata.name.clone().unwrap_or_default();
     let credentials = credentials_for(state, &name).await?;
     let access = consumer_access(state, &name).await?;
@@ -1521,7 +1519,7 @@ async fn update_consumer(
 ) -> Result<Json<Value>, ApiError> {
     ensure_namespace(&state, &ns)?;
     auth.require(Role::Publisher)?;
-    consumer_api(&state).get(&consumer).await?;
+    state.consumer_api().get(&consumer).await?;
 
     let mut spec = serde_json::Map::new();
     let mut owner_sub_update: Option<String> = None;
@@ -1561,7 +1559,8 @@ async fn update_consumer(
         patch["metadata"] = json!({ "labels": labels });
     }
 
-    let updated = consumer_api(&state)
+    let updated = state
+        .consumer_api()
         .patch(&consumer, &PatchParams::default(), &Patch::Merge(&patch))
         .await?;
 
@@ -1600,7 +1599,7 @@ async fn provision_oauth_client(
     actor: &str,
     consumer: &str,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let item = consumer_api(state).get(consumer).await?;
+    let item = state.consumer_api().get(consumer).await?;
     if !item.spec.oauth_client_id.is_empty() {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -1626,7 +1625,8 @@ async fn provision_oauth_client(
         .map_err(keycloak_error)?;
 
     let patch = json!({ "spec": { "oauthClientId": provisioned.client_id } });
-    if let Err(err) = consumer_api(state)
+    if let Err(err) = state
+        .consumer_api()
         .patch(consumer, &PatchParams::default(), &Patch::Merge(&patch))
         .await
     {
@@ -1663,7 +1663,7 @@ async fn delete_oauth_client_core(
     actor: &str,
     consumer: &str,
 ) -> Result<StatusCode, ApiError> {
-    let item = consumer_api(state).get(consumer).await?;
+    let item = state.consumer_api().get(consumer).await?;
     revoke_oauth_client(state, consumer, &item).await;
 
     tracing::info!(
@@ -1697,7 +1697,8 @@ async fn revoke_oauth_client(state: &AppState, consumer: &str, item: &Consumer) 
     }
 
     let patch = json!({ "spec": { "oauthClientId": "" } });
-    if let Err(err) = consumer_api(state)
+    if let Err(err) = state
+        .consumer_api()
         .patch(consumer, &PatchParams::default(), &Patch::Merge(&patch))
         .await
     {
@@ -1749,7 +1750,7 @@ async fn issue_consumer_key(
     consumer: &str,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     // The consumer must exist before it owns credentials.
-    consumer_api(state).get(consumer).await?;
+    state.consumer_api().get(consumer).await?;
     ensure_credential_capacity(state, consumer).await?;
 
     let prefix = random_token(8);
@@ -1911,7 +1912,7 @@ async fn delete_consumer_core(
     consumer: &str,
     force: bool,
 ) -> Result<(usize, usize), ApiError> {
-    consumer_api(state).get(consumer).await?;
+    let item = state.consumer_api().get(consumer).await?;
 
     if !force {
         let references = consumer_references(state, consumer).await?;
@@ -1963,10 +1964,10 @@ async fn delete_consumer_core(
         }
     }
 
-    let item = consumer_api(state).get(consumer).await?;
     revoke_oauth_client(state, consumer, &item).await;
 
-    consumer_api(state)
+    state
+        .consumer_api()
         .delete(consumer, &DeleteParams::default())
         .await?;
 
@@ -4073,13 +4074,19 @@ async fn subscription_summary_counts(
     State(state): State<AppState>,
     auth: Auth,
     Path(ns): Path<String>,
-    Query(query): Query<CatalogListQuery>,
+    Query(query): Query<SummaryQuery>,
 ) -> Result<Json<crate::catalog::SubscriptionCounts>, ApiError> {
     ensure_namespace(&state, &ns)?;
     auth.require(Role::Viewer)?;
     Ok(Json(
         state.catalog.subscription_counts(query.gateway.as_deref()),
     ))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct SummaryQuery {
+    #[serde(default)]
+    gateway: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -4680,7 +4687,7 @@ async fn admin_list_users(
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let offset = query.offset.unwrap_or(0);
     let page = admin
-        .list_users(query.q.as_deref(), limit, offset)
+        .list_users(&groups, query.q.as_deref(), limit, offset)
         .await
         .map_err(keycloak_error)?;
     let total = admin
@@ -4691,7 +4698,7 @@ async fn admin_list_users(
     let users = page.users;
     let page_len = users.len();
 
-    let consumers = consumer_api(&state).list(&ListParams::default()).await?;
+    let consumers = state.consumer_api().list(&ListParams::default()).await?;
     let mut used: BTreeMap<String, usize> = BTreeMap::new();
     for consumer in consumers.items {
         *used
@@ -4865,7 +4872,7 @@ async fn require_owned_consumer(
     name: &str,
 ) -> Result<Consumer, ApiError> {
     auth.require(Role::Consumer)?;
-    let consumer = consumer_api(state).get(name).await?;
+    let consumer = state.consumer_api().get(name).await?;
     if !owns_consumer(auth, &consumer) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
@@ -4911,7 +4918,7 @@ impl ConsumerQuota {
 }
 
 async fn owned_consumer_count(state: &AppState, subject: &str) -> Result<usize, ApiError> {
-    let list = consumer_api(state).list(&ListParams::default()).await?;
+    let list = state.consumer_api().list(&ListParams::default()).await?;
     Ok(list
         .items
         .iter()
@@ -5017,7 +5024,7 @@ async fn me_list_consumers(
     auth: Auth,
 ) -> Result<Json<Value>, ApiError> {
     auth.require(Role::Consumer)?;
-    let list = consumer_api(&state).list(&ListParams::default()).await?;
+    let list = state.consumer_api().list(&ListParams::default()).await?;
     let items: Vec<Value> = list
         .items
         .iter()
@@ -5098,7 +5105,8 @@ async fn me_create_consumer(
         },
     };
 
-    let created = match consumer_api(&state)
+    let created = match state
+        .consumer_api()
         .create(&PostParams::default(), &consumer)
         .await
     {
@@ -5117,7 +5125,8 @@ async fn me_create_consumer(
     // create and roll back the loser so the fleet converges to the limit.
     let used_after = owned_consumer_count(&state, &subject).await?;
     if used_after > quota.limit as usize {
-        if let Err(err) = consumer_api(&state)
+        if let Err(err) = state
+            .consumer_api()
             .delete(&name, &DeleteParams::default())
             .await
         {
@@ -5178,7 +5187,8 @@ async fn me_update_consumer(
         return Err(ApiError::bad_request("nothing to update"));
     }
 
-    let updated = consumer_api(&state)
+    let updated = state
+        .consumer_api()
         .patch(
             &consumer,
             &PatchParams::default(),
