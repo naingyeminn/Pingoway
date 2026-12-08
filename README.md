@@ -104,6 +104,65 @@ issuer, JWKS, and consumer client mappings, so OAuth2 tokens are validated
 locally and `/token` is proxied when a token endpoint is configured. See
 [Disconnected data planes](./docs/disconnected.md).
 
+## Portal
+
+One origin serves three consoles: the publisher workspace, the developer
+console, and the admin console. The screenshots below come from the demo stack
+(`alice` publisher, `bob` developer, `carol` admin).
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <a href="docs/images/portal/publisher-routes.webp"><img src="docs/images/portal/publisher-routes.webp" alt="Publisher console: gateway routes and revision history" width="460"></a><br>
+      <sub>Publisher · routes and revisions</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="docs/images/portal/publisher-upstreams.webp"><img src="docs/images/portal/publisher-upstreams.webp" alt="Publisher console: upstreams and load balancing" width="460"></a><br>
+      <sub>Publisher · upstreams</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <a href="docs/images/portal/publisher-policies.webp"><img src="docs/images/portal/publisher-policies.webp" alt="Publisher console: consumer-auth policy" width="460"></a><br>
+      <sub>Publisher · policies</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="docs/images/portal/publisher-consumers.webp"><img src="docs/images/portal/publisher-consumers.webp" alt="Publisher console: consumers, API keys, and OAuth2 clients" width="460"></a><br>
+      <sub>Publisher · consumers and credentials</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <a href="docs/images/portal/publisher-catalog.webp"><img src="docs/images/portal/publisher-catalog.webp" alt="Publisher console: API catalog and products" width="460"></a><br>
+      <sub>Publisher · catalog</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="docs/images/portal/publisher-subscriptions.webp"><img src="docs/images/portal/publisher-subscriptions.webp" alt="Publisher console: subscription approvals" width="460"></a><br>
+      <sub>Publisher · subscriptions</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <a href="docs/images/portal/developer-console.webp"><img src="docs/images/portal/developer-console.webp" alt="Developer console: consumer credentials and API keys" width="460"></a><br>
+      <sub>Developer · credentials</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="docs/images/portal/developer-catalog.webp"><img src="docs/images/portal/developer-catalog.webp" alt="Developer console: API catalog" width="460"></a><br>
+      <sub>Developer · API catalog</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <a href="docs/images/portal/developer-subscriptions.webp"><img src="docs/images/portal/developer-subscriptions.webp" alt="Developer console: my subscriptions" width="460"></a><br>
+      <sub>Developer · my subscriptions</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="docs/images/portal/admin-console.webp"><img src="docs/images/portal/admin-console.webp" alt="Admin console: users, groups, and consumer limits" width="460"></a><br>
+      <sub>Admin · users and groups</sub>
+    </td>
+  </tr>
+</table>
+
 ## Repository layout
 
 ```
