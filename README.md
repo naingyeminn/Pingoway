@@ -7,7 +7,16 @@ portal, and a [Pingora](https://github.com/cloudflare/pingora) data plane.
 
 ```mermaid
 flowchart LR
-  publisher["Publisher"] --> portal["React portal"]
+  publisher["Publisher"]
+  developer["Developer / consumer"]
+
+  portal["React portal"]
+  publisher -->|"browser login"| portal
+  developer -->|"developer console"| portal
+
+  subgraph iam["Keycloak (IAM)"]
+    kc["OIDC / OAuth2<br/>realm · clients · groups"]
+  end
 
   subgraph cp["Control plane (axum)"]
     api["Publisher API"]
@@ -20,6 +29,7 @@ flowchart LR
   subgraph etcd["kube-apiserver + etcd"]
     gw["Gateway CR"]
     rev["ConfigRevision CRs"]
+    consumer["Consumer CRs"]
   end
 
   subgraph fleet["Pingora data plane"]
@@ -27,12 +37,20 @@ flowchart LR
     p2["pod"]
   end
 
-  portal -->|"HTTPS /v1"| api
+  portal -->|"HTTPS /v1 · /auth"| api
+  portal -->|"/iam proxy"| kc
+  api -->|"OIDC JWKS · Admin API"| kc
+  developer -->|"client credentials<br/>(/token)"| kc
+  developer -->|"API key / OAuth2 JWT"| p1
   ctrl <-->|"CRDs"| etcd
   dist -->|"watch stream"| p1
   dist -->|"watch stream"| p2
-  fleet -.->|"acks + metrics scrape"| api
+  p1 -.->|"JWKS for consumer OAuth2"| kc
+  p1 -.->|"acks + metrics scrape"| api
 ```
+
+Keycloak is the IAM: OIDC for the publisher, developer, and admin consoles,
+OAuth2 client credentials for consumers, and the admin API for provisioning.
 
 The data plane never reads Postgres, etcd, or the control plane's database. It
 receives an immutable, content-addressed **compiled snapshot** and swaps it into
