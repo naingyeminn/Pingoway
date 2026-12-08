@@ -7,7 +7,16 @@ portal, and a [Pingora](https://github.com/cloudflare/pingora) data plane.
 
 ```mermaid
 flowchart LR
-  publisher["Publisher"] --> portal["React portal"]
+  publisher["Publisher"]
+  developer["Developer / consumer"]
+
+  portal["React portal"]
+  publisher -->|"browser login"| portal
+  developer -->|"developer console"| portal
+
+  subgraph iam["Keycloak (IAM)"]
+    kc["OIDC / OAuth2<br/>realm · clients · groups"]
+  end
 
   subgraph cp["Control plane (axum)"]
     api["Publisher API"]
@@ -20,6 +29,7 @@ flowchart LR
   subgraph etcd["kube-apiserver + etcd"]
     gw["Gateway CR"]
     rev["ConfigRevision CRs"]
+    consumer["Consumer CRs"]
   end
 
   subgraph fleet["Pingora data plane"]
@@ -27,12 +37,20 @@ flowchart LR
     p2["pod"]
   end
 
-  portal -->|"HTTPS /v1"| api
+  portal -->|"HTTPS /v1 · /auth"| api
+  portal -->|"/iam proxy"| kc
+  api -->|"OIDC JWKS · Admin API"| kc
+  developer -->|"client credentials<br/>(/token)"| kc
+  developer -->|"API key / OAuth2 JWT"| p1
   ctrl <-->|"CRDs"| etcd
   dist -->|"watch stream"| p1
   dist -->|"watch stream"| p2
-  fleet -.->|"acks + metrics scrape"| api
+  p1 -.->|"JWKS for consumer OAuth2"| kc
+  p1 -.->|"acks + metrics scrape"| api
 ```
+
+Keycloak is the IAM: OIDC for the publisher, developer, and admin consoles,
+OAuth2 client credentials for consumers, and the admin API for provisioning.
 
 The data plane never reads Postgres, etcd, or the control plane's database. It
 receives an immutable, content-addressed **compiled snapshot** and swaps it into
@@ -55,8 +73,9 @@ memory atomically.
 
 - **Control plane** (`axum`): publisher API, a Kubernetes controller that
   reconciles the CRDs, the snapshot compiler, and the gRPC distributor.
-- **Data plane** (`Pingora`): one outbound watch stream, an `ArcSwap` snapshot,
-  per-instance rate limiting, and a last-known-good snapshot on disk.
+- **Data plane** (`Pingora`): one outbound watch stream (or a signed snapshot
+  file in disconnected mode), an `ArcSwap` snapshot, per-instance rate limiting,
+  and a last-known-good snapshot on disk.
 - **Portal** (Vite + React): draft editing, validation, publish and rollback,
   catalog and consumer management, plus the developer console.
 
@@ -72,6 +91,18 @@ A configuration change moves through five steps:
    streams it to every data plane over gRPC.
 5. **Roll back** — moving `activeRevision` to an older revision re-publishes it
    without re-applying anything.
+
+## Deployment modes
+
+| Mode | How config reaches the data plane |
+| --- | --- |
+| **Connected** (default) | Kubernetes CRDs → control-plane compiler → gRPC watch stream |
+| **Disconnected** | CI or a bastion compiles a signed snapshot with `pgwctl`; the data plane verifies the signature and watches the file. No control plane, Kubernetes, or CRD access at runtime. |
+
+Disconnected planes still enforce consumer auth: the snapshot carries the
+issuer, JWKS, and consumer client mappings, so OAuth2 tokens are validated
+locally and `/token` is proxied when a token endpoint is configured. See
+[Disconnected data planes](./docs/disconnected.md).
 
 ## Repository layout
 

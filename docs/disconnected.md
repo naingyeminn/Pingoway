@@ -9,14 +9,28 @@ Kubernetes, a CRD watcher, or connectivity to the control plane.
 flowchart LR
   cr[ConfigRevision<br/>Gateway / bundle] --> pgwctl
   keys[Signing keys] --> pgwctl
-  auth[OAuth + API keys] --> pgwctl
-  kc[Keycloak] -. OIDC discovery .-> pgwctl
+  auth["Consumers + OAuth clients<br/>(API keys, issuer)"] --> pgwctl
+
+  subgraph iam["Keycloak (IAM)"]
+    kc["OIDC / OAuth2<br/>issuer · clients"]
+  end
+
+  pgwctl -.->|"OIDC discovery · JWKS"| kc
   pgwctl --> art["snapshot.json<br/>snapshot.json.sig"]
-  art --> dp1[data plane A]
+  art -->|"verify signature + hash"| dp1[data plane A]
   art --> dp2[data plane B]
-  kc2[Keycloak] <-->|/token proxy| dp1
-  kc2 <-->|/token proxy| dp2
+
+  consumer["Consumer"] -->|"client credentials<br/>(/token)"| dp1
+  consumer -->|"API key / OAuth2 JWT"| dp1
+  dp1 <-->|"token request"| kc
+  dp2 <-->|"token request"| kc
 ```
+
+Keycloak stays the IAM in this mode: `pgwctl` bakes the issuer, JWKS, and
+consumer client mappings into the snapshot, so the data plane validates OAuth2
+tokens locally. When the snapshot carries a token endpoint, the data plane also
+proxies `/token` to Keycloak, which keeps clients on one address even when
+Keycloak is only reachable from the data plane.
 
 The artifact is a normal `CompiledSnapshot` (the same JSON the gRPC stream
 carries) with a detached Ed25519 signature. The data plane verifies the
