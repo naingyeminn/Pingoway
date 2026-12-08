@@ -73,8 +73,9 @@ memory atomically.
 
 - **Control plane** (`axum`): publisher API, a Kubernetes controller that
   reconciles the CRDs, the snapshot compiler, and the gRPC distributor.
-- **Data plane** (`Pingora`): one outbound watch stream, an `ArcSwap` snapshot,
-  per-instance rate limiting, and a last-known-good snapshot on disk.
+- **Data plane** (`Pingora`): one outbound watch stream (or a signed snapshot
+  file in disconnected mode), an `ArcSwap` snapshot, per-instance rate limiting,
+  and a last-known-good snapshot on disk.
 - **Portal** (Vite + React): draft editing, validation, publish and rollback,
   catalog and consumer management, plus the developer console.
 
@@ -90,6 +91,18 @@ A configuration change moves through five steps:
    streams it to every data plane over gRPC.
 5. **Roll back** — moving `activeRevision` to an older revision re-publishes it
    without re-applying anything.
+
+## Deployment modes
+
+| Mode | How config reaches the data plane |
+| --- | --- |
+| **Connected** (default) | Kubernetes CRDs → control-plane compiler → gRPC watch stream |
+| **Disconnected** | CI or a bastion compiles a signed snapshot with `pgwctl`; the data plane verifies the signature and watches the file. No control plane, Kubernetes, or CRD access at runtime. |
+
+Disconnected planes still enforce consumer auth: the snapshot carries the
+issuer, JWKS, and consumer client mappings, so OAuth2 tokens are validated
+locally and `/token` is proxied when a token endpoint is configured. See
+[Disconnected data planes](./docs/disconnected.md).
 
 ## Repository layout
 
